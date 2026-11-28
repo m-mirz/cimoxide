@@ -24,6 +24,7 @@
 //! ```
 
 pub mod build;
+pub mod grid;
 pub mod matpower;
 
 pub use matpower::MatpowerError;
