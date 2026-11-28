@@ -48,6 +48,10 @@ use std::collections::{BTreeMap, HashMap};
 
 use super::parse::*;
 use crate::build::{Builder, Header};
+use crate::grid::{
+    End, SvState, UnionFind, branch_end, bus, current_limit, limit_set, limit_type, machine_kind,
+    positive, terminal,
+};
 use crate::{Converted, Options};
 
 /// `MASON CITY` for `MASON CITY 3`, `Olive` for `Olive V2`: a name without a
@@ -79,41 +83,10 @@ struct Branch {
     name: String,
 }
 
-struct UnionFind(Vec<usize>);
-
-impl UnionFind {
-    fn new(n: usize) -> Self {
-        Self((0..n).collect())
-    }
-    fn find(&mut self, mut i: usize) -> usize {
-        while self.0[i] != i {
-            self.0[i] = self.0[self.0[i]];
-            i = self.0[i];
-        }
-        i
-    }
-    /// Joins the sets of `a` and `b`, the lower root winning, so a set's root
-    /// is its first bus in file order. Returns whether they were apart.
-    fn union(&mut self, a: usize, b: usize) -> bool {
-        let (ra, rb) = (self.find(a), self.find(b));
-        if ra == rb {
-            return false;
-        }
-        let (keep, gone) = if ra < rb { (ra, rb) } else { (rb, ra) };
-        self.0[gone] = keep;
-        true
-    }
-}
-
 /// `230` for 230 kV, `13.8` for 13.8: how a base voltage reads in a key or a
 /// name.
 fn kv_text(kv: f64) -> String {
     kv.to_string()
-}
-
-/// Above zero, and so not NaN.
-fn positive(v: f64) -> bool {
-    v > 0.0
 }
 
 /// A column that a short row does not have reads as `default`.
@@ -433,18 +406,7 @@ pub fn convert(
         let key = format!("bus:{}", numbers[i]);
         // The case's own bus number, which a named bus otherwise loses.
         let number = format!("MATPOWER bus {}", numbers[i]);
-        let cn = b.add("ConnectivityNode", &format!("{key}:node"), &names[i]);
-        b.text(&cn, "IdentifiedObject.description", &number);
-        b.link(&cn, "ConnectivityNode.ConnectivityNodeContainer", &vl(i));
-        let tn = b.add("TopologicalNode", &format!("{key}:tnode"), &names[i]);
-        b.text(&tn, "IdentifiedObject.description", &number);
-        b.link(&tn, "TopologicalNode.BaseVoltage", &bv(i));
-        b.link(&tn, "TopologicalNode.ConnectivityNodeContainer", &vl(i));
-        b.link(&cn, "ConnectivityNode.TopologicalNode", &tn);
-        let bbs = b.add("BusbarSection", &key, &names[i]);
-        b.link(&bbs, "Equipment.EquipmentContainer", &vl(i));
-        b.flag(&bbs, "Equipment.inService", true);
-        let t = terminal(&mut b, &bbs, &key, 1, &cn, &tn, true);
+        let (cn, tn, t) = bus(&mut b, &key, &names[i], Some(&number), &vl(i), &bv(i));
         node.push(cn);
         tnode.push(tn);
         busbar_terminal.push(t);
@@ -517,18 +479,19 @@ pub fn convert(
                 side
             };
             let (cn, tn) = if options.breakers {
-                branch_end(
-                    &mut b,
-                    br,
-                    bus,
+                let label = numbers[bus].to_string();
+                let end = End {
+                    key: &br.key,
+                    name: &br.name,
+                    bus: &label,
                     side,
-                    &numbers,
-                    &node,
-                    &tnode,
-                    &vl(bus),
-                    &bv(bus),
-                    &mut sv,
-                )
+                    out: br.out,
+                    node: &node[bus],
+                    tnode: &tnode[bus],
+                    vl: &vl(bus),
+                    bv: &bv(bus),
+                };
+                branch_end(&mut b, &end, &mut sv)
             } else {
                 (node[bus].clone(), tnode[bus].clone())
             };
@@ -678,26 +641,25 @@ pub fn convert(
                     continue;
                 }
                 below = mva;
-                let set = set.get_or_insert_with(|| {
-                    let id = b.add(
-                        "OperationalLimitSet",
-                        &format!("{}:limits{}", br.key, k + 1),
-                        &format!("{} limits", br.name),
-                    );
-                    b.link(&id, "OperationalLimitSet.Terminal", t);
-                    id
-                });
-                let set = set.clone();
+                let set = set
+                    .get_or_insert_with(|| {
+                        limit_set(
+                            &mut b,
+                            &format!("{}:limits{}", br.key, k + 1),
+                            &format!("{} limits", br.name),
+                            t,
+                        )
+                    })
+                    .clone();
                 let amps = mva * 1e3 / (3f64.sqrt() * kv[*bus]);
-                let limit = b.add(
-                    "CurrentLimit",
+                current_limit(
+                    &mut b,
                     &format!("{}:limits{}:{label}", br.key, k + 1),
                     label,
+                    &set,
+                    kind,
+                    amps,
                 );
-                b.link(&limit, "OperationalLimit.OperationalLimitSet", &set);
-                b.link(&limit, "OperationalLimit.OperationalLimitType", kind);
-                b.num(&limit, "CurrentLimit.normalValue", amps);
-                b.num(&limit, "CurrentLimit.value", amps);
             }
         }
 
@@ -812,15 +774,7 @@ pub fn convert(
         }
         let (pmax, pmin) = (col(g, PMAX, g[PG].max(0.0)), col(g, PMIN, 0.0));
         let pmin = pmin.min(pmax);
-        // What the machine is, by the range of its output, as CGMES ties
-        // the two together; what it does now, by its output.
-        let (kind, mode) = match (pmin < 0.0, pmax > 0.0) {
-            (false, true) => ("generator", "generator"),
-            (true, true) if g[PG] < 0.0 => ("generatorOrMotor", "motor"),
-            (true, true) => ("generatorOrMotor", "generator"),
-            (true, false) => ("motor", "motor"),
-            (false, false) => ("condenser", "condenser"),
-        };
+        let (kind, mode) = machine_kind(pmin, pmax, g[PG]);
         b.num(&unit, "GeneratingUnit.maxOperatingP", pmax);
         b.num(&unit, "GeneratingUnit.minOperatingP", pmin);
         // MATPOWER's slack is one bus: its machines take the whole imbalance.
@@ -1014,11 +968,12 @@ pub fn convert(
             .time
             .clone()
             .unwrap_or_else(|| "1970-01-01T00:00:00Z".to_string()),
+        scenario_time: None,
         description: format!("Converted from the MATPOWER case {seed} by cimoxide-import"),
         modeling_authority_set: "urn:cimoxide:import:matpower".to_string(),
     };
     let files = b
-        .finish(stem, &header)
+        .finish(stem, &header, &crate::build::PROFILES)
         .map_err(|e| MatpowerError::Unsupported(format!("writing the model: {e}")))?;
     Ok(Converted { files, notes })
 }
@@ -1073,160 +1028,4 @@ fn ignored_columns(case: &MatpowerCase) -> Vec<String> {
         "OPF results (LAM_P to MU_ANGMAX)",
     );
     notes
-}
-
-/// A terminal of `equipment`, at node `cn` and topological node `tn`.
-fn terminal(
-    b: &mut Builder,
-    equipment: &str,
-    key: &str,
-    seq: usize,
-    cn: &str,
-    tn: &str,
-    connected: bool,
-) -> String {
-    let name = format!(
-        "{} T{seq}",
-        b.ds.entries[equipment]
-            .get_str("IdentifiedObject.name")
-            .unwrap_or_default()
-    );
-    let t = b.add("Terminal", &format!("{key}:t{seq}"), &name);
-    b.link(&t, "Terminal.ConductingEquipment", equipment);
-    b.link(&t, "Terminal.ConnectivityNode", cn);
-    b.link(&t, "Terminal.TopologicalNode", tn);
-    b.int(&t, "ACDCTerminal.sequenceNumber", seq as i64);
-    b.value(&t, "Terminal.phases", "PhaseCode.ABC");
-    b.flag(&t, "ACDCTerminal.connected", connected);
-    t
-}
-
-/// The breaker at one end of a branch, between the bus's node and a node of
-/// the branch's own, and that node with its topological node: the bus's while
-/// the breaker is closed, one of its own while it is open.
-#[allow(clippy::too_many_arguments)]
-fn branch_end(
-    b: &mut Builder,
-    br: &Branch,
-    bus: usize,
-    side: usize,
-    numbers: &[u64],
-    node: &[String],
-    tnode: &[String],
-    vl: &str,
-    bv: &str,
-    sv: &mut SvState,
-) -> (String, String) {
-    let key = format!("{}:breaker{side}", br.key);
-    let breaker = b.add("Breaker", &key, &format!("{} CB {}", br.name, numbers[bus]));
-    b.link(&breaker, "Equipment.EquipmentContainer", vl);
-    b.flag(&breaker, "Equipment.inService", true);
-    sv.switches.push((breaker.clone(), br.out));
-    b.flag(&breaker, "Switch.normalOpen", br.out);
-    b.flag(&breaker, "Switch.open", br.out);
-    b.flag(&breaker, "Switch.locked", false);
-    b.flag(&breaker, "Switch.retained", false);
-    let cn = b.add(
-        "ConnectivityNode",
-        &format!("{}:node{side}", br.key),
-        &format!("{} end {}", br.name, numbers[bus]),
-    );
-    b.link(&cn, "ConnectivityNode.ConnectivityNodeContainer", vl);
-    let tn = if br.out {
-        let tn = b.add(
-            "TopologicalNode",
-            &format!("{}:tnode{side}", br.key),
-            &format!("{} end {}", br.name, numbers[bus]),
-        );
-        b.link(&tn, "TopologicalNode.BaseVoltage", bv);
-        b.link(&tn, "TopologicalNode.ConnectivityNodeContainer", vl);
-        tn
-    } else {
-        tnode[bus].clone()
-    };
-    b.link(&cn, "ConnectivityNode.TopologicalNode", &tn);
-    terminal(b, &breaker, &key, 1, &node[bus], &tnode[bus], true);
-    terminal(b, &breaker, &key, 2, &cn, &tn, true);
-    (cn, tn)
-}
-
-/// What the SV holds, gathered while the equipment is built.
-#[derive(Default)]
-struct SvState {
-    /// Topological node, kV, degrees.
-    voltage: Vec<(String, f64, f64)>,
-    /// Terminal, MW, MVAr, load sign.
-    flow: Vec<(String, f64, f64)>,
-    /// Conducting equipment, in service.
-    status: Vec<(String, bool)>,
-    /// Phase tap changers, at their step.
-    taps: Vec<(String, i64)>,
-    /// Shunt compensators, each with its one section.
-    sections: Vec<String>,
-    /// Switches, open.
-    switches: Vec<(String, bool)>,
-}
-
-impl SvState {
-    fn write(self, b: &mut Builder) {
-        for (tn, v, angle) in self.voltage {
-            let id = b.add("SvVoltage", &format!("sv voltage:{tn}"), "");
-            b.link(&id, "SvVoltage.TopologicalNode", &tn);
-            b.num(&id, "SvVoltage.v", v);
-            b.num(&id, "SvVoltage.angle", angle);
-        }
-        for (t, p, q) in self.flow {
-            let id = b.add("SvPowerFlow", &format!("sv flow:{t}"), "");
-            b.link(&id, "SvPowerFlow.Terminal", &t);
-            b.num(&id, "SvPowerFlow.p", p);
-            b.num(&id, "SvPowerFlow.q", q);
-        }
-        for (eq, on) in self.status {
-            let id = b.add("SvStatus", &format!("sv status:{eq}"), "");
-            b.link(&id, "SvStatus.ConductingEquipment", &eq);
-            b.flag(&id, "SvStatus.inService", on);
-        }
-        for (tc, step) in self.taps {
-            let id = b.add("SvTapStep", &format!("sv tap:{tc}"), "");
-            b.link(&id, "SvTapStep.TapChanger", &tc);
-            b.num(&id, "SvTapStep.position", step as f64);
-        }
-        for (sw, open) in self.switches {
-            let id = b.add("SvSwitch", &format!("sv switch:{sw}"), "");
-            b.link(&id, "SvSwitch.Switch", &sw);
-            b.flag(&id, "SvSwitch.open", open);
-        }
-        for sc in self.sections {
-            let id = b.add(
-                "SvShuntCompensatorSections",
-                &format!("sv sections:{sc}"),
-                "",
-            );
-            b.link(&id, "SvShuntCompensatorSections.ShuntCompensator", &sc);
-            b.num(&id, "SvShuntCompensatorSections.sections", 1.0);
-        }
-    }
-}
-
-/// An operational limit type: the permanent limit, or a temporary one of
-/// `duration` seconds.
-fn limit_type(b: &mut Builder, name: &str, duration: Option<f64>) -> String {
-    let id = b.add("OperationalLimitType", &format!("limit type:{name}"), name);
-    match duration {
-        None => {
-            b.value(&id, "OperationalLimitType.kind", "LimitKind.patl");
-            b.flag(&id, "OperationalLimitType.isInfiniteDuration", true);
-        }
-        Some(seconds) => {
-            b.value(&id, "OperationalLimitType.kind", "LimitKind.tatl");
-            b.flag(&id, "OperationalLimitType.isInfiniteDuration", false);
-            b.num(&id, "OperationalLimitType.acceptableDuration", seconds);
-        }
-    }
-    b.value(
-        &id,
-        "OperationalLimitType.direction",
-        "OperationalLimitDirectionKind.absoluteValue",
-    );
-    id
 }

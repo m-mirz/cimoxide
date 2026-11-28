@@ -22,11 +22,16 @@ const UUID_NAMESPACE: [u8; 16] = [
 /// The CGMES profiles a conversion writes, in the order of their files.
 pub const PROFILES: [&str; 4] = ["EQ", "SSH", "TP", "SV"];
 
+/// The profiles of a model without a state: no SV.
+pub const NO_STATE: [&str; 3] = ["EQ", "SSH", "TP"];
+
 /// What a header says about the model, besides its profile.
 #[derive(Clone, Debug)]
 pub struct Header {
-    /// `Model.created` and `Model.scenarioTime`.
+    /// `Model.created`, and `Model.scenarioTime` unless [`Header::scenario_time`] says.
     pub time: String,
+    /// `Model.scenarioTime`, where it isn't [`Header::time`].
+    pub scenario_time: Option<String>,
     pub description: String,
     pub modeling_authority_set: String,
 }
@@ -83,6 +88,18 @@ impl Builder {
     /// Adds an object of `class` with its mRID and name, and returns its id.
     pub fn add(&mut self, class: &str, key: &str, name: &str) -> String {
         let id = self.id(key);
+        self.add_as(id, class, key, name)
+    }
+
+    /// Adds an object whose mRID is keyed in `seed` rather than in this
+    /// model's: an object that two models converted apart share, such as a
+    /// UCTE X-node on the border between two TSOs' files.
+    pub fn add_shared(&mut self, seed: &str, class: &str, key: &str, name: &str) -> String {
+        let id = format!("_{}", uuid_v5(&format!("{seed}/{key}")));
+        self.add_as(id, class, key, name)
+    }
+
+    fn add_as(&mut self, id: String, class: &str, key: &str, name: &str) -> String {
         let class = self.class(class);
         assert!(
             !self.ds.entries.contains_key(&id),
@@ -166,13 +183,14 @@ impl Builder {
         self.put(id, attr, FieldValue::Resource(value.to_string()));
     }
 
-    /// The model's files, one per profile of [`PROFILES`], each with its
-    /// header; each depends on the one before it (SV on TP, TP on SSH, SSH on
-    /// EQ), and is named `<stem>_<profile>.xml`.
+    /// The model's files, one per profile of `codes` ([`PROFILES`] or
+    /// [`NO_STATE`]), each with its header; each depends on the one before it
+    /// (SV on TP, TP on SSH, SSH on EQ), and is named `<stem>_<profile>.xml`.
     pub fn finish(
         mut self,
         stem: &str,
         header: &Header,
+        codes: &[&str],
     ) -> Result<Vec<(String, String)>, Box<dyn std::error::Error>> {
         let profiles = self
             .reg
@@ -181,7 +199,7 @@ impl Builder {
             .profiles;
         let full_model = self.class("FullModel");
         let mut previous: Option<String> = None;
-        for code in PROFILES {
+        for &code in codes {
             let uri = profiles
                 .iter()
                 .find(|(c, _)| *c == code)
@@ -194,7 +212,11 @@ impl Builder {
             self.insert(id.clone(), Element::new(full_model, id.clone()));
             self.text(&id, "Model.profile", uri);
             self.text(&id, "Model.created", &header.time);
-            self.text(&id, "Model.scenarioTime", &header.time);
+            self.text(
+                &id,
+                "Model.scenarioTime",
+                header.scenario_time.as_deref().unwrap_or(&header.time),
+            );
             self.text(&id, "Model.description", &header.description);
             self.text(
                 &id,
@@ -207,7 +229,7 @@ impl Builder {
             }
             previous = Some(id);
         }
-        PROFILES
+        codes
             .iter()
             .map(|code| {
                 Ok((
