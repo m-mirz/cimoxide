@@ -16,6 +16,11 @@ cimox import [--json] <xml-files...>
 cimox convert --to json <xml-files...> [--out <output.json>]
 cimox convert --to xml <input.json> [--profile EQ,SSH] [--out <output.xml|dir/>]
 
+# Convert MATPOWER cases (.m) and UCTE-DEF files (.uct) to CGMES 3.0: <stem>_EQ.xml, _SSH, _TP
+# (and _SV from MATPOWER) into --out (default .), or one <stem>.zip; the notes go to stderr
+cimox convert <case.m | file.uct ...> [--out <dir/>] [--zip]
+              [--no-breakers] [--no-name-grouping] [--time <2026-01-01T00:00:00Z>]
+
 # Run SHACL + SPARQL validation
 cimox validate [--profiles EQ,SSH,...] [--solved] [--not-solved]
                [--common] [--quality] [--silence rule1,rule2]
@@ -74,8 +79,8 @@ or open `editors/vscode/` in VS Code and press F5 (with `cimoxide.server.path` p
 
 `cimmcp` (crate `cimoxide-mcp`) is a [Model Context Protocol](https://modelcontextprotocol.io)
 server over stdio, so an LLM chat can answer questions about a model set — "which generators
-are in BE and what is their P?", "why does this line fail validation?". Its tools are
-read-only:
+are in BE and what is their P?", "why does this line fail validation?". Its tools read, but
+for `convert`, which writes a converted model set into the workspace:
 
 | Tool | |
 |---|---|
@@ -86,6 +91,7 @@ read-only:
 | `validate` | the findings of `cimox validate`, by rule, filterable |
 | `sparql` | a SPARQL query over the merged CGMES data |
 | `describe_class` | a class's, attribute's, enumeration's or enumeration value's definition from the ENTSO-E vocabulary, and what a class carries |
+| `convert` | a MATPOWER case or UCTE-DEF file converted to CGMES, written as a model set of its own, with the conversion's notes |
 
 A model set is decoded once and kept until one of its files changes. `--dir <path>` (else
 `CIMOXIDE_MODEL_DIR`, else the working directory) is where relative paths resolve. The VS Code

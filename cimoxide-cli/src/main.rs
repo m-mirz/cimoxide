@@ -14,6 +14,10 @@ fn or_die<T, E: std::fmt::Display>(result: Result<T, E>, context: &str) -> T {
 fn usage() -> ! {
     eprintln!("Usage:");
     eprintln!("  cimox import [--json] <xml-files...>");
+    eprintln!("  cimox convert <case.m | file.uct ...> [--out <dir/>] [--zip]");
+    eprintln!(
+        "                [--no-breakers] [--no-name-grouping] [--time <2026-01-01T00:00:00Z>]"
+    );
     eprintln!("  cimox convert --to json <xml-files...> [--out <output.json>]");
     eprintln!("  cimox convert --to xml  <input.json>   [--out <output.xml>]");
     eprintln!("  cimox convert --to xml  <input.json>   --profile EQ,SSH [--out <dir/>]");
@@ -63,6 +67,8 @@ fn main() {
     let mut out_path: Option<PathBuf> = None;
     let mut profile_str: Option<String> = None;
     let mut input_files: Vec<PathBuf> = Vec::new();
+    let mut import = cimimport::Options::default();
+    let mut zip = false;
 
     let mut i = 1usize;
     while i < args.len() {
@@ -91,6 +97,17 @@ fn main() {
                 }
                 profile_str = Some(args[i].clone());
             }
+            "--zip" => zip = true,
+            "--no-breakers" => import.breakers = false,
+            "--no-name-grouping" => import.name_grouping = false,
+            "--time" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("error: --time requires an argument");
+                    usage();
+                }
+                import.time = Some(args[i].clone());
+            }
             arg if !arg.starts_with('-') => {
                 input_files.push(PathBuf::from(arg));
             }
@@ -100,6 +117,29 @@ fn main() {
             }
         }
         i += 1;
+    }
+
+    // MATPOWER and UCTE-DEF files convert to CGMES, whatever else is asked.
+    let convertible = |p: &PathBuf| cimimport::convertible(&p.to_string_lossy());
+    if !input_files.is_empty() && input_files.iter().all(convertible) {
+        if to_format.as_deref().is_some_and(|f| f != "cgmes") || profile_str.is_some() {
+            eprintln!(
+                "error: MATPOWER and UCTE-DEF files convert to CGMES; drop --to and --profile"
+            );
+            usage();
+        }
+        cmd_import_convert(&input_files, out_path.as_deref(), zip, &import);
+        return;
+    }
+    if input_files.iter().any(convertible) {
+        eprintln!("error: convert MATPOWER or UCTE-DEF files on their own, not with CIM files");
+        usage();
+    }
+    if zip || !import.breakers || !import.name_grouping || import.time.is_some() {
+        eprintln!(
+            "error: --zip, --no-breakers, --no-name-grouping and --time are for MATPOWER and UCTE-DEF files"
+        );
+        usage();
     }
 
     let format = to_format.as_deref().unwrap_or_else(|| {
@@ -126,6 +166,75 @@ fn main() {
             usage();
         }
     }
+}
+
+/// Each MATPOWER or UCTE-DEF file converted to CGMES: its profiles written
+/// into `out` (default the current directory), or one `<stem>.zip` there.
+/// The written paths go to stdout, what the conversion decided to stderr.
+fn cmd_import_convert(
+    files: &[PathBuf],
+    out: Option<&std::path::Path>,
+    zip: bool,
+    options: &cimimport::Options,
+) {
+    let dir = out.unwrap_or_else(|| std::path::Path::new("."));
+    or_die(
+        std::fs::create_dir_all(dir),
+        &format!("error creating directory {}", dir.display()),
+    );
+    for file in files {
+        let name = file.to_string_lossy();
+        let bytes = or_die(std::fs::read(file), &format!("error reading {name}"));
+        let model = or_die(
+            cimimport::convert(&name, &bytes, options),
+            &format!("error converting {name}"),
+        );
+        let format = cimimport::Format::of(&name).map_or("", cimimport::Format::name);
+        for note in &model.notes {
+            eprintln!("{name}: note: {note}");
+        }
+        if zip {
+            let stem = file
+                .file_stem()
+                .map_or("model".into(), |s| s.to_string_lossy());
+            let path = dir.join(format!("{stem}.zip"));
+            or_die(
+                write_zip(&path, &model.files),
+                &format!("error writing {}", path.display()),
+            );
+            println!("{}", path.display());
+        } else {
+            for (file_name, xml) in &model.files {
+                let path = dir.join(file_name);
+                or_die(
+                    std::fs::write(&path, xml),
+                    &format!("error writing {}", path.display()),
+                );
+                println!("{}", path.display());
+            }
+        }
+        eprintln!(
+            "{name}: converted from {format}, {} file(s), {} note(s)",
+            model.files.len(),
+            model.notes.len()
+        );
+    }
+}
+
+/// `files` as `(name, text)` in a deflated zip at `path`.
+fn write_zip(path: &std::path::Path, files: &[(String, String)]) -> Result<(), String> {
+    use std::io::Write as _;
+    let out = std::fs::File::create(path).map_err(|e| e.to_string())?;
+    let mut zip = zip::ZipWriter::new(out);
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    for (name, text) in files {
+        zip.start_file(name.as_str(), options)
+            .map_err(|e| e.to_string())?;
+        zip.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+    }
+    zip.finish().map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 fn cmd_to_json(xml_files: &[PathBuf], out: Option<&std::path::Path>) {

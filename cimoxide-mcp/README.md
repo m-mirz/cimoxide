@@ -6,8 +6,8 @@
 a model: which generators a model has and their set points, why an object fails
 validation, what a CIM class or attribute means.
 
-Its tools read; `export` and `edit` write a file, inside the workspace, over an existing one only
-when told to and never over a model set's own files:
+Its tools read; `export`, `edit` and `convert` write files, inside the workspace, over existing
+ones only when told to and never over a model set's own files:
 
 | Tool | |
 |---|---|
@@ -21,6 +21,7 @@ when told to and never over a model set's own files:
 | `export` | one profile (CGMES or NC) or the whole set as RDF/XML, as `to_xml_for_profile` / `to_xml` write it; or every decoded object as JSON |
 | `edit` | update, copy, create and delete objects, and write the result as `export` does |
 | `describe_class` | definitions of classes, attributes and enumerations from the ENTSO-E vocabulary |
+| `convert` | a MATPOWER case (`.m`) or UCTE-DEF file (`.uct`) converted to CGMES, its profiles written into a directory the other tools then read as a model set, with the conversion's notes |
 
 A model set is every CIM XML file in one directory (`path`), or the files and directories
 listed in `files`, for a model whose files lie apart (an IGM with its boundary and common
