@@ -1,8 +1,9 @@
-//! Importers from other power-grid formats into CGMES 3.0.
+//! Importers from other power-grid formats into CGMES 3.0: MATPOWER cases
+//! ([`matpower`]) and UCTE-DEF files ([`ucte()`]).
 //!
-//! A conversion takes a file's text and gives the model's files as text, EQ,
-//! SSH, TP and SV, with what it had to decide on the case's behalf as
-//! [`Converted::notes`]. Nothing here touches the filesystem, so the same code
+//! A conversion takes a file's contents and gives the model's files as text,
+//! EQ, SSH, TP and, where the source holds a state, SV, with what it had to
+//! decide on the case's behalf as [`Converted::notes`]. Nothing here touches the filesystem, so the same code
 //! runs in the CLI, the language server and in WebAssembly.
 //!
 //! The objects' mRIDs are v5 UUIDs of the case's name and each object's place
@@ -26,13 +27,16 @@
 pub mod build;
 pub mod grid;
 pub mod matpower;
+pub mod ucte;
 
 pub use matpower::MatpowerError;
+pub use ucte::UcteError;
 
 /// A converted model.
 #[derive(Clone, Debug)]
 pub struct Converted {
-    /// `(file name, RDF/XML)`, one per profile: EQ, SSH, TP, SV.
+    /// `(file name, RDF/XML)`, one per profile: EQ, SSH, TP and, from a
+    /// source with a state, SV.
     pub files: Vec<(String, String)>,
     /// What the conversion invented, assumed or left out, one sentence each.
     pub notes: Vec<String>,
@@ -75,9 +79,18 @@ pub fn matpower(
     matpower::map::convert(&case, stem(file_name), options)
 }
 
+/// Converts the UCTE-DEF file `bytes`, read from the file `file_name`, whose
+/// stem names the model's files. Bytes, not text: UCTE files are Latin-1, and
+/// their columns are counted in bytes.
+pub fn ucte(file_name: &str, bytes: &[u8], options: &Options) -> Result<Converted, UcteError> {
+    let file = ucte::parse::parse(bytes)?;
+    ucte::map::convert(&file, stem(file_name), options)
+}
+
 /// Whether `file_name` names a file one of the converters reads.
 pub fn convertible(file_name: &str) -> bool {
-    file_name.to_ascii_lowercase().ends_with(".m")
+    let name = file_name.to_ascii_lowercase();
+    name.ends_with(".m") || name.ends_with(".uct")
 }
 
 /// `case14` for `dir/case14.m`.

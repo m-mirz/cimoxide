@@ -88,6 +88,18 @@ impl Builder {
     /// Adds an object of `class` with its mRID and name, and returns its id.
     pub fn add(&mut self, class: &str, key: &str, name: &str) -> String {
         let id = self.id(key);
+        self.add_as(id, class, key, name)
+    }
+
+    /// Adds an object whose mRID is keyed in `seed` rather than in this
+    /// model's: an object that two models converted apart share, such as a
+    /// UCTE X-node on the border between two TSOs' files.
+    pub fn add_shared(&mut self, seed: &str, class: &str, key: &str, name: &str) -> String {
+        let id = format!("_{}", uuid_v5(&format!("{seed}/{key}")));
+        self.add_as(id, class, key, name)
+    }
+
+    fn add_as(&mut self, id: String, class: &str, key: &str, name: &str) -> String {
         let class = self.class(class);
         assert!(
             !self.ds.entries.contains_key(&id),

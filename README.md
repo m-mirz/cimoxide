@@ -115,7 +115,7 @@ see [`cimoxide-mcp/README.md`](cimoxide-mcp/README.md).
 | `cimoxide` | Facade re-exporting `cimmodel` (as `model`), `cimvalidation`, `cimimport` (as `import`) and `cimsparql` |
 | `cimoxide-cli` | The command-line tool, `cimox` |
 | `cimview` | A model set's grid and tree, with findings, as JSON for whatever draws them |
-| `cimimport` | Other grid formats into CGMES 3.0 (EQ, SSH, TP, SV): MATPOWER `.m` cases so far |
+| `cimimport` | Other grid formats into CGMES 3.0 (EQ, SSH, TP, SV): MATPOWER `.m` cases and UCTE-DEF `.uct` files |
 | `cimoxide-lsp` | `cimlsp`, the language server; its VS Code extension is `editors/vscode/` |
 | `cimoxide-mcp` | `cimmcp`, the MCP server for chat clients |
 | `cimoxide-py` | Python bindings (PyO3, built with `maturin`, outside the Cargo workspace) |
