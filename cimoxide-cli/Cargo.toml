@@ -1,6 +1,6 @@
 [package]
 name = "cimoxide-cli"
-description = "cimox: command-line tool to decode, validate, convert and query ENTSO-E CGMES data"
+description = "cimox: command-line tool to decode, validate, convert and query ENTSO-E CGMES data, and to convert MATPOWER and UCTE-DEF files to it"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -17,8 +17,11 @@ path = "src/main.rs"
 cimoxide-model      = { workspace = true, features = ["dynamic-schema"] }
 cimoxide-validation = { workspace = true, features = ["dynamic-shapes"] }
 cimoxide-sparql     = { workspace = true, optional = true }
+cimoxide-import     = { workspace = true }
 serde_json     = "1"
 quick-xml      = { version = "0.37", features = ["encoding"] }
+# `cimox convert --zip`: the profiles a MATPOWER or UCTE file converts to, in one archive.
+zip            = { version = "2", default-features = false, features = ["deflate"] }
 
 [features]
 # On by default: the CLI is an end-user artifact. The library crates stay feature-free, so
@@ -28,3 +31,4 @@ sparql = ["dep:cimoxide-sparql", "cimoxide-validation/sparql-shapes"]
 
 [dev-dependencies]
 cimoxide-model = { workspace = true }
+zip            = { version = "2", default-features = false, features = ["deflate"] }

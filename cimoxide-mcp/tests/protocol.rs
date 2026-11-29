@@ -123,6 +123,7 @@ fn lists_tools_and_rejects_unknown_ones() {
             "sparql",
             "export",
             "edit",
+            "convert",
             "describe_class"
         ]
     );
@@ -720,5 +721,73 @@ fn dumps_every_object_as_json() {
     assert!(err && both.contains("takes no `profile`"), "{both}");
     let (bad, err) = s.call("export", json!({ "path": file, "format": "ttl" }));
     assert!(err && bad.contains("`rdfxml` or `json`"), "{bad}");
+    std::fs::remove_dir_all(repo_root().join(&dir)).unwrap();
+}
+
+/// A MATPOWER case and a UCTE file converted to CGMES, each into a directory
+/// the other tools then read as a model set.
+#[test]
+fn convert_writes_a_model_set_of_its_own() {
+    let mut s = Server::start();
+    let dir = format!("target/cimmcp-convert-{}", std::process::id());
+
+    let out = format!("{dir}/case14");
+    let text = s.ok(
+        "convert",
+        json!({ "source": "benchmark-grids/matpower/case14.m", "output": out }),
+    );
+    assert!(
+        text.starts_with("Converted benchmark-grids/matpower/case14.m from MATPOWER:"),
+        "{text}"
+    );
+    for profile in ["EQ", "SSH", "TP", "SV"] {
+        assert!(
+            text.contains(&format!("{out}/case14_{profile}.xml")),
+            "{text}"
+        );
+    }
+    assert!(text.contains(&format!("`path: \"{out}\"`")), "{text}");
+    assert!(text.contains("- mpc.gencost not converted"), "{text}");
+    let summary = s.ok("summary", json!({ "path": out }));
+    assert!(summary.contains("BusbarSection"), "{summary}");
+    let (again, err) = s.call(
+        "convert",
+        json!({ "source": "benchmark-grids/matpower/case14.m", "output": out }),
+    );
+    assert!(err && again.contains("set `overwrite`"), "{again}");
+    s.ok(
+        "convert",
+        json!({ "source": "benchmark-grids/matpower/case14.m", "output": out, "overwrite": true, "breakers": false }),
+    );
+    let eq = std::fs::read_to_string(repo_root().join(&out).join("case14_EQ.xml")).unwrap();
+    assert!(
+        !eq.contains("cim:Breaker "),
+        "breakers: false reaches the converter"
+    );
+
+    // Without `output`, a directory named after the source, beside it.
+    let uct = format!("{dir}/grid.uct");
+    std::fs::copy(
+        repo_root().join("benchmark-grids/powsybl-open-rao/files/cases/common/TestCase12Nodes.uct"),
+        repo_root().join(&uct),
+    )
+    .unwrap();
+    let text = s.ok("convert", json!({ "source": uct }));
+    assert!(text.contains("from UCTE-DEF"), "{text}");
+    assert!(text.contains(&format!("{dir}/grid/grid_EQ.xml")), "{text}");
+    assert!(!text.contains("_SV.xml"), "UCTE holds no state: {text}");
+
+    let (unknown, err) = s.call("convert", json!({ "source": "README.md" }));
+    assert!(
+        err && unknown.contains("neither a MATPOWER case"),
+        "{unknown}"
+    );
+    let (missing, err) = s.call("convert", json!({ "source": "nope.m" }));
+    assert!(err && missing.contains("does not exist"), "{missing}");
+    let (outside, err) = s.call(
+        "convert",
+        json!({ "source": "benchmark-grids/matpower/case14.m", "output": "../outside" }),
+    );
+    assert!(err && outside.contains("output"), "{outside}");
     std::fs::remove_dir_all(repo_root().join(&dir)).unwrap();
 }

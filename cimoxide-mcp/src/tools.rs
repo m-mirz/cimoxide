@@ -1,7 +1,7 @@
 //! The tools: their definitions as `tools/list` returns them, and what each
-//! does. Every tool reads; `export` and `edit` write, a file inside the
-//! workspace the caller names, never over an existing one unless told to, and
-//! never a model set's files in place. Output is
+//! does. Every tool reads; `export`, `edit` and `convert` write, files inside
+//! the workspace the caller names, never over existing ones unless told to,
+//! and never a model set's files in place. Output is
 //! plain text sized for a model's context — long lists stop at a `limit` and
 //! say how many more there are.
 
@@ -166,6 +166,21 @@ pub fn definitions() -> Value {
             "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false },
         },
         {
+            "name": "convert",
+            "title": "Convert a MATPOWER or UCTE-DEF file to CGMES",
+            "description": "Convert a MATPOWER case (`.m`) or a UCTE-DEF file (`.uct`) to CGMES 3.0 and write its profiles (EQ, SSH, TP, and SV from \
+    MATPOWER, which holds a state) into a directory, a model set of its own that every other tool then reads by `path`. Returns the files written \
+    and the notes: what the conversion invented, assumed or left out (substations it grouped, breakers it added, data CGMES has no place for).",
+            "inputSchema": { "type": "object", "properties": {
+                "source": { "type": "string", "description": "The `.m` or `.uct` file, relative to the workspace." },
+                "output": { "type": "string", "description": "Directory to write into, relative to the workspace and inside it. Default: one named after the source, beside it (`grids/case14.m` → `grids/case14/`)." },
+                "breakers": { "type": "boolean", "description": "A breaker at each end of each branch, so a branch can be switched (default true)." },
+                "name_grouping": { "type": "boolean", "description": "MATPOWER: buses whose names differ only in a trailing number, and which a branch joins, in one substation (default true)." },
+                "overwrite": { "type": "boolean", "description": "Replace files the conversion writes if they exist (default false)." },
+            }, "required": ["source"] },
+            "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false },
+        },
+        {
             "name": "describe_class",
             "title": "Describe a CIM class",
             "description": "What the CGMES/NC schema says about a class: its definition from the ENTSO-E vocabulary, superclasses, subclasses, profiles \
@@ -193,6 +208,7 @@ pub fn call(session: &mut Session, name: &str, args: &Value) -> Option<Result<St
         "sparql" => sparql(session, args),
         "export" => export(session, args),
         "edit" => edit(session, args),
+        "convert" => convert(session, args),
         "describe_class" => describe_class(args),
         _ => return None,
     })
@@ -1123,6 +1139,86 @@ fn deliver(
     );
     if joins {
         msg.push_str(" Its directory holds the model set's files, so the set now includes it.");
+    }
+    Ok(msg)
+}
+
+/// A MATPOWER or UCTE-DEF file converted to CGMES, its profiles written into a
+/// directory of their own.
+fn convert(session: &mut Session, args: &Value) -> Result<String, String> {
+    let source = str_arg(args, "source").ok_or("`source` is required: a `.m` or `.uct` file")?;
+    let path = session.resolve(Some(source));
+    let shown = session.relative(&path);
+    let Some(format) = cimimport::Format::of(&shown) else {
+        return Err(format!(
+            "{shown} is neither a MATPOWER case (`.m`) nor a UCTE-DEF file (`.uct`)"
+        ));
+    };
+    if !path.is_file() {
+        return Err(format!(
+            "{} does not exist (paths are relative to {})",
+            path.display(),
+            session.base.display()
+        ));
+    }
+    let dir = match str_arg(args, "output") {
+        Some(o) => output_path(&session.base, o)?,
+        None => {
+            let stem = path.file_stem().ok_or("`source` names no file")?;
+            let dir = path.with_file_name(stem);
+            if !dir.starts_with(&session.base) {
+                return Err("the source is outside the workspace; give `output`".into());
+            }
+            dir
+        }
+    };
+    let flag = |key: &str| args.get(key).and_then(Value::as_bool).unwrap_or(true);
+    let options = cimimport::Options {
+        breakers: flag("breakers"),
+        name_grouping: flag("name_grouping"),
+        time: None,
+    };
+    let bytes = std::fs::read(&path).map_err(|e| format!("reading {shown}: {e}"))?;
+    let model = cimimport::convert(&shown, &bytes, &options)
+        .map_err(|e| format!("converting {shown}: {e}"))?;
+    if !bool_arg(args, "overwrite")
+        && let Some((name, _)) = model.files.iter().find(|(name, _)| dir.join(name).exists())
+    {
+        return Err(format!(
+            "{} exists; set `overwrite` to replace it",
+            session.relative(&dir.join(name))
+        ));
+    }
+    // Other CIM files there would make the conversion part of their set.
+    let others = session::cim_files(&dir)
+        .into_iter()
+        .filter(|f| {
+            !model
+                .files
+                .iter()
+                .any(|(name, _)| f.file_name().is_some_and(|n| n == name.as_str()))
+        })
+        .count();
+    std::fs::create_dir_all(&dir).map_err(|e| format!("creating {}: {e}", dir.display()))?;
+    let mut msg = format!("Converted {shown} from {}:", format.name());
+    for (name, xml) in &model.files {
+        let out = dir.join(name);
+        std::fs::write(&out, xml).map_err(|e| format!("writing {}: {e}", out.display()))?;
+        let _ = write!(msg, "\n  {} ({} bytes)", session.relative(&out), xml.len());
+    }
+    let set = session.relative(&dir);
+    let _ = write!(msg, "\nThe other tools read it with `path: \"{set}\"`.");
+    if others > 0 {
+        let _ = write!(
+            msg,
+            " That directory also holds {others} other CIM file(s), which are part of that set."
+        );
+    }
+    if !model.notes.is_empty() {
+        msg.push_str("\nNotes:");
+        for note in &model.notes {
+            let _ = write!(msg, "\n  - {note}");
+        }
     }
     Ok(msg)
 }

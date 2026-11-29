@@ -87,10 +87,81 @@ pub fn ucte(file_name: &str, bytes: &[u8], options: &Options) -> Result<Converte
     ucte::map::convert(&file, stem(file_name), options)
 }
 
+/// The formats the converters read, by file name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    /// A MATPOWER case, `.m`.
+    Matpower,
+    /// A UCTE-DEF file, `.uct`.
+    Ucte,
+}
+
+impl Format {
+    /// The format `file_name`'s extension names, if a converter reads it.
+    pub fn of(file_name: &str) -> Option<Self> {
+        let name = file_name.to_ascii_lowercase();
+        if name.ends_with(".m") {
+            Some(Self::Matpower)
+        } else if name.ends_with(".uct") {
+            Some(Self::Ucte)
+        } else {
+            None
+        }
+    }
+
+    /// `MATPOWER`, `UCTE-DEF`: how a front end names it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Matpower => "MATPOWER",
+            Self::Ucte => "UCTE-DEF",
+        }
+    }
+}
+
 /// Whether `file_name` names a file one of the converters reads.
 pub fn convertible(file_name: &str) -> bool {
-    let name = file_name.to_ascii_lowercase();
-    name.ends_with(".m") || name.ends_with(".uct")
+    Format::of(file_name).is_some()
+}
+
+/// Why [`convert`] failed.
+#[derive(Debug)]
+pub enum ConvertError {
+    /// The file name names no format a converter reads.
+    Unknown(String),
+    Matpower(MatpowerError),
+    Ucte(UcteError),
+}
+
+impl std::fmt::Display for ConvertError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ConvertError::Unknown(name) => write!(
+                f,
+                "{name} is neither a MATPOWER case (.m) nor a UCTE-DEF file (.uct)"
+            ),
+            ConvertError::Matpower(e) => write!(f, "{e}"),
+            ConvertError::Ucte(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for ConvertError {}
+
+/// Converts the file `bytes`, read from `file_name`, by the format its
+/// extension names: what a front end that takes any convertible file calls.
+pub fn convert(
+    file_name: &str,
+    bytes: &[u8],
+    options: &Options,
+) -> Result<Converted, ConvertError> {
+    match Format::of(file_name) {
+        // MATPOWER cases are ASCII; a stray byte in a comment costs only
+        // that character.
+        Some(Format::Matpower) => matpower(file_name, &String::from_utf8_lossy(bytes), options)
+            .map_err(ConvertError::Matpower),
+        Some(Format::Ucte) => ucte(file_name, bytes, options).map_err(ConvertError::Ucte),
+        None => Err(ConvertError::Unknown(file_name.to_string())),
+    }
 }
 
 /// `case14` for `dir/case14.m`.

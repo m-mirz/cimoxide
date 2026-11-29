@@ -370,7 +370,8 @@ a `FileDecorationProvider` on the items' `cimoxide-tree:` resource URIs, which c
 
 `cimmcp`: MCP over stdio as newline-delimited JSON-RPC, hand-written in `src/main.rs` (no
 async runtime, no MCP SDK). Tools in `src/tools.rs`, output plain text with a `limit`; all read
-but `export` and `edit`, which write `to_xml_for_profile`/`to_xml` output to a file inside the
+but `convert` (a MATPOWER or UCTE file through `cimimport::convert`, its profiles written into a
+directory of their own, by default named after the source beside it) and `export` and `edit`, which write `to_xml_for_profile`/`to_xml` output to a file inside the
 workspace (never over one unless `overwrite`, never over a model set's own file), or return it
 when short; `format: "json"` writes instead every object of `entries` and `foreign`, as
 cimoxide-py gives them. `edit` applies its changes to a fresh decode of the set, in JSON element form through
