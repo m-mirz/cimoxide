@@ -10,7 +10,9 @@
 //! A document being edited is often not well-formed; the pass stops at the
 //! first syntax error and keeps what it has.
 
-use cimmodel::base::ClassDef;
+use std::sync::OnceLock;
+
+use cimmodel::base::{ClassDef, FastMap};
 use cimmodel::registry::type_registry;
 use quick_xml::Reader;
 use quick_xml::events::Event;
@@ -67,6 +69,9 @@ pub struct Index {
     /// default namespace.
     pub namespaces: Vec<(String, String)>,
     pub elements: Vec<Element>,
+    /// The elements by mRID, by their place in `elements`: made on the first
+    /// [`Index::of`].
+    by_mrid: OnceLock<FastMap<String, Vec<u32>>>,
 }
 
 /// The local part of a qualified name.
@@ -224,6 +229,25 @@ impl Index {
             ix.elements.push(el);
         }
         ix
+    }
+
+    /// The elements writing the object `mrid`, in document order.
+    pub fn of(&self, mrid: &str) -> impl Iterator<Item = &Element> {
+        self.places_of(mrid)
+            .iter()
+            .map(|&i| &self.elements[i as usize])
+    }
+
+    /// The places in `elements` of those writing the object `mrid`, in document order.
+    pub fn places_of(&self, mrid: &str) -> &[u32] {
+        let by = self.by_mrid.get_or_init(|| {
+            let mut by: FastMap<String, Vec<u32>> = FastMap::default();
+            for (i, e) in self.elements.iter().enumerate() {
+                by.entry(e.mrid.clone()).or_default().push(i as u32);
+            }
+            by
+        });
+        by.get(mrid).map_or(&[][..], Vec::as_slice)
     }
 
     /// The namespace IRI `prefix` is bound to at the root.

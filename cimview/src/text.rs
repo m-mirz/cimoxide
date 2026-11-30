@@ -107,7 +107,12 @@ impl LineIndex {
 
 /// `text` with `edits` applied, each placed in `text` as it was: they must not overlap.
 pub fn apply(text: &str, edits: &[TextEdit]) -> String {
-    let lines = LineIndex::new(text);
+    apply_indexed(text, &LineIndex::new(text), edits)
+}
+
+/// [`apply`], with the lines of `text` already counted. In one pass: the text is copied once
+/// however many the edits, which matters for a file of 80 MB.
+pub fn apply_indexed(text: &str, lines: &LineIndex, edits: &[TextEdit]) -> String {
     let mut spans: Vec<(usize, usize, &str)> = edits
         .iter()
         .map(|e| {
@@ -118,22 +123,25 @@ pub fn apply(text: &str, edits: &[TextEdit]) -> String {
             )
         })
         .collect();
-    // From the end, so each offset still holds; at one place, in the order given.
-    spans.sort_by_key(|s| std::cmp::Reverse(s.0));
-    let mut out = text.to_string();
-    let mut i = 0;
+    // Stable: inserts at one place keep their order.
+    spans.sort_by_key(|s| s.0);
+    let added: usize = spans.iter().map(|s| s.2.len()).sum();
+    let mut out = String::with_capacity(text.len() + added);
+    let (mut at, mut i) = (0, 0);
     while i < spans.len() {
-        let at = spans[i].0;
+        let start = spans[i].0;
         let mut j = i;
-        while j < spans.len() && spans[j].0 == at {
+        while j < spans.len() && spans[j].0 == start {
             j += 1;
         }
-        // Inserts at one place keep their order; a replacement among them takes its span.
-        let end = spans[i..j].iter().map(|s| s.1).max().unwrap_or(at);
-        let joined: String = spans[i..j].iter().map(|s| s.2).collect();
-        out.replace_range(at..end, &joined);
+        // A replacement among inserts at one place takes its span.
+        let end = spans[i..j].iter().map(|s| s.1).max().unwrap_or(start);
+        out.push_str(&text[at.min(start)..start]);
+        spans[i..j].iter().for_each(|s| out.push_str(s.2));
+        at = at.max(end);
         i = j;
     }
+    out.push_str(&text[at.min(text.len())..]);
     out
 }
 
