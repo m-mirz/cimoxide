@@ -471,6 +471,42 @@ mod tests {
         assert!(touched <= 6, "{touched}");
     }
 
+    /// The grid of `texts` laid out as it is built anew, given that of `before`.
+    fn laid_out_as_anew(before: &[(String, String)], texts: &[(String, String)]) -> bool {
+        let previous = [decode_all(before)];
+        let previous = grid::build(&Model::new(&previous));
+        let now = [decode_all(texts)];
+        let m = Model::new(&now);
+        let kept = format!("{:?}", grid::build_like(&m, Some(previous)).auto);
+        kept == format!("{:?}", grid::build(&m).auto)
+    }
+
+    #[test]
+    fn a_grid_keeps_its_layout_as_it_would_come_out() {
+        let texts = micro_grid();
+        let after = |edits: Vec<(String, Vec<crate::text::TextEdit>)>| -> Vec<(String, String)> {
+            texts
+                .iter()
+                .map(|(n, t)| match edits.iter().find(|(m, _)| m == n) {
+                    Some((_, e)) => (n.clone(), apply(t, e)),
+                    None => (n.clone(), t.clone()),
+                })
+                .collect()
+        };
+        // A field set: the same substations and lines.
+        let model = decode_all(&texts);
+        let line = model.by_type["ACLineSegment"][0].clone();
+        let named = after(edits_of(&texts, |f| {
+            edit::set_field(f, "", &line, "IdentifiedObject.name", "renamed").unwrap()
+        }));
+        assert!(laid_out_as_anew(&texts, &named));
+        // A line gone: laid out anew.
+        let gone = after(edits_of(&texts, |f| {
+            edit::delete(f, &HashSet::from([line.as_str()])).edits
+        }));
+        assert!(laid_out_as_anew(&texts, &gone));
+    }
+
     #[test]
     fn an_edit_of_the_root_is_refused() {
         let texts = micro_grid();
