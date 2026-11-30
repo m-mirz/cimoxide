@@ -36,8 +36,22 @@ pub fn refresh(model: &mut CimDataset, before: &[File], files: &[File]) -> Resul
         }
         touched(old, new, &mut ids)?;
     }
-    let ids: Vec<String> = ids.into_iter().map(str::to_string).collect();
-    for id in &ids {
+    let ids: BTreeSet<String> = ids.into_iter().map(str::to_string).collect();
+    refresh_objects(model, &ids, files)
+}
+
+/// `model` with the objects `ids` decoded again from `files` as they are now (in the order the
+/// model was decoded from them): for an edit that knows the objects it touched, as
+/// [`crate::index::Index::edited`] tells. The number of objects. An error as [`refresh`]'s.
+pub fn refresh_objects(
+    model: &mut CimDataset,
+    ids: &BTreeSet<String>,
+    files: &[File],
+) -> Result<usize, String> {
+    if ids.contains("") {
+        return Err("an object without an mRID".into());
+    }
+    for id in ids {
         model.remove(id);
     }
     for file in files {
@@ -161,6 +175,7 @@ mod tests {
     use crate::edit::{self, Edits};
     use crate::grid::{self, Model};
     use crate::index::Index;
+    use crate::text::Range;
     use crate::text::{LineIndex, apply};
     use crate::tree;
 
@@ -345,6 +360,115 @@ mod tests {
         });
         // The breaker, its terminals and connectivity nodes at least.
         assert!(n >= 3, "{n}");
+    }
+
+    /// `edits` of the files `texts`, each file's index edited as read anew.
+    fn indexes_edited_as_read(
+        texts: &[(String, String)],
+        edits: &[(String, Vec<crate::text::TextEdit>)],
+    ) -> usize {
+        let mut all = 0;
+        assert!(
+            edits.iter().any(|(_, e)| !e.is_empty()),
+            "the edit changes nothing"
+        );
+        for (name, changes) in edits {
+            let old = &texts.iter().find(|(n, _)| n == name).unwrap().1;
+            let new = apply(old, changes);
+            let (old_lines, new_lines) = (LineIndex::new(old), LineIndex::new(&new));
+            let (edited, touched) = Index::build(old)
+                .edited(old, &old_lines, &new, &new_lines, changes)
+                .unwrap_or_else(|_| panic!("{name}: refused"));
+            let read = Index::build(&new);
+            assert_eq!(
+                format!("{:?}", edited.elements),
+                format!("{:?}", read.elements),
+                "{name}"
+            );
+            // What differs is among what it touched.
+            let was = Index::build(old);
+            let before: BTreeMap<&str, String> = was
+                .elements
+                .iter()
+                .map(|e| (e.mrid.as_str(), slice(old, &old_lines, e).to_string()))
+                .collect();
+            for e in &read.elements {
+                if before.get(e.mrid.as_str()).map(String::as_str)
+                    != Some(slice(&new, &new_lines, e))
+                {
+                    assert!(touched.contains(&e.mrid), "{name}: {} not touched", e.mrid);
+                }
+            }
+            all += touched.len();
+        }
+        all
+    }
+
+    fn slice<'t>(text: &'t str, lines: &LineIndex, e: &crate::index::Element) -> &'t str {
+        &text[lines.offset(text, e.full.start)..lines.offset(text, e.full.end)]
+    }
+
+    /// The edits `edit` makes of the MicroGrid files, by file.
+    fn edits_of(
+        texts: &[(String, String)],
+        edit: impl for<'a> FnOnce(&[File<'a>]) -> Edits<'a>,
+    ) -> Vec<(String, Vec<crate::text::TextEdit>)> {
+        let lines: Vec<LineIndex> = texts.iter().map(|(_, t)| LineIndex::new(t)).collect();
+        let indexes: Vec<Index> = texts.iter().map(|(_, t)| Index::build(t)).collect();
+        let files: Vec<File> = texts
+            .iter()
+            .zip(&lines)
+            .zip(&indexes)
+            .map(|(((n, t), l), i)| File {
+                name: n,
+                text: t,
+                lines: l,
+                index: i,
+            })
+            .collect();
+        edit(&files)
+            .into_iter()
+            .map(|(n, e)| (n.to_string(), e))
+            .collect()
+    }
+
+    #[test]
+    fn indexes_are_edited_as_read_anew() {
+        let texts = micro_grid();
+        let model = decode_all(&texts);
+        let line = model.by_type["ACLineSegment"][0].clone();
+        let other = model.by_type["ACLineSegment"][1].clone();
+        indexes_edited_as_read(
+            &texts,
+            &edits_of(&texts, |f| edit::rename(f, &line, "_renamed").unwrap()),
+        );
+        indexes_edited_as_read(
+            &texts,
+            &edits_of(&texts, |f| {
+                edit::delete(f, &HashSet::from([other.as_str()])).edits
+            }),
+        );
+        indexes_edited_as_read(
+            &texts,
+            &edits_of(&texts, |f| {
+                edit::set_field(f, "", &line, "IdentifiedObject.name", "a\nname").unwrap()
+            }),
+        );
+        // Objects added before the root's end, and one taken from the start.
+        let (name, text) = &texts[4];
+        let lines = LineIndex::new(text);
+        let ix = Index::build(text);
+        let end = text.rfind("</").unwrap();
+        let at = |o: usize| lines.position(text, o);
+        let first = &ix.elements[1];
+        let added = "  <cim:Breaker rdf:ID=\"_new\">\n    <cim:IdentifiedObject.name>New</cim:IdentifiedObject.name>\n  </cim:Breaker>\n";
+        let changes = vec![
+            crate::text::TextEdit::new(Range::new(first.full.start, first.full.end), String::new()),
+            crate::text::TextEdit::new(Range::new(at(end), at(end)), added.to_string()),
+        ];
+        // The two objects, and those written on the lines they meet: no more is read again.
+        let touched = indexes_edited_as_read(&texts, &[(name.clone(), changes)]);
+        assert!(touched <= 6, "{touched}");
     }
 
     #[test]
