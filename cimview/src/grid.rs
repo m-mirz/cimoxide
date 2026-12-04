@@ -10,9 +10,9 @@
 //! read as one model (a field from whichever file writes it), without
 //! merging them.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use cimmodel::base::FastMap;
+use cimmodel::base::{FastMap, FastSet};
 use cimmodel::{CimDataset, Element};
 use cimvalidation::Violation;
 use serde_json::{Value, json};
@@ -101,6 +101,8 @@ pub struct Grid {
     /// Each object on a substation's node that one of its items stands for:
     /// (node, item).
     within: FastMap<String, (usize, usize)>,
+    /// The objects with no place, which an edit could give one ([`rebuild`]).
+    unplaced: FastSet<String>,
 }
 
 /// Inside one substation: its equipment and the connectivity nodes (else
@@ -717,14 +719,7 @@ pub fn build_like(m: &Model<'_>, previous: Option<Grid>) -> Grid {
     let mut equipment: Vec<&str> = m.terminals.keys().copied().collect();
     equipment.sort();
     for ce in equipment {
-        let terminals = &m.terminals[ce];
-        let ends: Vec<Option<(&str, bool)>> = terminals.iter().map(|t| m.terminal_end(t)).collect();
-        let mut distinct: Vec<(&str, bool)> = Vec::new();
-        for &end in ends.iter().flatten() {
-            if !distinct.iter().any(|e| e.0 == end.0) {
-                distinct.push(end);
-            }
-        }
+        let (ends, distinct) = ends_of(m, ce);
         if distinct.len() >= 2 {
             let source = node_for(m, &mut grid, &mut node_of, distinct[0]);
             for &end in &distinct[1..] {
@@ -754,54 +749,42 @@ pub fn build_like(m: &Model<'_>, previous: Option<Grid>) -> Grid {
             .iter()
             .filter_map(|e| node_of.get(e.0).copied())
             .collect();
-        for (t, end) in terminals.iter().zip(&ends) {
-            let (Some(&n), Some(node)) = (end.and_then(|e| node_of.get(e.0)), m.terminal_node(t))
-            else {
-                continue;
-            };
-            if grid.nodes[n].kind != "Substation" {
-                continue;
-            }
-            let far: Vec<usize> = reached.iter().copied().filter(|&r| r != n).collect();
-            let item = item_for(m, &mut grid, &mut items, &mut groups, n, ce, false, far);
-            let junction = item_for(m, &mut grid, &mut items, &mut groups, n, node, true, vec![]);
-            grid.inside.entry(n).or_default().links.push(Link {
-                id: t.to_string(),
-                label: m.name(t),
-                item,
-                junction,
-                connected: m.flag(t, "ACDCTerminal.connected"),
-            });
-        }
+        link(
+            m,
+            &mut grid,
+            &mut items,
+            &mut groups,
+            &node_of,
+            ce,
+            &ends,
+            &reached,
+            None,
+        );
     }
 
     // Every other object goes where its container, equipment or node is.
     let mut ids: Vec<&str> = m.objects.keys().copied().collect();
     ids.sort();
     let mut within = FastMap::default();
-    for id in ids {
+    for &id in &ids {
         if let Some(Place::Node(n)) =
             place(m, &node_of, &items, &mut grid.placed, &mut within, id, 0)
-            && let Some(container) = m.reference(id, "Equipment.EquipmentContainer")
-            && m.substation(container).is_some()
         {
-            *grid.nodes[n]
-                .equipment
-                .entry(m.class(id).unwrap_or(""))
-                .or_default() += 1;
+            count(m, &mut grid.nodes[n], id);
         }
     }
     grid.within = within;
+    grid.unplaced = ids
+        .iter()
+        .filter(|id| !grid.placed.contains_key(**id))
+        .map(|id| id.to_string())
+        .collect();
     for (&vl, els) in &m.objects {
         if els[0].type_name() != "VoltageLevel" {
             continue;
         }
-        if let Some(Place::Node(n)) = grid.placed.get(vl)
-            && let Some(kv) = m
-                .reference(vl, "VoltageLevel.BaseVoltage")
-                .and_then(|b| m.number(b, "BaseVoltage.nominalVoltage"))
-        {
-            grid.nodes[*n].kv.push(kv);
+        if let Some(Place::Node(n)) = grid.placed.get(vl) {
+            add_kv(m, &mut grid.nodes[*n], vl);
         }
     }
     for node in &mut grid.nodes {
@@ -850,6 +833,285 @@ pub fn build_like(m: &Model<'_>, previous: Option<Grid>) -> Grid {
         grid.inside.get_mut(&n).unwrap().layouts.push(l);
     }
     grid
+}
+
+/// [`build_like`] after an edit that touched the objects `touched` (as
+/// [`crate::index::Index::edited`] tells them), given the grid built before it:
+/// that grid brought up to date in the substations those objects were and
+/// are in, the rest kept, where the edit stays inside substations. Else, a
+/// substation or what joins two touched, an object that had no place
+/// touched, or equipment come to join two nodes or no longer, it is built as
+/// [`build_like`] builds it. Either way, the grid [`build`] gives, with no
+/// findings yet; but an object that referred to one the files did not hold
+/// keeps its place when that one is added, until a grid is built anew. On
+/// RealGrid an edit inside a substation takes some 13 ms, where a build
+/// takes 0.65 s.
+pub fn rebuild(m: &Model<'_>, mut previous: Grid, touched: &BTreeSet<String>) -> Grid {
+    if update(m, &mut previous, touched).is_some() {
+        previous
+    } else {
+        build_like(m, Some(previous))
+    }
+}
+
+/// [`rebuild`]'s update of `grid` in place, `None` where it cannot be: then
+/// only its nodes, edges and automatic layout are as they were.
+pub(crate) fn update(m: &Model<'_>, grid: &mut Grid, touched: &BTreeSet<String>) -> Option<()> {
+    let mut node_of: FastMap<&str, usize> = FastMap::default();
+    for (i, n) in grid.nodes.iter().enumerate() {
+        let (&id, _) = m.objects.get_key_value(n.id.as_str())?;
+        node_of.insert(id, i);
+    }
+    let substation = |grid: &Grid, n: usize| grid.nodes[n].kind == "Substation";
+
+    // The substations the edit is in: where each touched object was and is
+    // (found without what is kept, so not in it), and those whose items or
+    // terminals it touched.
+    let mut at: BTreeSet<usize> = BTreeSet::new();
+    let (mut scratch, mut scratch_within) = (FastMap::default(), FastMap::default());
+    let none = FastMap::default();
+    for t in touched {
+        if node_of.contains_key(t.as_str())
+            || m.class(t) == Some("Substation")
+            || grid.unplaced.contains(t)
+        {
+            return None;
+        }
+        let was = grid.placed.get(t.as_str()).copied();
+        let is = m.objects.get_key_value(t.as_str()).and_then(|(&id, _)| {
+            place(m, &node_of, &none, &mut scratch, &mut scratch_within, id, 0)
+        });
+        for p in [was, is].into_iter().flatten() {
+            match p {
+                Place::Node(n) if substation(grid, n) => at.insert(n),
+                _ => return None,
+            };
+        }
+    }
+    for (&n, inside) in &grid.inside {
+        if inside.items.iter().any(|i| touched.contains(&i.id))
+            || inside.links.iter().any(|l| touched.contains(&l.id))
+        {
+            at.insert(n);
+        }
+    }
+
+    // The equipment with a terminal in them, before or now: each still
+    // joining the nodes it joined, or none.
+    let mut equipment: BTreeSet<&str> = BTreeSet::new();
+    for n in &at {
+        for item in grid.inside.get(n).map_or(&[][..], |i| &i.items[..]) {
+            if let Some((&ce, _)) = m.terminals.get_key_value(item.id.as_str())
+                && !item.junction
+            {
+                equipment.insert(ce);
+            }
+        }
+    }
+    for t in touched {
+        if let Some((&ce, _)) = m.terminals.get_key_value(t.as_str()) {
+            equipment.insert(ce);
+        }
+        if let Some(ce) = m.reference(t, "Terminal.ConductingEquipment")
+            && let Some((&ce, _)) = m.terminals.get_key_value(ce)
+        {
+            equipment.insert(ce);
+        }
+    }
+    let mut linked = Vec::new();
+    for &ce in &equipment {
+        let (ends, distinct) = ends_of(m, ce);
+        let edge = match grid.placed.get(ce) {
+            Some(&Place::Edge(e)) => Some(&grid.edges[e]),
+            _ => None,
+        };
+        let reached: Vec<usize> = if distinct.len() >= 2 {
+            let reached: Vec<usize> = distinct
+                .iter()
+                .map(|e| node_of.get(e.0).copied())
+                .collect::<Option<_>>()?;
+            match edge {
+                Some(e) if reached == [e.source, e.target] => reached,
+                _ => return None,
+            }
+        } else {
+            let reached: Vec<usize> = distinct
+                .iter()
+                .filter_map(|e| node_of.get(e.0).copied())
+                .collect();
+            if edge.is_some()
+                || reached
+                    .iter()
+                    .any(|&n| substation(grid, n) && !at.contains(&n))
+            {
+                return None;
+            }
+            reached
+        };
+        linked.push((ce, ends, reached));
+    }
+
+    // Their insides anew, in the order a build makes them.
+    for n in &at {
+        grid.inside.remove(n);
+    }
+    let (mut items, mut groups) = (FastMap::default(), FastMap::default());
+    for (ce, ends, reached) in &linked {
+        link(
+            m,
+            grid,
+            &mut items,
+            &mut groups,
+            &node_of,
+            ce,
+            ends,
+            reached,
+            Some(&at),
+        );
+    }
+
+    // What was in them, and what the edit touched, placed again.
+    let mut again: BTreeSet<&str> = BTreeSet::new();
+    let mut gone: Vec<String> = Vec::new();
+    for (id, p) in &grid.placed {
+        if matches!(p, Place::Node(n) if at.contains(n)) {
+            match m.objects.get_key_value(id.as_str()) {
+                Some((&id, _)) => again.insert(id),
+                None => {
+                    gone.push(id.clone());
+                    false
+                }
+            };
+        }
+    }
+    for t in touched {
+        if let Some((&id, _)) = m.objects.get_key_value(t.as_str()) {
+            again.insert(id);
+        } else {
+            gone.push(t.clone());
+        }
+    }
+    for id in again.iter().copied().chain(gone.iter().map(String::as_str)) {
+        grid.placed.remove(id);
+        grid.within.remove(id);
+        grid.unplaced.remove(id);
+    }
+    for &n in &at {
+        grid.nodes[n].equipment.clear();
+        grid.nodes[n].kv.clear();
+    }
+    let mut within = std::mem::take(&mut grid.within);
+    for &id in &again {
+        match place(m, &node_of, &items, &mut grid.placed, &mut within, id, 0) {
+            Some(Place::Node(n)) if at.contains(&n) => {
+                count(m, &mut grid.nodes[n], id);
+                if m.class(id) == Some("VoltageLevel") {
+                    add_kv(m, &mut grid.nodes[n], id);
+                }
+            }
+            None => {
+                grid.unplaced.insert(id.to_string());
+            }
+            _ => return None,
+        }
+    }
+    grid.within = within;
+    for &n in &at {
+        let node = &mut grid.nodes[n];
+        node.kv.sort_by(|a, b| b.total_cmp(a));
+        node.kv.dedup();
+    }
+
+    // The layouts read again (some ms on RealGrid), the findings gone.
+    let (layouts, inside) = layouts(m, grid);
+    grid.layouts = layouts;
+    for i in grid.inside.values_mut() {
+        i.layouts.clear();
+        i.findings = Counts::default();
+        for item in &mut i.items {
+            item.findings = Counts::default();
+        }
+    }
+    for (n, l) in inside {
+        grid.inside.get_mut(&n).unwrap().layouts.push(l);
+    }
+    for node in &mut grid.nodes {
+        node.findings = Counts::default();
+    }
+    for edge in &mut grid.edges {
+        edge.findings = Counts::default();
+    }
+    grid.elsewhere = Counts::default();
+    Some(())
+}
+
+/// The end of each of `ce`'s terminals, and the distinct ends, in order.
+#[allow(clippy::type_complexity)]
+fn ends_of<'a>(m: &Model<'a>, ce: &str) -> (Vec<Option<(&'a str, bool)>>, Vec<(&'a str, bool)>) {
+    let ends: Vec<Option<(&str, bool)>> =
+        m.terminals[ce].iter().map(|t| m.terminal_end(t)).collect();
+    let mut distinct: Vec<(&str, bool)> = Vec::new();
+    for &end in ends.iter().flatten() {
+        if !distinct.iter().any(|e| e.0 == end.0) {
+            distinct.push(end);
+        }
+    }
+    (ends, distinct)
+}
+
+/// Inside each substation one of `ce`'s terminals ends at (of `only`, if
+/// given), the equipment's item, the item of the node it meets there, and
+/// the terminal between them.
+#[allow(clippy::too_many_arguments)]
+fn link<'a>(
+    m: &Model<'a>,
+    grid: &mut Grid,
+    items: &mut FastMap<(usize, &'a str), usize>,
+    groups: &mut FastMap<(usize, &'a str), usize>,
+    node_of: &FastMap<&'a str, usize>,
+    ce: &'a str,
+    ends: &[Option<(&'a str, bool)>],
+    reached: &[usize],
+    only: Option<&BTreeSet<usize>>,
+) {
+    for (&t, end) in m.terminals[ce].iter().zip(ends) {
+        let (Some(&n), Some(node)) = (end.and_then(|e| node_of.get(e.0)), m.terminal_node(t))
+        else {
+            continue;
+        };
+        if grid.nodes[n].kind != "Substation" || only.is_some_and(|o| !o.contains(&n)) {
+            continue;
+        }
+        let far: Vec<usize> = reached.iter().copied().filter(|&r| r != n).collect();
+        let item = item_for(m, grid, items, groups, n, ce, false, far);
+        let junction = item_for(m, grid, items, groups, n, node, true, vec![]);
+        grid.inside.entry(n).or_default().links.push(Link {
+            id: t.to_string(),
+            label: m.name(t),
+            item,
+            junction,
+            connected: m.flag(t, "ACDCTerminal.connected"),
+        });
+    }
+}
+
+/// `id` counted on `node` if it is equipment of a substation.
+fn count(m: &Model<'_>, node: &mut Node, id: &str) {
+    if let Some(container) = m.reference(id, "Equipment.EquipmentContainer")
+        && m.substation(container).is_some()
+    {
+        *node.equipment.entry(m.class(id).unwrap_or("")).or_default() += 1;
+    }
+}
+
+/// The voltage of the voltage level `vl` added to `node`'s.
+fn add_kv(m: &Model<'_>, node: &mut Node, vl: &str) {
+    if let Some(kv) = m
+        .reference(vl, "VoltageLevel.BaseVoltage")
+        .and_then(|b| m.number(b, "BaseVoltage.nominalVoltage"))
+    {
+        node.kv.push(kv);
+    }
 }
 
 /// The item for `id` inside node `n`'s substation, added on first use, with
@@ -1034,6 +1296,39 @@ fn place<'a>(
 }
 
 impl Grid {
+    /// All of it as text, each map in order, for tests to compare grids.
+    #[cfg(test)]
+    pub(crate) fn snapshot(&self) -> String {
+        let sorted = |m: Vec<String>| {
+            let mut m = m;
+            m.sort();
+            m.join("\n")
+        };
+        let inside = sorted(
+            self.inside
+                .iter()
+                .map(|(n, i)| format!("{n} {i:?}"))
+                .collect(),
+        );
+        let placed = sorted(
+            self.placed
+                .iter()
+                .map(|(k, p)| format!("{k} {p:?}"))
+                .collect(),
+        );
+        let within = sorted(
+            self.within
+                .iter()
+                .map(|(k, w)| format!("{k} {w:?}"))
+                .collect(),
+        );
+        let unplaced = sorted(self.unplaced.iter().cloned().collect());
+        format!(
+            "{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{inside}\n{placed}\n{within}\n{unplaced}",
+            self.nodes, self.edges, self.elsewhere, self.layouts, self.auto
+        )
+    }
+
     /// Count each finding on its object's node or edge.
     pub fn add_findings(&mut self, violations: &[(Option<usize>, Violation)]) {
         for (_, v) in violations {
