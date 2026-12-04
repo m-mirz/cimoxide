@@ -244,24 +244,19 @@ impl<'f, 'a> Change<'f, 'a> {
 
     /// The SSH file for what the EQ file `eq` defines: the one writing most of its objects.
     fn ssh_for(&self, eq: usize) -> Option<usize> {
-        let defined: HashSet<&str> = self.files[eq]
-            .index
-            .elements
-            .iter()
-            .filter(|e| e.id_kind == Some(IdKind::Id))
-            .map(|e| e.mrid.as_str())
-            .collect();
+        let eq = &self.files[eq].index;
+        let defined = |mrid: &str| {
+            eq.places_of(mrid)
+                .iter()
+                .any(|&k| eq.elements[k as usize].id_kind == Some(IdKind::Id))
+        };
         self.files
             .iter()
             .enumerate()
             .filter(|(_, f)| edit::profiles(f).contains(&"SSH"))
             .map(|(i, f)| {
                 (
-                    f.index
-                        .elements
-                        .iter()
-                        .filter(|e| defined.contains(e.mrid.as_str()))
-                        .count(),
+                    f.index.elements.iter().filter(|e| defined(&e.mrid)).count(),
                     i,
                 )
             })

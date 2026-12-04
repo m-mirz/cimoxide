@@ -681,6 +681,13 @@ impl<'a> Model<'a> {
 
 /// The grid of a model set's files.
 pub fn build(m: &Model<'_>) -> Grid {
+    build_like(m, None)
+}
+
+/// [`build`], given the grid built before an edit of the files: its automatic layout kept when the
+/// substations and what joins them are the same, as after an edit inside a substation. It comes
+/// out the same each time; on RealGrid laying it out takes 0.3 s.
+pub fn build_like(m: &Model<'_>, previous: Option<Grid>) -> Grid {
     let mut grid = Grid::default();
     let mut node_of: FastMap<&str, usize> = FastMap::default();
 
@@ -804,8 +811,18 @@ pub fn build(m: &Model<'_>) -> Grid {
 
     let (layouts, inside) = layouts(m, &grid);
     grid.layouts = layouts;
-    if !grid.nodes.is_empty() {
-        let edges: Vec<(usize, usize)> = grid.edges.iter().map(|e| (e.source, e.target)).collect();
+    let edges: Vec<(usize, usize)> = grid.edges.iter().map(|e| (e.source, e.target)).collect();
+    let kept = previous.filter(|p| {
+        p.nodes.len() == grid.nodes.len()
+            && p.edges.len() == edges.len()
+            && p.edges
+                .iter()
+                .zip(&edges)
+                .all(|(e, &(s, t))| (e.source, e.target) == (s, t))
+    });
+    if let Some(auto) = kept.and_then(|p| p.auto) {
+        grid.auto = Some(auto);
+    } else if !grid.nodes.is_empty() {
         let pos = crate::layout::force(grid.nodes.len(), &edges);
         // Drawn as a schematic: lines along axes and diagonals only, side by side where they share a stretch.
         let s = crate::schematic::octilinear(&pos, &edges);
