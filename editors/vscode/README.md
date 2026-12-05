@@ -105,8 +105,13 @@ Language support for ENTSO-E **CGMES** and **Network Code (NC)** RDF/XML, powere
 - **Chat** — an MCP server, `cimmcp`, offered to chat (Copilot agent mode): ask about the
   model sets of the workspace. Its tools list the model sets, summarise one (headers, object
   counts), find objects by class, name or attribute value, show an object with its references
-  resolved, validate, run SPARQL and describe a CIM class. They only read. Asked about no
-  set in particular, they read the model set chosen, if any. Turn it off with
+  resolved, validate, list objects that several files define or type differently, run SPARQL
+  and describe a CIM class. Three write: *export* a profile or the whole set as RDF/XML (or
+  JSON), *edit* (update, copy, create and delete objects, written as export writes), and
+  *convert* a MATPOWER case (`.m`) or UCTE-DEF file (`.uct`) to CGMES, into a directory of its
+  own that the other tools then read as a model set. They write inside the workspace, over an
+  existing file only when told to, and never into a model set's own files. Asked about no set
+  in particular, the tools read the model set chosen, if any. Turn it off with
   `cimoxide.mcp.enabled`.
 
 **Files over 50 MB** (a large EQ file): VS Code does not pass them to extensions, so their editor
