@@ -301,6 +301,11 @@ test("a file over 50 MB, which VS Code keeps from the server, takes topology edi
     const ids = new Set(now?.items.map((it) => it.id));
     return ids.has(first) && ids.has(second) ? true : undefined;
   }, 30000);
+  // VS Code opens NL's SSH file, which the edits also changed, in an editor of its own, up to a
+  // second later on a slow machine: closed here, or the tree follows it in the tests after.
+  const shown = () => window.tabGroups.all.some((g) => g.tabs.some((t) => (t.input as { uri?: Uri })?.uri?.path.includes("_NL_SSH_")));
+  for (const end = Date.now() + 10000; !shown() && Date.now() < end; ) await new Promise((r) => setTimeout(r, 100));
+  await commands.executeCommand("workbench.action.closeAllEditors");
 });
 
 test("files chosen form a set of their own, from which their folder's set gives them up", async () => {
@@ -309,6 +314,9 @@ test("files chosen form a set of their own, from which their folder's set gives 
     (await api.request<Hit[]>("cimoxide/search", { uri: uri.toString(), query: name })).some((h) => h.label === name);
   const be = ["_BE_EQ_", "_BE_SSH_", "_EQ_BD_"].map(file);
   const nl = file("_NL_EQ_");
+  // The tree follows the active file: with the tests before's editors open, a late change of
+  // tab (a slower machine) would show their folder's set instead of the set chosen.
+  await commands.executeCommand("workbench.action.closeAllEditors");
   await api.chosen.set(be);
   // The BE files and the boundary alone: Brussels, not Amsterdam.
   await until("the set chosen, validated", async () => ((await finds(be[0], "PP_Brussels")) && !(await finds(be[0], "PP_Amsterdam")) ? true : undefined));
@@ -327,7 +335,9 @@ test("files chosen form a set of their own, from which their folder's set gives 
 
 // Last: it removes a voltage level and what it holds, which the tests before look at.
 test("the tree's delete, confirmed, is made and saved in every file, none left open unsaved", async () => {
-  // The folder's set again, after the test before: revalidated first.
+  // The folder's set again, after the test before: revalidated first. The tree shows the set of
+  // the file open, which the test before closed.
+  await window.showTextDocument(eq);
   const vl = await until("the 110 kV level in PP_Brussels", async () =>
     (await api.request<Hit[]>("cimoxide/search", { uri: eq.toString(), query: "110.0" }))
       .find((h) => h.class === "VoltageLevel" && h.place === "PP_Brussels"));
