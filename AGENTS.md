@@ -402,7 +402,7 @@ Version, license and internal dependency versions live once in the root `Cargo.t
 (`[workspace.package]`, `[workspace.dependencies]`). Pushing a `v*` tag runs `release.yml`
 (cimox binaries; cimlsp ships in the VS Code extension, cimmcp there and through PyPI and crates.io), `pypi.yml` (the `cimoxide` bindings, and the
 `cimoxide-mcp` wheel: `cimmcp` as a maturin `bindings = "bin"` wheel for Linux x86_64 only, for
-`uvx --from cimoxide-mcp cimmcp`; its version comes from the workspace) and `crates-io.yml` (needs `CARGO_REGISTRY_TOKEN` in the
+`uvx --from cimoxide-mcp cimmcp`; its version comes from the workspace) and `crates-io.yml` (trusted publishing from the
 `crates-release` environment; runs `make generate`, hence `--allow-dirty`; dry-runnable via
 `workflow_dispatch`). Publishing goes through `scripts/publish-workspace.sh`, which skips
 `name@version` pairs already on crates.io and sleeps through 429 rate limits, so a stalled
