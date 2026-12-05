@@ -481,6 +481,41 @@ mod tests {
         kept == format!("{:?}", grid::build(&m).auto)
     }
 
+    /// The automatic layout of the grid of `texts`, built given `previous`, and that grid.
+    fn auto_after(texts: &[(String, String)], previous: Option<grid::Grid>) -> grid::Grid {
+        let now = [decode_all(texts)];
+        grid::build_like(&Model::new(&now), previous)
+    }
+
+    /// Where `g`'s automatic layout puts each substation, and routes each line, by their ids.
+    fn places(
+        g: &grid::Grid,
+    ) -> (
+        BTreeMap<String, (f64, f64)>,
+        BTreeMap<String, crate::schematic::Route>,
+    ) {
+        let auto = g.auto.as_ref().unwrap();
+        let nodes = g
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (n.id.clone(), auto.nodes[&i]))
+            .collect();
+        let edges = g
+            .edges
+            .iter()
+            .enumerate()
+            .filter_map(|(k, e)| {
+                let route = auto.edges.get(&k)?.clone();
+                Some((
+                    e.id.clone(),
+                    (route, auto.tracks.get(&k).copied().unwrap_or(0)),
+                ))
+            })
+            .collect();
+        (nodes, edges)
+    }
+
     #[test]
     fn a_grid_keeps_its_layout_as_it_would_come_out() {
         let texts = micro_grid();
@@ -500,11 +535,50 @@ mod tests {
             edit::set_field(f, "", &line, "IdentifiedObject.name", "renamed").unwrap()
         }));
         assert!(laid_out_as_anew(&texts, &named));
-        // A line gone: laid out anew.
-        let gone = after(edits_of(&texts, |f| {
+    }
+
+    #[test]
+    fn a_grid_keeps_its_layout_as_lines_come_and_go() {
+        let texts = micro_grid();
+        let model = decode_all(&texts);
+        let line = model.by_type["ACLineSegment"][0].clone();
+        let edits = edits_of(&texts, |f| {
             edit::delete(f, &HashSet::from([line.as_str()])).edits
-        }));
-        assert!(laid_out_as_anew(&texts, &gone));
+        });
+        let gone: Vec<(String, String)> = texts
+            .iter()
+            .map(|(n, t)| match edits.iter().find(|(m, _)| m == n) {
+                Some((_, e)) => (n.clone(), apply(t, e)),
+                None => (n.clone(), t.clone()),
+            })
+            .collect();
+        let first = auto_after(&texts, None);
+        let (nodes, edges) = places(&first);
+        // A line gone: every substation where it was, every other line along its route.
+        let without = auto_after(&gone, Some(auto_after(&texts, None)));
+        let (kept, routes) = places(&without);
+        assert_eq!(kept, nodes);
+        assert!(!routes.is_empty());
+        for (id, route) in &routes {
+            assert_eq!(Some(route), edges.get(id), "{id}");
+        }
+        assert!(routes.keys().all(|id| !id.starts_with(line.as_str())));
+        // The line back: routed between where its substations are; gone again, the layout of
+        // before it came, as an addition undone gives back.
+        let back = auto_after(
+            &texts,
+            Some(auto_after(&gone, Some(auto_after(&texts, None)))),
+        );
+        let (again, back_routes) = places(&back);
+        assert_eq!(again, nodes);
+        assert_eq!(back_routes.len(), edges.len());
+        let undone = auto_after(&gone, Some(back));
+        assert_eq!(places(&undone), places(&without));
+        // Another model: laid out anew.
+        assert_eq!(
+            format!("{:?}", auto_after(&texts, Some(grid::Grid::default())).auto),
+            format!("{:?}", first.auto)
+        );
     }
 
     /// The grid of the files `edit` makes of `texts`, from that of `texts` with a finding on
@@ -556,9 +630,11 @@ mod tests {
         let now = [decode_all(&after)];
         let m = Model::new(&now);
         let updated = grid::update(&m, &mut previous(), &touched).is_some();
+        // As built given the grid before: its automatic layout carried over.
+        let built = grid::build_like(&m, Some(grid::build(&Model::new(&before))));
         assert_eq!(
             grid::rebuild(&m, previous(), &touched).snapshot(),
-            grid::build(&m).snapshot()
+            built.snapshot()
         );
         updated
     }

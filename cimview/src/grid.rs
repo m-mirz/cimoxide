@@ -687,7 +687,9 @@ pub fn build(m: &Model<'_>) -> Grid {
 }
 
 /// [`build`], given the grid built before an edit of the files: its automatic layout kept when the
-/// substations and what joins them are the same, as after an edit inside a substation. It comes
+/// substations and what joins them are the same, as after an edit inside a substation; else
+/// carried over to the grid now ([`carried`]), so that a substation or a line added or deleted
+/// moves nothing else, and an edit undone gives back the layout before it. Laid out anew, it comes
 /// out the same each time; on RealGrid laying it out takes 0.3 s.
 pub fn build_like(m: &Model<'_>, previous: Option<Grid>) -> Grid {
     let mut grid = Grid::default();
@@ -795,44 +797,111 @@ pub fn build_like(m: &Model<'_>, previous: Option<Grid>) -> Grid {
     let (layouts, inside) = layouts(m, &grid);
     grid.layouts = layouts;
     let edges: Vec<(usize, usize)> = grid.edges.iter().map(|e| (e.source, e.target)).collect();
-    let kept = previous.filter(|p| {
+    let same = |p: &Grid| {
         p.nodes.len() == grid.nodes.len()
             && p.edges.len() == edges.len()
             && p.edges
                 .iter()
                 .zip(&edges)
                 .all(|(e, &(s, t))| (e.source, e.target) == (s, t))
-    });
-    if let Some(auto) = kept.and_then(|p| p.auto) {
-        grid.auto = Some(auto);
-    } else if !grid.nodes.is_empty() {
-        let pos = crate::layout::force(grid.nodes.len(), &edges);
-        // Drawn as a schematic: lines along axes and diagonals only, side by side where they share a stretch.
-        let s = crate::schematic::octilinear(&pos, &edges);
-        grid.auto = Some(Layout {
-            id: "auto".into(),
-            name: "Automatic".into(),
-            kind: "diagram",
-            nodes: s.nodes.into_iter().enumerate().collect(),
-            edges: s
-                .routes
-                .into_iter()
-                .enumerate()
-                .filter(|(_, r)| !r.is_empty())
-                .collect(),
-            tracks: s
-                .tracks
-                .into_iter()
-                .enumerate()
-                .filter(|(_, t)| *t != 0)
-                .collect(),
-            ..Default::default()
-        });
-    }
+    };
+    grid.auto = match previous {
+        Some(p) if same(&p) && p.auto.is_some() => p.auto,
+        previous => {
+            let carried = previous.and_then(|p| carried(&p, &grid, &edges));
+            match carried {
+                Some(s) => Some(automatic(s)),
+                // Drawn as a schematic: lines along axes and diagonals only, side by side where
+                // they share a stretch.
+                None if !grid.nodes.is_empty() => {
+                    let pos = crate::layout::force(grid.nodes.len(), &edges);
+                    Some(automatic(crate::schematic::octilinear(&pos, &edges)))
+                }
+                None => None,
+            }
+        }
+    };
     for (n, l) in inside {
         grid.inside.get_mut(&n).unwrap().layouts.push(l);
     }
     grid
+}
+
+/// The automatic layout of schematic `s`.
+fn automatic(s: crate::schematic::Schematic) -> Layout {
+    Layout {
+        id: "auto".into(),
+        name: "Automatic".into(),
+        kind: "diagram",
+        nodes: s.nodes.into_iter().enumerate().collect(),
+        edges: s
+            .routes
+            .into_iter()
+            .enumerate()
+            .filter(|(_, r)| !r.is_empty())
+            .collect(),
+        tracks: s
+            .tracks
+            .into_iter()
+            .enumerate()
+            .filter(|(_, t)| *t != 0)
+            .collect(),
+        ..Default::default()
+    }
+}
+
+/// The automatic layout of `previous` carried over to `grid` ([`crate::schematic::extend`]): each
+/// substation kept where it was, each line kept between the same substations along its route; the
+/// rest placed and routed around them. `None` where `previous` has no automatic layout, or `grid`
+/// keeps less than half of its substations, or is less than half made of them, as another
+/// model's: that is laid out anew.
+fn carried(
+    previous: &Grid,
+    grid: &Grid,
+    edges: &[(usize, usize)],
+) -> Option<crate::schematic::Schematic> {
+    let auto = previous.auto.as_ref()?;
+    let was: FastMap<&str, usize> = previous
+        .nodes
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (n.id.as_str(), i))
+        .collect();
+    let kept: Vec<Option<(f64, f64)>> = grid
+        .nodes
+        .iter()
+        .map(|n| {
+            was.get(n.id.as_str())
+                .and_then(|i| auto.nodes.get(i))
+                .copied()
+        })
+        .collect();
+    let n = kept.iter().flatten().count();
+    if n * 2 < grid.nodes.len() || n * 2 < previous.nodes.len() {
+        return None;
+    }
+    let lines: FastMap<&str, usize> = previous
+        .edges
+        .iter()
+        .enumerate()
+        .map(|(k, e)| (e.id.as_str(), k))
+        .collect();
+    let routes: Vec<Option<crate::schematic::Route>> = grid
+        .edges
+        .iter()
+        .map(|e| {
+            let k = *lines.get(e.id.as_str())?;
+            let p = &previous.edges[k];
+            let ends =
+                |s: usize, t: usize, g: &Grid| (g.nodes[s].id.clone(), g.nodes[t].id.clone());
+            (ends(p.source, p.target, previous) == ends(e.source, e.target, grid)).then_some(())?;
+            Some((
+                auto.edges.get(&k)?.clone(),
+                auto.tracks.get(&k).copied().unwrap_or(0),
+            ))
+        })
+        .collect();
+    Some(crate::schematic::extend(&kept, edges, &routes))
 }
 
 /// [`build_like`] after an edit that touched the objects `touched` (as

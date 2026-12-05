@@ -119,6 +119,176 @@ pub fn octilinear(pos: &[(f64, f64)], edges: &[(usize, usize)]) -> Schematic {
     }
 }
 
+/// An edge's route and the track it runs on, as a [`Schematic`] has them.
+pub type Route = (Vec<(f64, f64)>, i32);
+
+/// A schematic carried over an edit of what it draws: node `i` where `kept[i]` has it, edge `k`
+/// along the route and on the track `routes[k]` has for it, both in [`crate::layout::force`]'s
+/// units as [`octilinear`] gives them. Nothing kept moves. Each other node goes to the free lattice
+/// point nearest the middle of its placed neighbours, off the routes kept; one joined to nothing
+/// placed, in a row below the rest. Each other edge is routed as [`octilinear`] routes it, around
+/// what is drawn, beside an edge kept between the same nodes, and given the nearest free track.
+pub fn extend(
+    kept: &[Option<(f64, f64)>],
+    edges: &[(usize, usize)],
+    routes: &[Option<Route>],
+) -> Schematic {
+    let lattice = |p: &(f64, f64)| ((p.0 / STEP).round() as i64, (p.1 / STEP).round() as i64);
+    let unit = |p: Point| (p.0 as f64 * STEP, p.1 as f64 * STEP);
+    let mut at: Vec<Option<Point>> = kept.iter().map(|p| p.as_ref().map(lattice)).collect();
+    let mut paths: Vec<Vec<Point>> = vec![Vec::new(); edges.len()];
+    let mut tracks = vec![0; edges.len()];
+    let mut drawn = Drawn::default();
+    let mut sides: HashMap<(Point, Point), HashSet<i32>> = HashMap::new();
+    let pieces_of = |path: &[Point]| -> Vec<((Point, Point), i32)> {
+        steps(path)
+            .map(|(p, d)| {
+                let q = (p.0 + d.0, p.1 + d.1);
+                (piece(p, q), if p <= q { 1 } else { -1 })
+            })
+            .collect()
+    };
+    // What is kept: its nodes' points, and every point its routes pass, where a node put would
+    // sit on a line.
+    let mut busy: HashSet<Point> = at.iter().flatten().copied().collect();
+    let mut routed = vec![false; edges.len()];
+    for (k, kept) in routes.iter().enumerate() {
+        let Some((route, track)) = kept else {
+            continue;
+        };
+        let path: Vec<Point> = route.iter().map(lattice).collect();
+        if path.len() < 2 || edges[k].0 == edges[k].1 {
+            continue;
+        }
+        drawn.add(&path);
+        for (p, d) in steps(&path) {
+            busy.insert(p);
+            busy.insert((p.0 + d.0, p.1 + d.1));
+        }
+        for (key, sign) in pieces_of(&path) {
+            sides.entry(key).or_default().insert(track * sign);
+        }
+        paths[k] = path;
+        tracks[k] = *track;
+        routed[k] = true;
+    }
+
+    // The nodes new: beside their neighbours placed, in rounds, so that a chain of them follows
+    // from what is kept.
+    let mut neighbours = vec![Vec::new(); at.len()];
+    for &(a, b) in edges {
+        if a != b {
+            neighbours[a].push(b);
+            neighbours[b].push(a);
+        }
+    }
+    loop {
+        let mut placed = false;
+        for i in 0..at.len() {
+            if at[i].is_some() {
+                continue;
+            }
+            let known: Vec<Point> = neighbours[i].iter().filter_map(|&n| at[n]).collect();
+            if known.is_empty() {
+                continue;
+            }
+            let n = known.len() as f64;
+            let x = known.iter().map(|p| p.0 as f64).sum::<f64>() / n;
+            let y = known.iter().map(|p| p.1 as f64).sum::<f64>() / n;
+            let p = nearest_free((x.round() as i64, y.round() as i64), (x, y), &busy);
+            busy.insert(p);
+            at[i] = Some(p);
+            placed = true;
+        }
+        if !placed {
+            break;
+        }
+    }
+    let bottom = busy.iter().map(|p| p.1).max().unwrap_or(0) + 2;
+    let mut x = busy.iter().map(|p| p.0).min().unwrap_or(0);
+    for p in at.iter_mut().filter(|p| p.is_none()) {
+        while busy.contains(&(x, bottom)) {
+            x += 2;
+        }
+        busy.insert((x, bottom));
+        *p = Some((x, bottom));
+        x += 2;
+    }
+    let at: Vec<Point> = at.into_iter().map(|p| p.expect("placed")).collect();
+    let taken: HashSet<Point> = at.iter().copied().collect();
+
+    // The edges new, by the two nodes they join, shortest first; beside one kept between them.
+    let mut pairs: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
+    let mut beside: HashMap<(usize, usize), usize> = HashMap::new();
+    for (k, &(a, b)) in edges.iter().enumerate() {
+        if a == b {
+            continue;
+        }
+        let pair = (a.min(b), a.max(b));
+        if routed[k] {
+            beside.entry(pair).or_insert(k);
+        } else {
+            pairs.entry(pair).or_default().push(k);
+        }
+    }
+    let mut order: Vec<(usize, usize)> = pairs.keys().copied().collect();
+    let span = |&(a, b): &(usize, usize)| {
+        let (d0, d1) = ((at[b].0 - at[a].0).abs(), (at[b].1 - at[a].1).abs());
+        (d0.max(d1), d0.min(d1))
+    };
+    order.sort_by_key(|p| (span(p), *p));
+    let mut walked = Vec::new();
+    for pair in order {
+        let (a, b) = pair;
+        let path = match beside.get(&pair) {
+            Some(&j) if paths[j].first() == Some(&at[a]) => paths[j].clone(),
+            Some(&j) => paths[j].iter().rev().copied().collect(),
+            None => {
+                let path = shapes(at[a], at[b])
+                    .into_iter()
+                    .map(|path| (drawn.cost(&path, &taken), path))
+                    .min_by_key(|(cost, _)| *cost)
+                    .map(|(_, path)| path)
+                    .expect("a shape at least");
+                drawn.add(&path);
+                path
+            }
+        };
+        for &k in &pairs[&pair] {
+            paths[k] = if edges[k].0 == a {
+                path.clone()
+            } else {
+                path.iter().rev().copied().collect()
+            };
+            walked.push(k);
+        }
+    }
+    for k in walked {
+        let pieces = pieces_of(&paths[k]);
+        let free = |t: i32| {
+            pieces
+                .iter()
+                .all(|(key, sign)| !sides.get(key).is_some_and(|s| s.contains(&(t * sign))))
+        };
+        let track = (0..)
+            .flat_map(|i: i32| if i == 0 { vec![0] } else { vec![i, -i] })
+            .find(|&t| free(t))
+            .expect("a free track");
+        for (key, sign) in pieces {
+            sides.entry(key).or_default().insert(track * sign);
+        }
+        tracks[k] = track;
+    }
+    Schematic {
+        nodes: at.into_iter().map(unit).collect(),
+        routes: paths
+            .into_iter()
+            .map(|p| p.into_iter().map(unit).collect())
+            .collect(),
+        tracks,
+    }
+}
+
 /// Each node's lattice point: the nearest free one to its position, the nodes with most edges
 /// placed first.
 fn snap(pos: &[(f64, f64)], edges: &[(usize, usize)]) -> Vec<Point> {
@@ -134,36 +304,41 @@ fn snap(pos: &[(f64, f64)], edges: &[(usize, usize)]) -> Vec<Point> {
     for i in order {
         let (x, y) = (pos[i].0 / STEP, pos[i].1 / STEP);
         let home = (x.round() as i64, y.round() as i64);
-        let mut best = home;
-        if taken.contains(&home) {
-            // The ring around it, then the next, until one has a free point: its nearest.
-            'rings: for r in 1i64.. {
-                let mut ring: Vec<Point> = (-r..=r)
-                    .flat_map(|i| {
-                        [
-                            (home.0 + i, home.1 - r),
-                            (home.0 + i, home.1 + r),
-                            (home.0 - r, home.1 + i),
-                            (home.0 + r, home.1 + i),
-                        ]
-                    })
-                    .filter(|p| !taken.contains(p))
-                    .collect();
-                if ring.is_empty() {
-                    continue;
-                }
-                ring.sort_by(|p, q| {
-                    let d = |p: &Point| (p.0 as f64 - x).powi(2) + (p.1 as f64 - y).powi(2);
-                    d(p).total_cmp(&d(q)).then(p.cmp(q))
-                });
-                best = ring[0];
-                break 'rings;
-            }
-        }
+        let best = nearest_free(home, (x, y), &taken);
         taken.insert(best);
         at[i] = best;
     }
     at
+}
+
+/// The free lattice point nearest `(x, y)` (in lattice units), `home` its rounding: `home` itself
+/// where it is free, else the nearest of the first ring around it to hold a free point.
+fn nearest_free(home: Point, (x, y): (f64, f64), taken: &HashSet<Point>) -> Point {
+    if !taken.contains(&home) {
+        return home;
+    }
+    for r in 1i64.. {
+        let mut ring: Vec<Point> = (-r..=r)
+            .flat_map(|i| {
+                [
+                    (home.0 + i, home.1 - r),
+                    (home.0 + i, home.1 + r),
+                    (home.0 - r, home.1 + i),
+                    (home.0 + r, home.1 + i),
+                ]
+            })
+            .filter(|p| !taken.contains(p))
+            .collect();
+        if ring.is_empty() {
+            continue;
+        }
+        ring.sort_by(|p, q| {
+            let d = |p: &Point| (p.0 as f64 - x).powi(2) + (p.1 as f64 - y).powi(2);
+            d(p).total_cmp(&d(q)).then(p.cmp(q))
+        });
+        return ring[0];
+    }
+    unreachable!("a ring holds a free point")
 }
 
 /// The shapes a line from `a` to `b` can take, as its lattice points, ends included: straight
