@@ -507,6 +507,151 @@ mod tests {
         assert!(laid_out_as_anew(&texts, &gone));
     }
 
+    /// The grid of the files `edit` makes of `texts`, from that of `texts` with a finding on
+    /// each object (as cimlens keeps it, validated) and what the edit touched: as [`grid::build`]
+    /// gives it. Whether it was brought up to date, rather than built anew.
+    fn rebuilt_as_built(
+        texts: &[(String, String)],
+        edit: impl for<'a> FnOnce(&[File<'a>]) -> Edits<'a>,
+    ) -> bool {
+        let edits = edits_of(texts, edit);
+        let mut touched = BTreeSet::new();
+        let after: Vec<(String, String)> = texts
+            .iter()
+            .map(|(n, t)| match edits.iter().find(|(m, _)| m == n) {
+                Some((_, e)) => {
+                    let new = apply(t, e);
+                    let (_, ids) = Index::build(t)
+                        .edited(t, &LineIndex::new(t), &new, &LineIndex::new(&new), e)
+                        .unwrap_or_else(|_| panic!("{n}: refused"));
+                    touched.extend(ids);
+                    (n.clone(), new)
+                }
+                None => (n.clone(), t.clone()),
+            })
+            .collect();
+        let before = [decode_all(texts)];
+        let found: Vec<(Option<usize>, cimvalidation::Violation)> = before[0]
+            .entries
+            .keys()
+            .map(|id| {
+                let v = cimvalidation::Violation {
+                    object_id: id.clone(),
+                    rule_id: String::new(),
+                    class: String::new(),
+                    property: String::new(),
+                    message: String::new(),
+                    severity: "sh:Violation".into(),
+                    name: String::new(),
+                    description: String::new(),
+                };
+                (None, v)
+            })
+            .collect();
+        let previous = || {
+            let mut g = grid::build(&Model::new(&before));
+            g.add_findings(&found);
+            g
+        };
+        let now = [decode_all(&after)];
+        let m = Model::new(&now);
+        let updated = grid::update(&m, &mut previous(), &touched).is_some();
+        assert_eq!(
+            grid::rebuild(&m, previous(), &touched).snapshot(),
+            grid::build(&m).snapshot()
+        );
+        updated
+    }
+
+    /// The edits of topology operation `op` inside the substation `inside`.
+    fn operated<'a>(
+        files: &[File<'a>],
+        tree: &tree::Tree,
+        inside: &crate::grid::Inside,
+        op: &serde_json::Value,
+    ) -> Edits<'a> {
+        let mut k = 0u8;
+        let mut random = || {
+            k += 1;
+            [k; 16]
+        };
+        crate::topology::apply(files, tree, inside, op, &mut random)
+            .unwrap()
+            .edits
+    }
+
+    #[test]
+    fn a_grid_is_rebuilt_as_built() {
+        // In Anvers: a breaker added, then switched, renamed and deleted; a load deleted.
+        let texts = micro_grid();
+        let datasets = [decode_all(&texts)];
+        let m = Model::new(&datasets);
+        let (g, t) = (grid::build(&m), tree::build(&m));
+        fn anvers(g: &grid::Grid) -> &crate::grid::Inside {
+            let id = &g.nodes.iter().find(|n| n.label == "Anvers").unwrap().id;
+            g.inside_of(id).unwrap()
+        }
+        let inside = anvers(&g);
+        let level = inside.groups[0].id.clone();
+        let add = serde_json::json!({ "op": "add", "class": "Breaker", "level": level });
+        assert!(rebuilt_as_built(&texts, |f| operated(f, &t, inside, &add)));
+        let load = inside
+            .items
+            .iter()
+            .find(|it| it.class == "ConformLoad")
+            .unwrap()
+            .id
+            .clone();
+        let delete = serde_json::json!({ "op": "delete", "ids": [load] });
+        assert!(rebuilt_as_built(&texts, |f| operated(
+            f, &t, inside, &delete
+        )));
+
+        let edits = edits_of(&texts, |f| operated(f, &t, inside, &add));
+        let added: Vec<(String, String)> = texts
+            .iter()
+            .map(|(n, text)| match edits.iter().find(|(m, _)| m == n) {
+                Some((_, e)) => (n.clone(), apply(text, e)),
+                None => (n.clone(), text.clone()),
+            })
+            .collect();
+        let datasets = [decode_all(&added)];
+        let m = Model::new(&datasets);
+        let (g, t) = (grid::build(&m), tree::build(&m));
+        let inside = anvers(&g);
+        let breaker = inside
+            .items
+            .iter()
+            .find(|it| it.class == "Breaker")
+            .unwrap()
+            .id
+            .clone();
+        let open = serde_json::json!({ "op": "switch", "id": breaker, "open": true });
+        assert!(rebuilt_as_built(&added, |f| operated(f, &t, inside, &open)));
+        assert!(rebuilt_as_built(&added, |f| {
+            edit::set_field(f, "", &breaker, "IdentifiedObject.name", "renamed").unwrap()
+        }));
+        let delete = serde_json::json!({ "op": "delete", "ids": [breaker] });
+        assert!(rebuilt_as_built(&added, |f| operated(
+            f, &t, inside, &delete
+        )));
+        // Nothing edited: as it was, its findings gone.
+        assert!(rebuilt_as_built(&texts, |_| Vec::new()));
+
+        // A line, or a substation: built anew.
+        let line = datasets[0].by_type["ACLineSegment"][0].clone();
+        assert!(!rebuilt_as_built(&texts, |f| {
+            edit::set_field(f, "", &line, "IdentifiedObject.name", "renamed").unwrap()
+        }));
+        assert!(!rebuilt_as_built(&texts, |f| {
+            edit::delete(f, &HashSet::from([line.as_str()])).edits
+        }));
+        let sub = datasets[0].by_type["Substation"][0].clone();
+        assert!(!rebuilt_as_built(&texts, |f| {
+            edit::set_field(f, "", &sub, "IdentifiedObject.name", "renamed").unwrap()
+        }));
+    }
+
     #[test]
     fn an_edit_of_the_root_is_refused() {
         let texts = micro_grid();
