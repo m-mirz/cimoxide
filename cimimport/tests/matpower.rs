@@ -68,11 +68,13 @@ fn violations(files: Vec<CimDataset>) -> HashMap<String, usize> {
 }
 
 /// What CGMES's value checks reject in what the case gives, kept on purpose
-/// (see `map.rs`): a transformer's positive `b`, or its negative impedance.
-const KEPT_AS_GIVEN: [&str; 3] = [
+/// (see `map.rs`): a transformer's positive `b`, or its negative impedance, or a
+/// state outside the bus's voltage limits.
+const KEPT_AS_GIVEN: [&str; 4] = [
     "PowerTransformerEnd.b-valueRange",
     "PowerTransformerEnd.x-value",
     "PowerTransformerEnd.r-valueRange",
+    "SvVoltage.v-limits",
 ];
 
 fn kept_as_given(rule: &str) -> bool {
@@ -144,6 +146,8 @@ fn the_models_validate() {
         "matpower/case300.m",
         "matpower/case4_dist.m",
         "matpower/case_ACTIVSg200.m",
+        // Voltage limits by bus, two of them not kept by the case's state.
+        "matpower/case1888rte.m",
         "matpower-plain/case33bw.m",
         "matpower-plain/case69.m",
         "pglib/pglib_opf_case30_ieee.m",
@@ -255,6 +259,80 @@ fn ratings_are_limits_in_amperes() {
         }),
         "no {want} A limit"
     );
+}
+
+/// Each bus's `Vmax` and `Vmin` in kV come back exactly: from its own
+/// `VoltageLimit`s, else from its voltage level.
+#[test]
+fn every_bus_keeps_its_voltage_limits() {
+    for (path, own) in [
+        ("pglib/pglib_opf_case14_ieee.m", 0),
+        ("pglib/pglib_opf_case300_ieee.m", 0),
+        // Levels of buses limited differently, in 1.05 to 1.1 and the like.
+        ("matpower/case1888rte.m", 49),
+        ("matpower/case2848rte.m", 42),
+    ] {
+        let model = convert(path);
+        let (_, ds) = decode(&model);
+        let case = parse::parse(&text(path)).unwrap();
+
+        // By terminal, then by the kind of the limit's type.
+        let mut on_terminal: HashMap<&str, HashMap<&str, f64>> = HashMap::new();
+        for l in of_type(&ds, "VoltageLimit") {
+            let get = |at: &str, attr: &str| ds.entries[at].get_ref(attr).unwrap();
+            let set = l.get_ref("OperationalLimit.OperationalLimitSet").unwrap();
+            let kind = l.get_ref("OperationalLimit.OperationalLimitType").unwrap();
+            let value = l.get_f64("VoltageLimit.value").unwrap();
+            assert_eq!(l.get_f64("VoltageLimit.normalValue"), Some(value));
+            on_terminal
+                .entry(get(set, "OperationalLimitSet.Terminal"))
+                .or_default()
+                .insert(get(kind, "OperationalLimitType.kind"), value);
+        }
+        assert_eq!(on_terminal.len(), own, "{path}");
+        assert_eq!(
+            model.notes.iter().any(|n| n.contains("as VoltageLimits")),
+            own > 0,
+            "{path}: {:?}",
+            model.notes
+        );
+
+        let terminal_of: HashMap<&str, &str> = of_type(&ds, "Terminal")
+            .into_iter()
+            .map(|t| (t.get_ref("Terminal.ConductingEquipment").unwrap(), t.mrid()))
+            .collect();
+        let busbars: HashMap<&str, &cimmodel::Element> = of_type(&ds, "BusbarSection")
+            .into_iter()
+            .map(|e| (e.mrid(), e))
+            .collect();
+        let name = case.name.as_deref().unwrap();
+        for bus in &case.bus {
+            let id = cimimport::build::Builder::new(name).id(&format!("bus:{}", bus[0]));
+            let busbar = busbars[id.as_str()];
+            let level = &ds.entries[busbar.get_ref("Equipment.EquipmentContainer").unwrap()];
+            let limits = match on_terminal.get(terminal_of[id.as_str()]) {
+                Some(own) => {
+                    // The level says nothing that its buses disagree on.
+                    assert_eq!(level.get_f64("VoltageLevel.highVoltageLimit"), None);
+                    assert_eq!(level.get_f64("VoltageLevel.lowVoltageLimit"), None);
+                    (
+                        own.get("LimitKind.highVoltage").copied(),
+                        own.get("LimitKind.lowVoltage").copied(),
+                    )
+                }
+                None => (
+                    level.get_f64("VoltageLevel.highVoltageLimit"),
+                    level.get_f64("VoltageLevel.lowVoltageLimit"),
+                ),
+            };
+            assert_eq!(
+                limits,
+                (Some(bus[11] * bus[9]), Some(bus[12] * bus[9])),
+                "{path} bus {}",
+                bus[0]
+            );
+        }
+    }
 }
 
 #[test]

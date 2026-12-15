@@ -7,7 +7,9 @@
 //! - **Buses**: one `BusbarSection` with its `ConnectivityNode` and one
 //!   `TopologicalNode` each, in a `VoltageLevel` of its base voltage. A bus
 //!   without one (`baseKV` 0, as in `case14`) gets 1 kV: per unit, any base
-//!   gives the same network.
+//!   gives the same network. `Vmax` and `Vmin` are the voltage level's limits
+//!   where all of its buses share them, and otherwise `VoltageLimit`s on each
+//!   bus's busbar.
 //! - **Substations**: buses joined by a transformer share one, and so do buses
 //!   whose names differ only in a trailing section number (`MASON CITY 3`)
 //!   where a branch joins them.
@@ -41,16 +43,17 @@
 //!   them, and its topological islands with their angle references.
 //!
 //! What the case gives that CGMES's value checks reject, a transformer with a
-//! positive `b` (MATPOWER's charging) or a negative impedance, is kept as
-//! given, and noted: changing it would convert a different network.
+//! positive `b` (MATPOWER's charging) or a negative impedance, or a voltage
+//! outside its bus's limits, is kept as given, and noted: changing it would
+//! convert a different network.
 
 use std::collections::{BTreeMap, HashMap};
 
 use super::parse::*;
 use crate::build::{Builder, Header};
 use crate::grid::{
-    End, SvState, UnionFind, branch_end, bus, current_limit, limit_set, limit_type, machine_kind,
-    positive, terminal,
+    End, SvState, UnionFind, VoltageLimits, branch_end, bus, current_limit, limit_set, limit_type,
+    machine_kind, positive, terminal, voltage_limit_types, voltage_limits,
 };
 use crate::{Converted, Options};
 
@@ -354,19 +357,22 @@ pub fn convert(
         substation.insert(i, id);
     }
 
-    // One voltage level per substation and base voltage, its limits the widest
-    // its buses give.
-    let mut limits: HashMap<(usize, String), (f64, f64)> = HashMap::new();
+    // One voltage level per substation and base voltage. It holds the voltage
+    // limits its buses share; where they differ, each bus gets its own below.
+    let bus_limits: Vec<VoltageLimits> = (0..n)
+        .map(|i| {
+            let limit = |column| Some(col(&case.bus[i], column, 0.0) * kv[i]).filter(|v| *v > 0.0);
+            (limit(VMAX), limit(VMIN))
+        })
+        .collect();
+    // `None` for a level whose buses differ.
+    let mut limits: HashMap<(usize, String), Option<VoltageLimits>> = HashMap::new();
     for i in 0..n {
-        let (vmax, vmin) = (col(&case.bus[i], VMAX, 0.0), col(&case.bus[i], VMIN, 0.0));
-        let (high, low) = limits
+        let shared = limits
             .entry((group[i], kv_text(kv[i])))
-            .or_insert((0.0, f64::INFINITY));
-        if vmax > 0.0 {
-            *high = high.max(vmax * kv[i]);
-        }
-        if vmin > 0.0 {
-            *low = low.min(vmin * kv[i]);
+            .or_insert(Some(bus_limits[i]));
+        if *shared != Some(bus_limits[i]) {
+            *shared = None;
         }
     }
     let mut level: HashMap<(usize, String), String> = HashMap::new();
@@ -387,11 +393,11 @@ pub fn convert(
         );
         b.link(&id, "VoltageLevel.Substation", &substation[&group[i]]);
         b.link(&id, "VoltageLevel.BaseVoltage", &bv(i));
-        let (high, low) = limits[&key];
-        if high > 0.0 {
+        let (high, low) = limits[&key].unwrap_or_default();
+        if let Some(high) = high {
             b.num(&id, "VoltageLevel.highVoltageLimit", high);
         }
-        if low.is_finite() {
+        if let Some(low) = low {
             b.num(&id, "VoltageLevel.lowVoltageLimit", low);
         }
         level.insert(key, id);
@@ -410,6 +416,46 @@ pub fn convert(
         node.push(cn);
         tnode.push(tn);
         busbar_terminal.push(t);
+    }
+
+    let own_limits: Vec<usize> = (0..n)
+        .filter(|&i| limits[&(group[i], kv_text(kv[i]))].is_none())
+        .collect();
+    if !own_limits.is_empty() {
+        let types = voltage_limit_types(&mut b);
+        for &i in &own_limits {
+            let key = format!("bus:{}:limits", numbers[i]);
+            let name = format!("{} limits", names[i]);
+            voltage_limits(
+                &mut b,
+                &key,
+                &name,
+                &busbar_terminal[i],
+                &types,
+                bus_limits[i],
+            );
+        }
+        let levels = limits.values().filter(|l| l.is_none()).count();
+        notes.push(format!(
+            "{levels} voltage level(s) whose buses differ in Vmax or Vmin: the limits written \
+             as VoltageLimits on their {} buses",
+            own_limits.len()
+        ));
+        // Validation checks the state against a bus's own limits.
+        let outside = own_limits
+            .iter()
+            .filter(|&&i| {
+                let v = case.bus[i][VM] * kv[i];
+                let (high, low) = bus_limits[i];
+                high.is_some_and(|high| v > high) || low.is_some_and(|low| v < low)
+            })
+            .count();
+        if outside > 0 {
+            notes.push(format!(
+                "{outside} of these buses with a Vm outside Vmin to Vmax, \
+                 kept as the case gives it"
+            ));
+        }
     }
 
     let mut sv = SvState::default();
