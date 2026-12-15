@@ -194,6 +194,53 @@ pub fn current_limit(b: &mut Builder, key: &str, label: &str, set: &str, kind: &
     b.num(&limit, "CurrentLimit.value", amps);
 }
 
+/// A bus's highest and lowest voltage, in kV, where it has them.
+pub type VoltageLimits = (Option<f64>, Option<f64>);
+
+/// The limit types of a highest and a lowest voltage, both held for good.
+pub fn voltage_limit_types(b: &mut Builder) -> [String; 2] {
+    [("High voltage", "high"), ("Low voltage", "low")].map(|(name, side)| {
+        let id = b.add("OperationalLimitType", &format!("limit type:{name}"), name);
+        b.value(
+            &id,
+            "OperationalLimitType.kind",
+            &format!("LimitKind.{side}Voltage"),
+        );
+        b.flag(&id, "OperationalLimitType.isInfiniteDuration", true);
+        b.value(
+            &id,
+            "OperationalLimitType.direction",
+            &format!("OperationalLimitDirectionKind.{side}"),
+        );
+        id
+    })
+}
+
+/// The voltage limits of the bus at `terminal`, in a set keyed `key`, of the
+/// [`voltage_limit_types`]. A bus without either gets no set.
+pub fn voltage_limits(
+    b: &mut Builder,
+    key: &str,
+    name: &str,
+    terminal: &str,
+    types: &[String; 2],
+    (high, low): VoltageLimits,
+) {
+    if high.is_none() && low.is_none() {
+        return;
+    }
+    let set = limit_set(b, key, name, terminal);
+    let sides = [("High voltage", high), ("Low voltage", low)];
+    for ((label, kv), kind) in sides.into_iter().zip(types) {
+        let Some(kv) = kv else { continue };
+        let limit = b.add("VoltageLimit", &format!("{key}:{label}"), label);
+        b.link(&limit, "OperationalLimit.OperationalLimitSet", &set);
+        b.link(&limit, "OperationalLimit.OperationalLimitType", kind);
+        b.num(&limit, "VoltageLimit.normalValue", kv);
+        b.num(&limit, "VoltageLimit.value", kv);
+    }
+}
+
 /// What a machine is, by the range of its output (`pmin`, `pmax`, positive
 /// producing), as CGMES ties the two together, and what it does now, by its
 /// output `p`: its `SynchronousMachineKind` and `SynchronousMachineOperatingMode`.
