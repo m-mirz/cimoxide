@@ -3,6 +3,7 @@
 //! [`parse`] reads the records as written; [`map`] turns them into a CGMES
 //! model, by the rules its documentation gives.
 
+pub mod dc;
 pub mod map;
 pub mod parse;
 

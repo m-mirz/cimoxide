@@ -12,6 +12,7 @@
 //! column numbers. Version 34 is close to 35, but no file was at hand to test
 //! it with, so it is refused as every other version is, rather than misread.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -347,15 +348,22 @@ pub struct Area {
     pub name: String,
 }
 
-/// One end of a two-terminal DC line.
+/// A line-commutated converter.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Converter {
     pub bus: u64,
     pub bridges: f64,
+    /// The highest and the lowest firing angle, or an inverter's margin angle,
+    /// in degrees.
+    pub angles: [f64; 2],
+    /// The commutating impedance of a bridge, ohms.
+    pub commutating: [f64; 2],
     /// The primary's base voltage, kV, and the ratio and tap of its transformer.
     pub base_kv: f64,
     pub ratio: f64,
     pub tap: f64,
+    /// The highest and the lowest tap, and the size of a step.
+    pub steps: [f64; 3],
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -373,6 +381,76 @@ pub struct DcLine {
     pub inverter: Converter,
 }
 
+/// One end of a DC line with voltage source converters.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VoltageSourceConverter {
+    pub bus: u64,
+    /// 0 out of service, 1 holds the DC voltage, 2 the active power.
+    pub kind: i64,
+    /// 1 holds an AC voltage, 2 a power factor.
+    pub mode: i64,
+    /// The DC voltage in kV, or the active power in MW, positive where the
+    /// converter feeds the AC network.
+    pub dc_setting: f64,
+    /// The AC voltage per unit, or the power factor.
+    pub ac_setting: f64,
+    /// Losses: constant in kW, kW per A, and the least in kW.
+    pub losses: [f64; 3],
+    /// MVA, 0 without a limit.
+    pub rating: f64,
+    /// Mvar, highest and lowest.
+    pub q_limits: [f64; 2],
+    /// The bus whose voltage it holds, 0 its own.
+    pub controlled: u64,
+    pub share: f64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct VscLine {
+    pub name: String,
+    pub on: bool,
+    pub resistance: f64,
+    pub converters: [VoltageSourceConverter; 2],
+}
+
+/// A bus of a multi-terminal DC line.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DcBus {
+    pub number: i64,
+    /// The AC bus whose converter is here, 0 none.
+    pub bus: u64,
+    pub name: String,
+    /// The DC bus the converter's other side is at, 0 the ground.
+    pub second: i64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DcLink {
+    pub from: i64,
+    pub to: i64,
+    pub id: String,
+    pub resistance: f64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct MultiTerminal {
+    pub name: String,
+    /// 0 blocked, 1 power, 2 current.
+    pub mode: i64,
+    /// The AC bus of the converter that holds the DC voltage.
+    pub holder: u64,
+    /// Each converter with its setting: kV of the one that holds the voltage,
+    /// MW or A of the others, negative for an inverter.
+    pub converters: Vec<(Converter, f64)>,
+    pub buses: Vec<DcBus>,
+    pub links: Vec<DcLink>,
+}
+
+/// An impedance correction table: a winding's ratio per unit, or its phase
+/// shift in degrees, and what the impedance is multiplied by there, a complex
+/// number.
+pub type Correction = Vec<(f64, [f64; 2])>;
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct SwitchedShunt {
     pub bus: u64,
@@ -382,6 +460,8 @@ pub struct SwitchedShunt {
     /// 0 locked, 1 discrete and 2 continuous for a voltage, above that for
     /// something else.
     pub mode: i64,
+    /// Whether its blocks switch in any combination, not in their order.
+    pub any_order: bool,
     /// The band, highest and lowest.
     pub band: [f64; 2],
     /// The bus it controls, 0 its own.
@@ -418,6 +498,10 @@ pub struct Case {
     pub transformers: Vec<Transformer>,
     pub areas: Vec<Area>,
     pub dc_lines: Vec<DcLine>,
+    pub vsc_lines: Vec<VscLine>,
+    pub multi_terminals: Vec<MultiTerminal>,
+    /// By number.
+    pub corrections: BTreeMap<i64, Correction>,
     pub switched_shunts: Vec<SwitchedShunt>,
     pub substations: Vec<Substation>,
     /// What is in the file and not read any further: what it is, and how many.
@@ -553,10 +637,18 @@ pub fn parse(bytes: &[u8]) -> Result<Case, PsseError> {
             b: r.num(4, 0.0)?,
         });
     }
+    // What several records of one kind have and is not read any further.
+    let (mut sources, mut shares, mut places) = (0, 0, 0);
+    // Whether a second owner is named in this column.
+    let shared = |r: &Record, at: usize| r.maybe(at).is_ok_and(|v| v.is_some_and(|v| v != 0.0));
     for r in reader.section("generator") {
+        let at = if new { 10 } else { 9 };
+        sources += usize::from((r.num(at, 0.0)?, r.num(at + 1, 1.0)?) != (0.0, 1.0));
+        shares += usize::from(shared(&r, if new { 22 } else { 20 }));
         case.machines.push(machine(&r, new, base_mva)?);
     }
     for r in reader.section("branch") {
+        shares += usize::from(shared(&r, if new { 28 } else { 18 }));
         case.branches.push(branch(&r, new)?);
     }
     if new {
@@ -574,6 +666,7 @@ pub fn parse(bytes: &[u8]) -> Result<Case, PsseError> {
     }
     let mut records = reader.section("transformer").into_iter();
     while let Some(first) = records.next() {
+        shares += usize::from(shared(&first, 14));
         case.transformers
             .push(transformer(&first, &mut records, new, base_mva)?);
     }
@@ -590,20 +683,33 @@ pub fn parse(bytes: &[u8]) -> Result<Case, PsseError> {
         case.dc_lines.push(dc_line(&first, &mut records)?);
     }
 
-    // Records that begin with a name begin a device; other lines go on with it.
-    let named = |records: &[Record]| records.iter().filter(|r| r.fields[0].quoted).count();
     let mut unread = |what: &'static str, count: usize| {
         if count > 0 {
             case.unread.push((what, count));
         }
     };
-    unread("VSC DC line(s)", named(&reader.section("VSC DC line")));
-    // Used by the transformers that name them, which are counted there.
-    reader.section("impedance correction");
-    unread(
-        "multi-terminal DC line(s)",
-        named(&reader.section("multi-terminal DC")),
-    );
+    unread("set(s) of owners' shares", shares);
+    unread("source impedance(s) of machines", sources);
+    let mut records = reader.section("VSC DC line").into_iter();
+    while let Some(first) = records.next() {
+        let [one, two] = following::<2>(&first, &mut records)?;
+        case.vsc_lines.push(VscLine {
+            name: first.text(0),
+            on: first.int(1, 1)? != 0,
+            resistance: first.num(2, 0.0)?,
+            converters: [voltage_source(&one, new)?, voltage_source(&two, new)?],
+        });
+    }
+    let mut records = reader.section("impedance correction").into_iter();
+    while let Some(first) = records.next() {
+        let table = correction(&first, &mut records, new)?;
+        case.corrections.insert(first.int(0, 0)?, table);
+    }
+    let mut records = reader.section("multi-terminal DC").into_iter();
+    while let Some(first) = records.next() {
+        case.multi_terminals
+            .push(multi_terminal(&first, &mut records)?);
+    }
     unread(
         "multi-section line grouping(s)",
         reader.section("multi-section line").len(),
@@ -628,7 +734,10 @@ pub fn parse(bytes: &[u8]) -> Result<Case, PsseError> {
         reader.section("induction machine").len(),
     );
     if new {
-        substations(&mut reader, &mut case)?;
+        substations(&mut reader, &mut case, &mut places)?;
+        if places > 0 {
+            case.unread.push(("place(s) of substations", places));
+        }
     }
 
     if case.buses.is_empty() {
@@ -786,17 +895,124 @@ fn winding(r: &Record, bus: u64, new: bool) -> Result<Winding, PsseError> {
     })
 }
 
+/// The columns the converters of two-terminal and multi-terminal lines share.
+fn converter(r: &Record) -> Result<Converter, PsseError> {
+    Ok(Converter {
+        bus: r.own_bus(0)?,
+        bridges: r.num(1, 0.0)?,
+        angles: [r.num(2, 0.0)?, r.num(3, 0.0)?],
+        commutating: [r.num(4, 0.0)?, r.num(5, 0.0)?],
+        base_kv: r.num(6, 0.0)?,
+        ratio: r.num(7, 1.0)?,
+        tap: r.num(8, 1.0)?,
+        steps: [r.num(9, 1.5)?, r.num(10, 0.51)?, r.num(11, 0.00625)?],
+    })
+}
+
+fn voltage_source(r: &Record, new: bool) -> Result<VoltageSourceConverter, PsseError> {
+    Ok(VoltageSourceConverter {
+        bus: r.own_bus(0)?,
+        kind: r.int(1, 0)?,
+        mode: r.int(2, 1)?,
+        dc_setting: r.num(3, 0.0)?,
+        ac_setting: r.num(4, 1.0)?,
+        losses: [r.num(5, 0.0)?, r.num(6, 0.0)?, r.num(7, 0.0)?],
+        rating: r.num(8, 0.0)?,
+        q_limits: [r.num(11, 9999.0)?, r.num(12, -9999.0)?],
+        controlled: r.bus(13)?,
+        // Version 35 has a node after the controlled bus.
+        share: r.num(if new { 15 } else { 14 }, 100.0)?,
+    })
+}
+
+/// A table begins with its number. Before version 35 it is one line of up to
+/// eleven points with real factors; from there on the factors are complex, a
+/// line has up to six points, and a point of zeros ends the table.
+fn correction(
+    first: &Record,
+    records: &mut std::vec::IntoIter<Record>,
+    new: bool,
+) -> Result<Correction, PsseError> {
+    let width = if new { 3 } else { 2 };
+    let mut out = Correction::new();
+    let mut line = first.clone();
+    let mut at = 1;
+    loop {
+        let before = out.len();
+        let mut ended = !new;
+        while at < line.fields.len() {
+            let imaginary = if new { line.num(at + 2, 0.0)? } else { 0.0 };
+            let point = (line.num(at, 0.0)?, [line.num(at + 1, 0.0)?, imaginary]);
+            at += width;
+            if point == (0.0, [0.0; 2]) {
+                ended = true;
+                break;
+            }
+            out.push(point);
+        }
+        if ended || out.len() - before < 6 {
+            break;
+        }
+        let Some(next) = records.next() else { break };
+        (line, at) = (next, 0);
+    }
+    if out.windows(2).any(|p| p[0].0 >= p[1].0) {
+        return Err(first.error("the points of the table are not in ascending order"));
+    }
+    Ok(out)
+}
+
+fn multi_terminal(
+    first: &Record,
+    records: &mut std::vec::IntoIter<Record>,
+) -> Result<MultiTerminal, PsseError> {
+    let mut rows = |column: usize| -> Result<Vec<Record>, PsseError> {
+        let count = first.int(column, 0)?.max(0) as usize;
+        let rows: Vec<Record> = records.by_ref().take(count).collect();
+        if rows.len() < count {
+            return Err(first.error(format!(
+                "{count} line(s) of one kind belong to this record, the section has {}",
+                rows.len()
+            )));
+        }
+        Ok(rows)
+    };
+    let (converters, buses, links) = (rows(1)?, rows(2)?, rows(3)?);
+    Ok(MultiTerminal {
+        name: first.text(0),
+        mode: first.int(4, 0)?,
+        holder: first.bus(5)?,
+        converters: converters
+            .iter()
+            .map(|r| Ok((converter(r)?, r.num(12, 0.0)?)))
+            .collect::<Result<_, PsseError>>()?,
+        buses: buses
+            .iter()
+            .map(|r| {
+                Ok(DcBus {
+                    number: r.int(0, 0)?,
+                    bus: r.bus(1)?,
+                    name: r.text(4),
+                    second: r.int(5, 0)?,
+                })
+            })
+            .collect::<Result<_, PsseError>>()?,
+        links: links
+            .iter()
+            .map(|r| {
+                Ok(DcLink {
+                    from: r.int(0, 0)?,
+                    to: r.int(1, 0)?,
+                    id: r.id(2),
+                    resistance: r.num(4, 0.0)?,
+                })
+            })
+            .collect::<Result<_, PsseError>>()?,
+    })
+}
+
 fn dc_line(first: &Record, records: &mut std::vec::IntoIter<Record>) -> Result<DcLine, PsseError> {
     let [rectifier, inverter] = following::<2>(first, records)?;
-    let converter = |r: &Record| -> Result<Converter, PsseError> {
-        Ok(Converter {
-            bus: r.own_bus(0)?,
-            bridges: r.num(1, 0.0)?,
-            base_kv: r.num(6, 0.0)?,
-            ratio: r.num(7, 1.0)?,
-            tap: r.num(8, 1.0)?,
-        })
-    };
     Ok(DcLine {
         name: first.text(0),
         mode: first.int(1, 0)?,
@@ -834,6 +1050,7 @@ fn switched_shunt(r: &Record, new: bool) -> Result<SwitchedShunt, PsseError> {
         bus: r.own_bus(0)?,
         id: if new { r.id(1) } else { "1".into() },
         mode: r.int(1 + shift, 1)?,
+        any_order: r.int(2 + shift, 0)? == 1,
         on: r.int(3 + shift, 1)? != 0,
         band: [r.num(band, 1.0)?, r.num(band + 1, 1.0)?],
         controlled: r.bus(controlled)?,
@@ -845,12 +1062,13 @@ fn switched_shunt(r: &Record, new: bool) -> Result<SwitchedShunt, PsseError> {
 /// The substations: for each a record, then its nodes, its switching devices
 /// and its terminals, each list ended by a `0`. A `0` where a substation would
 /// begin ends them all.
-fn substations(reader: &mut Reader, case: &mut Case) -> Result<(), PsseError> {
+fn substations(reader: &mut Reader, case: &mut Case, places: &mut usize) -> Result<(), PsseError> {
     loop {
         let mut nodes = reader.section("substation").into_iter();
         let Some(head) = nodes.next() else {
             return Ok(());
         };
+        *places += usize::from(head.num(2, 0.0)? != 0.0 || head.num(3, 0.0)? != 0.0);
         let mut buses = Vec::new();
         let mut count = 0;
         for node in nodes {
