@@ -182,3 +182,31 @@ fn cgmes_2_4_files_are_named_in_a_warning() {
         assert!(!text(&run.stderr).contains("2.4.15"), "{command:?}");
     }
 }
+
+#[test]
+fn a_cgmes_2_4_set_becomes_3_0() {
+    let dir = out("cgmes24-set");
+    std::fs::create_dir_all(&dir).unwrap();
+    let eq = dir.join("g_EQ.xml");
+    std::fs::write(
+        &eq,
+        r#"<rdf:RDF xmlns:cim="http://iec.ch/TC57/2013/CIM-schema-cim16#" xmlns:md="http://iec.ch/TC57/61970-552/ModelDescription/1#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><md:FullModel rdf:about="urn:uuid:m"><md:Model.profile>http://entsoe.eu/CIM/EquipmentCore/3/1</md:Model.profile></md:FullModel><cim:BaseVoltage rdf:ID="_a"/></rdf:RDF>"#,
+    )
+    .unwrap();
+    let eq = eq.to_str().unwrap();
+
+    // The files keep their names, so where they go must be said, and differ.
+    let run = cimox(&["convert", eq]);
+    assert!(!run.status.success());
+    assert!(text(&run.stderr).contains("--out"), "{}", text(&run.stderr));
+    let run = cimox(&["convert", eq, "--out", dir.to_str().unwrap()]);
+    assert!(!run.status.success());
+    assert!(text(&run.stderr).contains("being converted"));
+    assert!(std::fs::read_to_string(eq).unwrap().contains("cim16"));
+
+    let to = dir.join("new");
+    let run = cimox(&["convert", eq, "--out", to.to_str().unwrap()]);
+    assert!(run.status.success(), "{}", text(&run.stderr));
+    let new = std::fs::read_to_string(to.join("g_EQ.xml")).unwrap();
+    assert!(new.contains("CoreEquipment-EU/3.0") && !new.contains("cim16"));
+}

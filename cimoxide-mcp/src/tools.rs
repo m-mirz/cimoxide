@@ -167,13 +167,13 @@ pub fn definitions() -> Value {
         },
         {
             "name": "convert",
-            "title": "Convert a MATPOWER, UCTE-DEF or PSS/E file to CGMES",
-            "description": "Convert a MATPOWER case (`.m`), a UCTE-DEF file (`.uct`) or a PSS/E file (`.raw`, versions 32, 33 and 35, or `.rawx`) to CGMES 3.0 and write its profiles (EQ, SSH, TP, and SV from \
+            "title": "Convert MATPOWER, UCTE-DEF, PSS/E or CGMES 2.4.15 to CGMES 3.0",
+            "description": "Convert a MATPOWER case (`.m`), a UCTE-DEF file (`.uct`), a PSS/E file (`.raw`, versions 32, 33 and 35, or `.rawx`) or a directory of CGMES 2.4.15 files to CGMES 3.0 and write its profiles (EQ, SSH, TP, and SV from \
     MATPOWER and PSS/E, which hold a state) into a directory, a model set of its own that every other tool then reads by `path`. Returns the files written \
     and the notes: what the conversion invented, assumed or left out (substations it grouped, breakers it added, data CGMES has no place for).",
             "inputSchema": { "type": "object", "properties": {
-                "source": { "type": "string", "description": "The `.m`, `.uct`, `.raw` or `.rawx` file, relative to the workspace." },
-                "output": { "type": "string", "description": "Directory to write into, relative to the workspace and inside it. Default: one named after the source, beside it (`grids/case14.m` → `grids/case14/`)." },
+                "source": { "type": "string", "description": "The `.m`, `.uct`, `.raw` or `.rawx` file, or the directory of a CGMES 2.4.15 model set, relative to the workspace." },
+                "output": { "type": "string", "description": "Directory to write into, relative to the workspace and inside it. Default: one named after the source, beside it (`grids/case14.m` → `grids/case14/`; a CGMES 2.4.15 set `grids/be/` → `grids/be-cgmes3/`)." },
                 "breakers": { "type": "boolean", "description": "A breaker at each end of each branch, so a branch can be switched (default true)." },
                 "name_grouping": { "type": "boolean", "description": "MATPOWER and PSS/E: buses whose names differ only in a trailing number, and which a branch joins, in one substation (default true)." },
                 "overwrite": { "type": "boolean", "description": "Replace files the conversion writes if they exist (default false)." },
@@ -854,7 +854,8 @@ fn validate(session: &mut Session, args: &Value) -> Result<String, String> {
 
 /// Said of a set holding CGMES 2.4.15.
 const CGMES_2_4: &str = "The set holds CGMES 2.4.15, read as CGMES 3.0: what 3.0 renamed or \
-dropped (types of limits, boundary data) is not understood, and what 3.0 added is missing.";
+dropped (types of limits, boundary data) is not understood, and what 3.0 added is missing. \
+`convert` makes it 3.0.";
 
 /// Most characters `export` and `edit` return in place of writing a file.
 const EXPORT_INLINE: usize = 100_000;
@@ -1163,19 +1164,22 @@ fn deliver(
     Ok(msg)
 }
 
-/// A MATPOWER, UCTE-DEF or PSS/E file converted to CGMES, its profiles written into a
-/// directory of their own.
+/// A MATPOWER, UCTE-DEF or PSS/E file, or a CGMES 2.4.15 model set, converted to
+/// CGMES 3.0, its profiles written into a directory of their own.
 fn convert(session: &mut Session, args: &Value) -> Result<String, String> {
-    let source = str_arg(args, "source")
-        .ok_or("`source` is required: a `.m`, `.uct`, `.raw` or `.rawx` file")?;
+    let source = str_arg(args, "source").ok_or(
+        "`source` is required: a `.m`, `.uct`, `.raw` or `.rawx` file, or a directory of CGMES 2.4.15 files",
+    )?;
     let path = session.resolve(Some(source));
     let shown = session.relative(&path);
-    let Some(format) = cimimport::Format::of(&shown) else {
+    let set = path.is_dir();
+    let format = cimimport::Format::of(&shown);
+    if !set && format.is_none() {
         return Err(format!(
-            "{shown} is no MATPOWER case (`.m`), UCTE-DEF file (`.uct`) or PSS/E file (`.raw`, `.rawx`)"
+            "{shown} is no MATPOWER case (`.m`), UCTE-DEF file (`.uct`), PSS/E file (`.raw`, `.rawx`) or directory of CGMES 2.4.15 files"
         ));
-    };
-    if !path.is_file() {
+    }
+    if !set && !path.is_file() {
         return Err(format!(
             "{} does not exist (paths are relative to {})",
             path.display(),
@@ -1185,8 +1189,16 @@ fn convert(session: &mut Session, args: &Value) -> Result<String, String> {
     let dir = match str_arg(args, "output") {
         Some(o) => output_path(&session.base, o)?,
         None => {
-            let stem = path.file_stem().ok_or("`source` names no file")?;
-            let dir = path.with_file_name(stem);
+            let dir = if set {
+                let mut name = path
+                    .file_name()
+                    .ok_or("`source` has no name to put `-cgmes3` after; give `output`")?
+                    .to_os_string();
+                name.push("-cgmes3");
+                path.with_file_name(name)
+            } else {
+                path.with_file_name(path.file_stem().ok_or("`source` names no file")?)
+            };
             if !dir.starts_with(&session.base) {
                 return Err("the source is outside the workspace; give `output`".into());
             }
@@ -1199,9 +1211,30 @@ fn convert(session: &mut Session, args: &Value) -> Result<String, String> {
         name_grouping: flag("name_grouping"),
         time: None,
     };
-    let bytes = std::fs::read(&path).map_err(|e| format!("reading {shown}: {e}"))?;
-    let model = cimimport::convert(&shown, &bytes, &options)
-        .map_err(|e| format!("converting {shown}: {e}"))?;
+    let model = if set {
+        if dir.canonicalize().ok() == path.canonicalize().ok() {
+            return Err(
+                "`output` is the source's own directory; the files keep their names".into(),
+            );
+        }
+        let texts = session::cim_files(&path)
+            .into_iter()
+            .map(|f| {
+                let text = std::fs::read_to_string(&f)
+                    .map_err(|e| format!("reading {}: {e}", f.display()))?;
+                Ok((session.relative(&f), text))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let files: Vec<(&str, &str)> = texts
+            .iter()
+            .map(|(n, t)| (n.as_str(), t.as_str()))
+            .collect();
+        cimimport::cgmes24(&files).map_err(|e| format!("converting {shown}: {e}"))?
+    } else {
+        let bytes = std::fs::read(&path).map_err(|e| format!("reading {shown}: {e}"))?;
+        cimimport::convert(&shown, &bytes, &options)
+            .map_err(|e| format!("converting {shown}: {e}"))?
+    };
     if !bool_arg(args, "overwrite")
         && let Some((name, _)) = model.files.iter().find(|(name, _)| dir.join(name).exists())
     {
@@ -1221,7 +1254,10 @@ fn convert(session: &mut Session, args: &Value) -> Result<String, String> {
         })
         .count();
     std::fs::create_dir_all(&dir).map_err(|e| format!("creating {}: {e}", dir.display()))?;
-    let mut msg = format!("Converted {shown} from {}:", format.name());
+    let mut msg = format!(
+        "Converted {shown} from {}:",
+        format.map_or("CGMES 2.4.15", cimimport::Format::name)
+    );
     for (name, xml) in &model.files {
         let out = dir.join(name);
         std::fs::write(&out, xml).map_err(|e| format!("writing {}: {e}", out.display()))?;

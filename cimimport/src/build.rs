@@ -46,7 +46,7 @@ pub struct Builder {
 }
 
 /// A v5 UUID of `name` in [`UUID_NAMESPACE`], RFC 4122 section 4.3.
-fn uuid_v5(name: &str) -> String {
+pub(crate) fn uuid_v5(name: &str) -> String {
     let mut h = Sha1::new();
     h.update(UUID_NAMESPACE);
     h.update(name.as_bytes());

@@ -1,6 +1,6 @@
 //! Importers from other power-grid formats into CGMES 3.0: MATPOWER cases
 //! ([`matpower`]), UCTE-DEF files ([`ucte()`]) and PSS/E power flow data
-//! ([`psse()`]).
+//! ([`psse()`]), and from CGMES 2.4.15 ([`cgmes24()`]).
 //!
 //! A conversion takes a file's contents and gives the model's files as text,
 //! EQ, SSH, TP and, where the source holds a state, SV, with what it had to
@@ -26,11 +26,13 @@
 //! ```
 
 pub mod build;
+pub mod cgmes24;
 pub mod grid;
 pub mod matpower;
 pub mod psse;
 pub mod ucte;
 
+pub use cgmes24::Cgmes24Error;
 pub use matpower::MatpowerError;
 pub use psse::PsseError;
 pub use ucte::UcteError;
@@ -39,14 +41,14 @@ pub use ucte::UcteError;
 #[derive(Clone, Debug)]
 pub struct Converted {
     /// `(file name, RDF/XML)`, one per profile: EQ, SSH, TP and, from a
-    /// source with a state, SV.
+    /// source with a state, SV; from CGMES 2.4.15, those of the source.
     pub files: Vec<(String, String)>,
     /// What the conversion invented, assumed or left out, one sentence each.
     pub notes: Vec<String>,
 }
 
 /// How a conversion builds the model.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Options {
     /// A breaker at each end of each branch, so that a branch can be switched
     /// and an out-of-service one shows as open. On by default.
@@ -97,6 +99,18 @@ pub fn ucte(file_name: &str, bytes: &[u8], options: &Options) -> Result<Converte
 pub fn psse(file_name: &str, bytes: &[u8], options: &Options) -> Result<Converted, PsseError> {
     let case = psse::parse::parse(bytes)?;
     psse::map::convert(&case, stem(file_name), options)
+}
+
+/// Converts a CGMES 2.4.15 model set, `(file name, RDF/XML)` each, to CGMES
+/// 3.0. A set, not a file: a limit's value goes from the EQ file to the SSH
+/// file, and a boundary node's data comes from two. Files keep their names;
+/// an EQ file's operation and short-circuit data get files of their own.
+/// Dynamics files are left out.
+///
+/// Told by [`cimmodel::CimDataset::is_cgmes_2_4`], as the file name says
+/// nothing: not one of the [`Format`]s.
+pub fn cgmes24(files: &[(&str, &str)]) -> Result<Converted, Cgmes24Error> {
+    cgmes24::convert(files)
 }
 
 /// The formats the converters read, by file name.
