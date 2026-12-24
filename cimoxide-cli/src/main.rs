@@ -14,7 +14,7 @@ fn or_die<T, E: std::fmt::Display>(result: Result<T, E>, context: &str) -> T {
 fn usage() -> ! {
     eprintln!("Usage:");
     eprintln!("  cimox import [--json] <xml-files...>");
-    eprintln!("  cimox convert <case.m | file.uct ...> [--out <dir/>] [--zip]");
+    eprintln!("  cimox convert <case.m | file.uct | file.raw ...> [--out <dir/>] [--zip]");
     eprintln!(
         "                [--no-breakers] [--no-name-grouping] [--time <2026-01-01T00:00:00Z>]"
     );
@@ -119,12 +119,12 @@ fn main() {
         i += 1;
     }
 
-    // MATPOWER and UCTE-DEF files convert to CGMES, whatever else is asked.
+    // MATPOWER, UCTE-DEF and PSS/E files convert to CGMES, whatever else is asked.
     let convertible = |p: &PathBuf| cimimport::convertible(&p.to_string_lossy());
     if !input_files.is_empty() && input_files.iter().all(convertible) {
         if to_format.as_deref().is_some_and(|f| f != "cgmes") || profile_str.is_some() {
             eprintln!(
-                "error: MATPOWER and UCTE-DEF files convert to CGMES; drop --to and --profile"
+                "error: MATPOWER, UCTE-DEF and PSS/E files convert to CGMES; drop --to and --profile"
             );
             usage();
         }
@@ -132,12 +132,14 @@ fn main() {
         return;
     }
     if input_files.iter().any(convertible) {
-        eprintln!("error: convert MATPOWER or UCTE-DEF files on their own, not with CIM files");
+        eprintln!(
+            "error: convert MATPOWER, UCTE-DEF or PSS/E files on their own, not with CIM files"
+        );
         usage();
     }
     if zip || !import.breakers || !import.name_grouping || import.time.is_some() {
         eprintln!(
-            "error: --zip, --no-breakers, --no-name-grouping and --time are for MATPOWER and UCTE-DEF files"
+            "error: --zip, --no-breakers, --no-name-grouping and --time are for MATPOWER, UCTE-DEF and PSS/E files"
         );
         usage();
     }
@@ -168,7 +170,7 @@ fn main() {
     }
 }
 
-/// Each MATPOWER or UCTE-DEF file converted to CGMES: its profiles written
+/// Each MATPOWER, UCTE-DEF or PSS/E file converted to CGMES: its profiles written
 /// into `out` (default the current directory), or one `<stem>.zip` there.
 /// The written paths go to stdout, what the conversion decided to stderr.
 fn cmd_import_convert(

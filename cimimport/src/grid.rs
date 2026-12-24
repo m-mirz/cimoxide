@@ -460,7 +460,8 @@ pub struct Steps {
 }
 
 /// A `PhaseTapChangerLinear` on `end`, whose neutral voltage is `u` kV and
-/// whose reactance is `x` at every step: the shift moves none.
+/// whose reactance is `x` at every step: the shift moves none. `on_load` where
+/// it has a control, `controlled` where that is switched on.
 #[allow(clippy::too_many_arguments)]
 pub fn phase_changer(
     b: &mut Builder,
@@ -470,12 +471,14 @@ pub fn phase_changer(
     x: f64,
     steps: Steps,
     degrees: f64,
+    on_load: bool,
+    controlled: bool,
     sv: &mut SvState,
 ) -> String {
     let id = b.add("PhaseTapChangerLinear", &format!("{key}:shift"), name);
     b.link(&id, "PhaseTapChanger.TransformerEnd", end);
     tap_steps(b, &id, u, steps);
-    b.flag(&id, "TapChanger.ltcFlag", false);
+    b.flag(&id, "TapChanger.ltcFlag", on_load);
     b.num(
         &id,
         "PhaseTapChangerLinear.stepPhaseShiftIncrement",
@@ -484,7 +487,33 @@ pub fn phase_changer(
     b.num(&id, "PhaseTapChangerLinear.xMin", x);
     b.num(&id, "PhaseTapChangerLinear.xMax", x);
     b.num(&id, "TapChanger.step", steps.at as f64);
-    b.flag(&id, "TapChanger.controlEnabled", false);
+    b.flag(&id, "TapChanger.controlEnabled", controlled);
+    sv.taps.push((id.clone(), steps.at));
+    id
+}
+
+/// A `RatioTapChanger` on `end`, whose voltage is `u` kV at the neutral step
+/// and changes by `percent` of that with each step. `on_load` where it moves
+/// under load.
+#[allow(clippy::too_many_arguments)]
+pub fn ratio_changer(
+    b: &mut Builder,
+    (key, name): (&str, &str),
+    end: &str,
+    u: f64,
+    steps: Steps,
+    percent: f64,
+    on_load: bool,
+    controlled: bool,
+    sv: &mut SvState,
+) -> String {
+    let id = b.add("RatioTapChanger", &format!("{key}:tap"), name);
+    b.link(&id, "RatioTapChanger.TransformerEnd", end);
+    tap_steps(b, &id, u, steps);
+    b.flag(&id, "TapChanger.ltcFlag", on_load);
+    b.num(&id, "RatioTapChanger.stepVoltageIncrement", percent);
+    b.num(&id, "TapChanger.step", steps.at as f64);
+    b.flag(&id, "TapChanger.controlEnabled", controlled);
     sv.taps.push((id.clone(), steps.at));
     id
 }

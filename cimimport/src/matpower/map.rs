@@ -485,7 +485,9 @@ pub fn convert(
                     (&end2, u2, 0.0)
                 };
                 let (steps, degrees) = fixed_shift(row[SHIFT]);
-                phase_changer(&mut b, of, on, neutral_u, x_on, steps, degrees, &mut sv);
+                phase_changer(
+                    &mut b, of, on, neutral_u, x_on, steps, degrees, false, false, &mut sv,
+                );
             }
         } else {
             branch_values(

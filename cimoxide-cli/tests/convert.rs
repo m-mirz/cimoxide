@@ -92,6 +92,24 @@ fn a_ucte_file_becomes_one_zip() {
 }
 
 #[test]
+fn a_psse_file_becomes_four_profiles() {
+    // Its extension is in capitals, as Windows programs write it.
+    let file = grids().join("powsybl-psse/illinois/synthetic/Illinois200.RAW");
+    let dir = out("psse");
+    let run = cimox(&[
+        "convert",
+        file.to_str().unwrap(),
+        "--out",
+        dir.to_str().unwrap(),
+    ]);
+    assert!(run.status.success(), "{}", text(&run.stderr));
+    for profile in ["EQ", "SSH", "TP", "SV"] {
+        assert!(dir.join(format!("Illinois200_{profile}.xml")).exists());
+    }
+    assert!(text(&run.stderr).contains("converted from PSS/E"));
+}
+
+#[test]
 fn the_options_reach_the_converter() {
     let case = grids().join("matpower/case14.m");
     let (with, without) = (out("breakers"), out("no-breakers"));
@@ -129,7 +147,7 @@ fn what_cannot_be_converted_is_refused() {
     refused(&["convert", case, "Cargo.toml.xml"], "on their own");
     refused(
         &["convert", "--to", "json", "a.xml", "--zip"],
-        "for MATPOWER and UCTE-DEF",
+        "for MATPOWER, UCTE-DEF",
     );
     let bad = out("bad");
     std::fs::create_dir_all(&bad).unwrap();

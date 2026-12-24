@@ -19,7 +19,7 @@
 /// RDF/XML and JSON (`model::convert`).
 pub use cimmodel as model;
 
-/// Importers from other grid formats (MATPOWER) into CGMES 3.0.
+/// Importers from other grid formats (MATPOWER, UCTE-DEF, PSS/E) into CGMES 3.0.
 pub use cimimport as import;
 
 /// SHACL validation against the ENTSO-E profile constraints.
