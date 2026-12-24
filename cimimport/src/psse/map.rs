@@ -32,20 +32,23 @@
 //!   say none. A machine's own step-up transformer (`XTRAN`) is only noted:
 //!   PSS/E's power flow has the machine's P, Q and voltage at the bus, and uses
 //!   the transformer for faults and dynamics alone.
-//! - **Two-terminal DC lines** are the power their converters take and give, as
-//!   `EquivalentInjection`s.
+//! - **Impedance correction tables** are the table of a tap changer: the
+//!   impedance of each step, against that of the present one, which the end
+//!   has. Without a tap changer the end has the corrected impedance.
+//! - **DC lines** are converters and DC lines ([`super::dc`]).
 //!
 //! What has no place in CGMES or is not converted is noted, with its count.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use super::parse::{Case, DcLine, PsseError, Transformer, Winding};
+use super::dc::{self, Ac, Told};
+use super::parse::{Case, Correction, PsseError, Transformer, Winding};
 use crate::build::{Builder, Header};
 use crate::grid::{
     self, End, Impedance, Layout, Steps, SvState, UnionFind, branch_class, branch_end,
     branch_values, end_values, fixed_shift, islands, limit_type, linear_shunt, machine_kind,
-    phase_changer, positive, ratings, ratio_changer, shunt_sections, terminal, transformer_end,
-    voltage_control,
+    phase_changer, phase_table, positive, ratings, ratio_changer, shunt_sections, terminal,
+    transformer_end, voltage_control,
 };
 use crate::{Converted, Options};
 
@@ -217,53 +220,6 @@ fn angle_steps(w: &Winding) -> Option<(Steps, f64)> {
     Some((steps, step))
 }
 
-/// What the converters of a DC line take from their buses: P and Q of the
-/// rectifier and of the inverter, in MW and Mvar. `vm` has the voltages at
-/// both, per unit.
-pub fn dc_powers(line: &DcLine, vm: [f64; 2]) -> Option<[[f64; 2]; 2]> {
-    if !matches!(line.mode, 1 | 2) || line.setting == 0.0 || !positive(line.voltage) {
-        return None;
-    }
-    // kA and kV: the scheduled voltage is the inverter's, plus the drop over
-    // the compounding resistance.
-    let volts = |i: f64| {
-        let inverter = line.voltage - line.compounding * i;
-        [inverter + line.resistance * i, inverter]
-    };
-    let mut current = if line.mode == 2 {
-        line.setting.abs() / 1e3
-    } else {
-        line.setting.abs() / line.voltage
-    };
-    if line.mode == 1 {
-        let end = usize::from(line.setting < 0.0);
-        for _ in 0..50 {
-            current = line.setting.abs() / volts(current)[end];
-        }
-    }
-    let dc = volts(current);
-    if !current.is_finite() || dc.iter().any(|v| !positive(*v)) {
-        return None;
-    }
-    let ends = [(&line.rectifier, 1.0), (&line.inverter, -1.0)];
-    let mut out = [[0.0; 2]; 2];
-    for (k, (c, sign)) in ends.into_iter().enumerate() {
-        let p = dc[k] * current;
-        // The power factor is the DC voltage against what the bridges would
-        // give without firing delay and commutation.
-        let secondary = vm[k] * c.base_kv * c.ratio / c.tap;
-        let ideal = c.bridges * 3.0 * 2f64.sqrt() / std::f64::consts::PI * secondary;
-        let factor = (dc[k] / ideal).clamp(0.0, 1.0);
-        let q = if positive(factor) {
-            p * (1.0 - factor * factor).sqrt() / factor
-        } else {
-            0.0
-        };
-        out[k] = [sign * p, q];
-    }
-    Some(out)
-}
-
 /// The Mvar at each step of a switched shunt but the one of none at all, in the
 /// order of their sum: first the reactors' last step, last the capacitors'.
 fn shunt_steps(blocks: &[(i64, f64)]) -> Vec<f64> {
@@ -290,6 +246,74 @@ fn shunt_steps(blocks: &[(i64, f64)]) -> Vec<f64> {
     }
     reactors.extend(capacitors);
     reactors
+}
+
+/// What a table multiplies the impedance by at `at`, between its points in
+/// proportion and beyond them as at the last.
+fn factor(table: &Correction, at: f64) -> Z {
+    let k = table.partition_point(|(t, _)| *t <= at);
+    match (k.checked_sub(1).map(|k| table[k]), table.get(k)) {
+        (Some((t0, a)), Some(&(t1, b))) => {
+            let part = (at - t0) / (t1 - t0);
+            [0, 1].map(|i| a[i] + part * (b[i] - a[i]))
+        }
+        (Some((_, f)), None) | (None, Some(&(_, f))) => f,
+        (None, None) => [1.0, 0.0],
+    }
+}
+
+/// Whether a winding's table is of its phase shift, not its ratio. PSS/E goes
+/// by what the winding controls; without control the values tell, as no ratio
+/// is negative or above 2.
+fn of_angle(w: &Winding, table: &Correction) -> bool {
+    match w.control.abs() {
+        1 | 2 => false,
+        3 | 5 => true,
+        _ => table.iter().any(|(t, _)| !(0.0..=2.0).contains(t)),
+    }
+}
+
+fn times(a: Z, b: Z) -> Z {
+    [a[0] * b[0] - a[1] * b[1], a[0] * b[1] + a[1] * b[0]]
+}
+
+/// The points of a tap changer's table, `point` giving the ratio or the angle
+/// of each step and the impedance there. The deviations are from `now`, percent.
+fn table_points(
+    b: &mut Builder,
+    key: &str,
+    (class, owner): (&str, &str),
+    steps: Steps,
+    now: Z,
+    point: impl Fn(i64) -> (f64, Z),
+) {
+    for step in steps.low..=steps.high {
+        let (value, z) = point(step);
+        let id = b.add(class, &format!("{key}:step{step}"), "");
+        b.int(&id, "TapChangerTablePoint.step", step);
+        let angle = class == "PhaseTapChangerTablePoint";
+        b.num(
+            &id,
+            "TapChangerTablePoint.ratio",
+            if angle { 1.0 } else { value },
+        );
+        if angle {
+            b.num(&id, "PhaseTapChangerTablePoint.angle", value);
+        }
+        for (i, attr) in ["r", "x"].into_iter().enumerate() {
+            let percent = if now[i] == 0.0 {
+                0.0
+            } else {
+                // Without the rounding of the present step, which is 0.
+                ((z[i] / now[i] - 1.0) * 1e11).round() / 1e9
+            };
+            b.num(&id, &format!("TapChangerTablePoint.{attr}"), percent);
+        }
+        b.num(&id, "TapChangerTablePoint.g", 0.0);
+        b.num(&id, "TapChangerTablePoint.b", 0.0);
+        let table = class.trim_end_matches("Point");
+        b.link(&id, &format!("{class}.{table}"), owner);
+    }
 }
 
 /// Keys, each used once: PSS/E tells what is alike by an identifier, and a file
@@ -855,7 +879,7 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
     }
 
     // --- Transformers ---
-    let (mut odd, mut none, mut corrected) = (0, 0, 0);
+    let (mut odd, mut none, mut corrected, mut without_table) = (0, 0, 0, 0);
     let (mut lost_control, mut moved) = (0, 0);
     for (t, w) in case.transformers.iter().zip(&wound) {
         let of = (w.key.as_str(), w.name.as_str());
@@ -867,8 +891,33 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
                 z[1] = LEAST_X;
             }
         }
+        // Of two windings, the first's table corrects the impedance; of three,
+        // each its own.
+        let plain = normal.z.clone();
+        let tables: Vec<Option<&Correction>> = (t.windings.iter().enumerate())
+            .map(|(k, w)| {
+                let table = (w.table != 0 && k < plain.len())
+                    .then(|| case.corrections.get(&w.table))?
+                    .filter(|table| !table.is_empty());
+                match table {
+                    Some(_) => corrected += 1,
+                    None => without_table += 1,
+                }
+                table
+            })
+            .collect();
+        for (k, table) in tables.iter().enumerate() {
+            if let Some(table) = table {
+                let w = &t.windings[k];
+                let at = if of_angle(w, table) {
+                    w.angle
+                } else {
+                    normal.ratio[k]
+                };
+                normal.z[k] = times(plain[k], factor(table, at));
+            }
+        }
         odd += usize::from(normal.z.iter().any(|z| z[0] < 0.0 || z[1] <= 0.0));
-        corrected += usize::from(t.windings.iter().any(|w| w.table != 0));
 
         let taps: Vec<_> = (t.windings.iter().zip(&normal.ratio).zip(&bus_kv))
             .map(|((w, &at), &kv)| ratio_steps(t.cw, w, at, kv))
@@ -976,6 +1025,23 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
                 let id = ratio_changer(
                     &mut b, of, &end, rated[k], steps, percent, on_load, controlled, &mut sv,
                 );
+                if let Some(table) = tables[k].filter(|table| !of_angle(winding, table)) {
+                    let key = format!("{key}:tap table");
+                    let owner = b.add("RatioTapChangerTable", &key, &w.name);
+                    b.link(&id, "RatioTapChanger.RatioTapChangerTable", &owner);
+                    let of = ("RatioTapChangerTablePoint", owner.as_str());
+                    table_points(&mut b, &key, of, steps, normal.z[k], |s| {
+                        let ratio = neutral + s as f64 * step;
+                        // The end with the impedance has it in ohms at its own
+                        // voltage, which moves with the tap.
+                        let ohms = match order[0] == k || order.len() == 3 {
+                            true => (ratio / normal.ratio[k]).powi(2),
+                            false => 1.0,
+                        };
+                        let z = times(plain[k], factor(table, ratio));
+                        (ratio / neutral, z.map(|v| v * ohms))
+                    });
+                }
                 if matches!(control, Some((1 | 2, _))) {
                     changer = Some(id);
                 }
@@ -984,18 +1050,32 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
                 let given = (winding.range[0] - winding.range[1]) / (winding.positions - 1) as f64;
                 moved += usize::from((step - given).abs() > 1e-9);
                 let controlled = enabled && control.is_some();
-                let id = phase_changer(
-                    &mut b,
-                    of,
-                    &end,
-                    rated[k],
-                    values.x,
-                    steps,
-                    step,
-                    control.is_some(),
-                    controlled,
-                    &mut sv,
-                );
+                let id = if let Some(table) = tables[k].filter(|table| of_angle(winding, table)) {
+                    let key = format!("{key}:shift table");
+                    let owner = b.add("PhaseTapChangerTable", &key, &w.name);
+                    let points = ("PhaseTapChangerTablePoint", owner.as_str());
+                    table_points(&mut b, &key, points, steps, normal.z[k], |s| {
+                        let degrees = s as f64 * step;
+                        (degrees, times(plain[k], factor(table, degrees)))
+                    });
+                    let on_load = control.is_some();
+                    phase_table(
+                        &mut b, of, &end, rated[k], steps, &owner, on_load, controlled, &mut sv,
+                    )
+                } else {
+                    phase_changer(
+                        &mut b,
+                        of,
+                        &end,
+                        rated[k],
+                        values.x,
+                        steps,
+                        step,
+                        control.is_some(),
+                        controlled,
+                        &mut sv,
+                    )
+                };
                 changer = control.is_some().then_some(id);
             } else if winding.angle != 0.0 {
                 let (steps, step) = fixed_shift(winding.angle);
@@ -1030,7 +1110,13 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
     );
     note(
         corrected,
-        "transformer(s) with an impedance correction table: the impedance is the uncorrected one",
+        "transformer winding(s) with an impedance correction table: the impedance is that of the \
+         present tap, and the steps of a tap changer have their own",
+    );
+    note(
+        without_table,
+        "transformer winding(s) naming an impedance correction table the file does not have: \
+         the impedance is the uncorrected one",
     );
     note(
         moved,
@@ -1292,7 +1378,7 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
         let on = s.on && !isolated[i];
         shunt_at(&mut b, &mut sv, (&key, &name), i, y, on);
     }
-    let (mut between_steps, mut other_control) = (0, 0);
+    let (mut between_steps, mut other_control, mut any_order) = (0, 0, 0);
     for s in &case.switched_shunts {
         let i = find("switched shunt", s.bus)?;
         let on = s.on && !isolated[i];
@@ -1345,6 +1431,7 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
                 (id, 1)
             }
         };
+        any_order += usize::from(s.any_order && s.blocks.len() > 1);
         if !matches!(s.mode, 0..=2) {
             other_control += 1;
         }
@@ -1363,9 +1450,9 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
                 at,
                 s.band.map(|v| v * kv[of]),
                 "UnitMultiplier.k",
+                s.mode == 1,
             );
             b.flag(&rc, "RegulatingControl.enabled", true);
-            b.flag(&rc, "RegulatingControl.discrete", s.mode == 1);
             b.link(&id, "RegulatingCondEq.RegulatingControl", &rc);
         }
         let (cn, tn) = (&layout.node[i], &layout.tnode[i]);
@@ -1381,53 +1468,72 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
          shunts of it, without the steps",
     );
     note(
+        any_order,
+        "switched shunt(s) whose blocks switch in any combination (ADJM): written as switching \
+         in order",
+    );
+    note(
         other_control,
         "switched shunt(s) controlling something other than a voltage: the control is not \
          converted",
     );
 
-    // --- DC lines, as what they take and give ---
-    let (mut dc_lines, mut dc_idle) = (0, 0);
+    // --- DC lines ---
+    let mut ac = Ac {
+        index: &index,
+        layout: &layout,
+        isolated: &isolated,
+        kv: &kv,
+        vm: case.buses.iter().map(|b| b.vm).collect(),
+        va: case.buses.iter().map(|b| b.va).collect(),
+        base_mva,
+        base_voltages: (0..n)
+            .map(|i| (grid::kv_text(kv[i]), layout.bv(i).to_string()))
+            .collect(),
+        behind: Vec::new(),
+    };
+    let mut told = Told::default();
     for d in &case.dc_lines {
-        let ends = [
-            find("two-terminal DC", d.rectifier.bus)?,
-            find("two-terminal DC", d.inverter.bus)?,
-        ];
-        let Some(powers) = dc_powers(d, ends.map(|i| case.buses[i].vm)) else {
-            dc_idle += 1;
-            continue;
-        };
-        dc_lines += 1;
-        let line = keys.get(format!("dc:{}", d.name));
-        for ((i, [p, q]), side) in ends.into_iter().zip(powers).zip(["rectifier", "inverter"]) {
-            let key = format!("{line}:{side}");
-            let id = b.add(
-                "EquivalentInjection",
-                &key,
-                &format!("DC {} {side}", d.name),
-            );
-            b.num(&id, "EquivalentInjection.p", p);
-            b.num(&id, "EquivalentInjection.q", q);
-            b.flag(&id, "EquivalentInjection.regulationCapability", false);
-            b.flag(&id, "EquivalentInjection.regulationStatus", false);
-            b.link(&id, "Equipment.EquipmentContainer", layout.vl(i));
-            b.flag(&id, "Equipment.inService", true);
-            let on = !ends.iter().any(|&i| isolated[i]);
-            let (cn, tn) = (&layout.node[i], &layout.tnode[i]);
-            let t = terminal(&mut b, &id, &key, 1, cn, tn, on);
-            sv.status.push((id, on));
-            sv.flow
-                .push((t, if on { p } else { 0.0 }, if on { q } else { 0.0 }));
-        }
+        find("two-terminal DC", d.rectifier.bus)?;
+        find("two-terminal DC", d.inverter.bus)?;
+        let key = keys.get(format!("dc:{}", d.name));
+        dc::two_terminal(&mut b, &mut sv, &mut ac, key, d, &mut told);
     }
+    for d in &case.vsc_lines {
+        for c in &d.converters {
+            find("VSC DC line", c.bus)?;
+        }
+        let key = keys.get(format!("vsc:{}", d.name));
+        dc::vsc(&mut b, &mut sv, &mut ac, key, d, &mut told);
+    }
+    for d in &case.multi_terminals {
+        let key = keys.get(format!("multi-terminal:{}", d.name));
+        dc::multi_terminal(&mut b, &mut sv, &mut ac, key, d, &mut told);
+    }
+    let behind = ac.behind;
     note(
-        dc_lines,
-        "two-terminal DC line(s) written as what their converters take and give at the stored \
-         voltages, as EquivalentInjections",
+        told.lines,
+        "DC line(s) with a state computed from their settings and the stored AC voltages: \
+         the file has none",
     );
     note(
-        dc_idle,
-        "two-terminal DC line(s) that are blocked or have no set point left out",
+        told.off,
+        "of these blocked or without a set point: written out of service",
+    );
+    note(
+        told.without_q,
+        "voltage source converter(s) holding an AC voltage: the file does not have their \
+         reactive power, and the SV leaves their flow out",
+    );
+    note(
+        told.factors,
+        "voltage source converter(s) with a power factor: a positive one is read as feeding \
+         reactive power into the AC network",
+    );
+    note(
+        told.left_out,
+        "DC line(s) left out: no converter holds the DC voltage, one is at no bus of the file, \
+         or one is between two DC buses",
     );
 
     // --- Areas and their interchange ---
@@ -1488,8 +1594,26 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
                 .map(|k| w.at[k])
                 .collect();
             on.windows(2).map(|p| (p[0], p[1])).collect::<Vec<_>>()
-        }));
-    let (extra, without) = islands(&mut b, &numbers, &layout.tnode, joins, &isolated, &swing);
+        }))
+        .chain(
+            (n..)
+                .zip(&behind)
+                .filter(|(_, b)| b.2)
+                .map(|(i, b)| (b.1, i)),
+        );
+    // The buses behind the converters' transformers follow the file's. One that
+    // is on is in the island of the bus before it, whose number does for it.
+    let numbers: Vec<u64> = (numbers.iter().copied())
+        .chain(behind.iter().map(|b| numbers[b.1]))
+        .collect();
+    let mut tnodes = layout.tnode.clone();
+    tnodes.extend(behind.iter().map(|b| b.0.clone()));
+    let isolated: Vec<bool> = (isolated.iter().copied())
+        .chain(behind.iter().map(|b| !b.2))
+        .collect();
+    let mut references = swing.clone();
+    references.resize(numbers.len(), false);
+    let (extra, without) = islands(&mut b, &numbers, &tnodes, joins, &isolated, &references);
     note(
         extra,
         "swing bus(es) share an island with another; the island's angle reference is its first",
@@ -1554,16 +1678,24 @@ fn equal_steps(steps: &[f64]) -> bool {
 }
 
 /// A control's terminal, and its target in the middle of `band`, highest and
-/// lowest, as wide as that.
-fn band(b: &mut Builder, control: &str, terminal: &str, band: [f64; 2], unit: &str) {
+/// lowest. A `discrete` control leaves what is within the band alone; one that
+/// moves continuously has none in CGMES.
+fn band(
+    b: &mut Builder,
+    control: &str,
+    terminal: &str,
+    band: [f64; 2],
+    unit: &str,
+    discrete: bool,
+) {
     let [high, low] = band;
     b.link(control, "RegulatingControl.Terminal", terminal);
     b.num(control, "RegulatingControl.targetValue", (high + low) / 2.0);
-    b.num(
-        control,
-        "RegulatingControl.targetDeadband",
-        (high - low).abs(),
-    );
+    b.flag(control, "RegulatingControl.discrete", discrete);
+    if discrete {
+        let width = (high - low).abs();
+        b.num(control, "RegulatingControl.targetDeadband", width);
+    }
     b.value(control, "RegulatingControl.targetValueUnitMultiplier", unit);
 }
 
@@ -1595,9 +1727,8 @@ fn tap_control<'a>(
     let id = b.add("TapChangerControl", &format!("{key}:control"), name);
     let mode = format!("RegulatingControlModeKind.{mode}");
     b.value(&id, "RegulatingControl.mode", &mode);
-    band(b, &id, terminal, w.band.map(|v| v * kv), unit);
+    band(b, &id, terminal, w.band.map(|v| v * kv), unit, true);
     b.flag(&id, "RegulatingControl.enabled", w.control > 0);
-    b.flag(&id, "RegulatingControl.discrete", true);
     Some((kind, id))
 }
 

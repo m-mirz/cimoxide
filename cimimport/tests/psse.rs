@@ -6,7 +6,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::ops::{Add, Div, Mul, Neg, Sub};
 use std::path::PathBuf;
 
-use cimimport::psse::map::{dc_powers, normalise};
+use cimimport::psse::dc::dc_powers;
+use cimimport::psse::map::normalise;
 use cimimport::psse::parse::{self, Case};
 use cimimport::{Converted, Options, PsseError};
 use cimmodel::{CimDataset, Element};
@@ -158,13 +159,17 @@ fn star(y: &mut Y, legs: &[(u64, C, C, C, C)]) {
 /// of each topological node's bus.
 fn network(ds: &CimDataset) -> (Y, HashMap<String, u64>) {
     let get = |id: &str| &ds.entries[id];
+    // The buses between converters and their transformers have none, and are
+    // counted from a million.
+    let mut others = 1_000_000..;
     let bus_of: HashMap<String, u64> = of_type(ds, "TopologicalNode")
         .into_iter()
-        .filter_map(|tn| {
+        .map(|tn| {
             let n = tn
-                .get_str("IdentifiedObject.description")?
-                .strip_prefix("PSS/E bus ")?;
-            Some((tn.mrid().to_string(), n.parse().unwrap()))
+                .get_str("IdentifiedObject.description")
+                .and_then(|d| d.strip_prefix("PSS/E bus "));
+            let n = n.map_or_else(|| others.next().unwrap(), |n| n.parse().unwrap());
+            (tn.mrid().to_string(), n)
         })
         .collect();
     let mut terminals: HashMap<&str, Vec<&Element>> = HashMap::new();
@@ -332,8 +337,10 @@ fn mismatch(ds: &CimDataset) -> BTreeMap<u64, C> {
     out
 }
 
-/// The largest mismatch in P at any bus, and in Q at the buses of type 1.
+/// The largest mismatch in P at any bus, and in Q at the buses of type 1 and
+/// those between converters and their transformers.
 fn worst(case: &Case, off: &BTreeMap<u64, C>, except: &[u64]) -> f64 {
+    let between = off.range(1_000_000..).map(|(_, s)| s.abs());
     case.buses
         .iter()
         .filter(|b| !except.contains(&b.number))
@@ -345,6 +352,7 @@ fn worst(case: &Case, off: &BTreeMap<u64, C>, except: &[u64]) -> f64 {
                 s.0.abs()
             }
         })
+        .chain(between)
         .fold(0.0, f64::max)
 }
 
@@ -380,19 +388,21 @@ fn every_file_converts_and_validates() {
         let count = |c: &str| of_type(&ds, c).len();
         assert_eq!(count("BusbarSection"), case.buses.len(), "{name}");
         assert_eq!(count("SynchronousMachine"), case.machines.len(), "{name}");
-        let dc = if name.contains("completed") || name.contains("300") {
-            2
-        } else {
-            0
-        };
         assert_eq!(
             count("EnergyConsumer") + count("EquivalentInjection"),
-            case.loads.len() + dc,
+            case.loads.len(),
+            "{name}"
+        );
+        // The one multi-terminal line is at buses the file does not have.
+        assert_eq!(
+            count("DCLine"),
+            case.dc_lines.len() + case.vsc_lines.len(),
             "{name}"
         );
         assert_eq!(
             count("ACLineSegment") + count("SeriesCompensator") + count("PowerTransformer"),
-            case.branches.len() + case.transformers.len(),
+            // The line-commutated converters have transformers of their own.
+            case.branches.len() + case.transformers.len() + 2 * case.dc_lines.len(),
             "{name}"
         );
         assert_eq!(
@@ -429,7 +439,11 @@ fn the_stored_voltages_solve_the_converted_network() {
         ("illinois/literature-based/IEEE300Bus.raw", 0.6, &[]),
         ("illinois/synthetic/Illinois200.RAW", 0.004, &[]),
         // The DC lines were added to the solved case.
-        ("IEEE_14_bus_completed_rev35.raw", 0.02, &[12, 14]),
+        (
+            "IEEE_14_bus_completed_rev35.raw",
+            0.02,
+            &[7, 9, 11, 12, 13, 14],
+        ),
         ("IEEE_14_bus_nodeBreaker_rev35.raw", 0.02, &[]),
         // Its swing bus has no machine in service.
         ("twoSubstations_rev35.raw", 0.07, &[1]),
@@ -603,6 +617,9 @@ struct Raw {
     transformer: String,
     area: &'static str,
     dc: &'static str,
+    vsc: &'static str,
+    correction: &'static str,
+    multi_terminal: &'static str,
     switched: &'static str,
 }
 
@@ -620,9 +637,9 @@ impl Raw {
             &self.transformer,
             self.area,
             self.dc,
-            "", // VSC
-            "", // impedance correction
-            "", // multi-terminal
+            self.vsc,
+            self.correction,
+            self.multi_terminal,
             "", // multi-section
             "", // zone
             "", // transfer
@@ -1067,6 +1084,509 @@ fn a_dc_line_takes_and_gives_its_power() {
     assert!((i[0] + 100.0).abs() < 1e-9);
     assert!((r[0] - 100.293).abs() < 1e-3, "{r:?}");
     assert!(r[1] > 0.0 && i[1] > 0.0, "both take reactive power");
+}
+
+const THREE_BUSES: &str = "1,'ONE',230,3,1,1,1,1.02,0\n2,'TWO',230,1,1,1,1,0.98,-3\n\
+    3,'THREE',110,1,1,1,1,1.0,-5";
+const THREE_JOINED: &str = "1,2,'1',0.01,0.1,0.02";
+const JOINED_AT_3: &str = "2,3,0,'1',1,1,1\n0.01,0.1,100\n1\n1";
+const DC_LINE: &str = "'LINK',1,5.0,200,300,0,0,0.1,'R',0,20,1\n\
+    1,2,20,8,0,6,230,0.8,1.05,1.2,0.9,0.0125\n2,2,22,17,0,6,230,0.75,1.0,1.2,0.9,0.0125";
+
+/// A case with DC lines, next to a small AC network.
+fn with_dc() -> Raw {
+    Raw {
+        bus: THREE_BUSES,
+        machine: SWING,
+        branch: THREE_JOINED,
+        transformer: JOINED_AT_3.into(),
+        ..Raw::default()
+    }
+}
+
+fn value(e: &Element, attr: &str) -> f64 {
+    e.get_f64(attr)
+        .unwrap_or_else(|| panic!("{} has no {attr}", e.type_name()))
+}
+
+fn named<'a>(ds: &'a CimDataset, class: &str, part: &str) -> &'a Element {
+    of_type(ds, class)
+        .into_iter()
+        .find(|e| {
+            e.get_str("IdentifiedObject.name")
+                .is_some_and(|n| n.contains(part))
+        })
+        .unwrap_or_else(|| panic!("no {class} {part}"))
+}
+
+/// The state of a DC line's converters is one: each one's power is that of its
+/// DC side and its losses, and all of it is lost in the resistances.
+fn balanced(ds: &CimDataset) {
+    let mut into = 0.0;
+    let mut currents = 0.0;
+    for class in ["CsConverter", "VsConverter"] {
+        for c in of_type(ds, class) {
+            let v = |a: &str| value(c, &format!("ACDCConverter.{a}"));
+            let (kv, ka) = (v("udc"), v("idc") / 1e3);
+            assert!((v("p") - v("poleLossP") - kv * ka).abs() < 1e-5, "{class}");
+            into += kv * ka;
+            currents += ka;
+        }
+    }
+    let volts: HashMap<&str, f64> = of_type(ds, "ACDCConverterDCTerminal")
+        .into_iter()
+        .filter(|t| {
+            t.get_ref("ACDCConverterDCTerminal.polarity")
+                .is_some_and(|p| p.ends_with("positive"))
+        })
+        .map(|t| {
+            let c = &ds.entries[t
+                .get_ref("ACDCConverterDCTerminal.DCConductingEquipment")
+                .unwrap()];
+            (
+                t.get_ref("DCBaseTerminal.DCNode").unwrap(),
+                value(c, "ACDCConverter.udc"),
+            )
+        })
+        .collect();
+    let mut lost = 0.0;
+    for s in of_type(ds, "DCLineSegment") {
+        let ends: Vec<f64> = of_type(ds, "DCTerminal")
+            .into_iter()
+            .filter(|t| t.get_ref("DCTerminal.DCConductingEquipment") == Some(s.mrid()))
+            .map(|t| volts[t.get_ref("DCBaseTerminal.DCNode").unwrap()])
+            .collect();
+        lost += (ends[0] - ends[1]).powi(2) / value(s, "DCLineSegment.resistance");
+    }
+    assert!(
+        (into - lost).abs() < 1e-4,
+        "{into} MW into {lost} MW of losses"
+    );
+    assert!(currents.abs() < 1e-6);
+}
+
+#[test]
+fn a_dc_line_is_two_converters_and_what_is_between() {
+    let (model, ds) = Raw {
+        dc: DC_LINE,
+        ..with_dc()
+    }
+    .convert();
+    assert!(!model.notes.iter().any(|n| n.contains("out of service")));
+    balanced(&ds);
+    let (r, i) = (
+        named(&ds, "CsConverter", "rectifier"),
+        named(&ds, "CsConverter", "inverter"),
+    );
+    // The set point is the rectifier's power, the inverter holds the voltage.
+    assert!((value(r, "ACDCConverter.p") - 200.0).abs() < 1e-6);
+    assert!(
+        r.get_ref("CsConverter.pPccControl")
+            .unwrap()
+            .ends_with("activePower")
+    );
+    assert!(
+        i.get_ref("CsConverter.pPccControl")
+            .unwrap()
+            .ends_with("dcVoltage")
+    );
+    assert!((value(i, "ACDCConverter.targetUdc") - 300.0).abs() < 1e-9);
+    assert_eq!(
+        value(only(&ds, "DCLineSegment"), "DCLineSegment.resistance"),
+        5.0
+    );
+    // Firing angle, and the margin angle beyond it and the commutation.
+    let (alpha, gamma) = (value(r, "CsConverter.alpha"), value(r, "CsConverter.gamma"));
+    assert!(alpha > 0.0 && alpha < 60.0 && gamma > 90.0 && alpha + gamma < 180.0);
+    let (alpha, gamma) = (value(i, "CsConverter.alpha"), value(i, "CsConverter.gamma"));
+    assert!(gamma > 0.0 && gamma < 60.0 && alpha > 90.0 && alpha + gamma < 180.0);
+
+    // Each has its transformer. With what that takes, its bus gives what the
+    // line's formulas say.
+    let off = mismatch(&ds);
+    let between: Vec<f64> = off.range(1_000_000..).map(|(_, s)| s.abs()).collect();
+    assert_eq!(between.len(), 2);
+    assert!(between.iter().all(|s| *s < 1e-6), "{between:?}");
+    let (_, without) = with_dc().convert();
+    let before = mismatch(&without);
+    let line = &parse::parse(
+        Raw {
+            dc: DC_LINE,
+            ..with_dc()
+        }
+        .text()
+        .as_bytes(),
+    )
+    .unwrap()
+    .dc_lines[0];
+    for (bus, power) in [1, 2]
+        .into_iter()
+        .zip(dc_powers(line, [1.02, 0.98]).unwrap())
+    {
+        let took = off[&bus] - before[&bus];
+        assert!(
+            (took - C(power[0], power[1])).abs() < 1e-6,
+            "{took:?} {power:?}"
+        );
+    }
+
+    // The tap of the rectifier's is at a step, 12 up from 0.9.
+    let tap = of_type(&ds, "RatioTapChanger")
+        .into_iter()
+        .find(|t| {
+            t.get_str("IdentifiedObject.name")
+                .unwrap()
+                .contains("rectifier")
+        })
+        .unwrap();
+    assert_eq!(int(tap, "TapChanger.step"), 4);
+    assert_eq!(int(tap, "TapChanger.lowStep"), -8);
+}
+
+#[test]
+fn the_other_set_points_of_a_dc_line() {
+    // Negative: the inverter's power.
+    let raw = |dc| Raw { dc, ..with_dc() }.convert().1;
+    let ds =
+        raw("'L',1,5.0,-200,300,0,0,0.1\n1,2,20,8,0,6,230,0.8,1.05\n2,2,22,17,0,6,230,0.75,1.0");
+    balanced(&ds);
+    let i = named(&ds, "CsConverter", "inverter");
+    assert!((value(i, "ACDCConverter.targetPpcc") + 200.0).abs() < 1e-6);
+    assert!(
+        i.get_ref("CsConverter.pPccControl")
+            .unwrap()
+            .ends_with("activePower")
+    );
+    let r = named(&ds, "CsConverter", "rectifier");
+    assert!(
+        r.get_ref("CsConverter.pPccControl")
+            .unwrap()
+            .ends_with("dcVoltage")
+    );
+    // A current.
+    let ds =
+        raw("'L',2,5.0,600,300,0,0,0.1\n1,2,20,8,0,6,230,0.8,1.05\n2,2,22,17,0,6,230,0.75,1.0");
+    balanced(&ds);
+    let r = named(&ds, "CsConverter", "rectifier");
+    assert!(
+        r.get_ref("CsConverter.pPccControl")
+            .unwrap()
+            .ends_with("dcCurrent")
+    );
+    assert!((value(r, "CsConverter.targetIdc") - 600.0).abs() < 1e-9);
+    // Blocked: out of service, with its set point.
+    let (model, ds) = Raw {
+        dc: "'L',0,5.0,200,300,0,0,0.1\n1,2,20,8,0,6,230,0.8,1.05\n2,2,22,17,0,6,230,0.75,1.0",
+        ..with_dc()
+    }
+    .convert();
+    assert!(
+        model
+            .notes
+            .iter()
+            .any(|n| n.starts_with("1 of these blocked"))
+    );
+    let r = named(&ds, "CsConverter", "rectifier");
+    assert_eq!(r.get_bool("Equipment.inService"), Some(false));
+    assert_eq!(value(r, "ACDCConverter.p"), 0.0);
+    assert!((value(r, "ACDCConverter.targetPpcc") - 200.0).abs() < 1e-6);
+    assert!(of_type(&ds, "DCTopologicalIsland").is_empty());
+    let off = mismatch(&with_dc().convert().1);
+    for (bus, s) in mismatch(&ds) {
+        assert!((s - off[&bus]).abs() < 1e-9);
+    }
+}
+
+#[test]
+fn a_line_between_voltage_source_converters() {
+    let (model, ds) = Raw {
+        // The first holds 150 kV and a power factor, the second feeds in 80 MW
+        // and holds the voltage of bus 3.
+        vsc: "'V',1,2.0\n1,1,2,150,0.95,100,0.5,50,200,1200,0.1,60,-50,0,100\n\
+              2,2,1,80,1.01,100,0.5,400,150,1200,0.1,40,-30,3,70",
+        ..with_dc()
+    }
+    .convert();
+    balanced(&ds);
+    let (one, two) = (
+        named(&ds, "VsConverter", "converter 1"),
+        named(&ds, "VsConverter", "converter 2"),
+    );
+    assert!(
+        one.get_ref("VsConverter.pPccControl")
+            .unwrap()
+            .ends_with("udc")
+    );
+    assert_eq!(value(one, "ACDCConverter.targetUdc"), 150.0);
+    assert!(
+        two.get_ref("VsConverter.pPccControl")
+            .unwrap()
+            .ends_with("pPcc")
+    );
+    assert_eq!(value(two, "ACDCConverter.targetPpcc"), -80.0);
+    // 100 kW and 0.5 kW per A, but at least 400 kW.
+    let amps = value(two, "ACDCConverter.idc").abs();
+    let lost = value(two, "ACDCConverter.poleLossP");
+    assert!((lost - (100.0 + 0.5 * amps).max(400.0) / 1e3).abs() < 1e-9);
+    // The power factor feeds reactive power in.
+    let (p, q) = (value(one, "ACDCConverter.p"), value(one, "ACDCConverter.q"));
+    assert!(q < 0.0 && (p / p.hypot(q) - 0.95).abs() < 1e-9);
+    assert!(
+        two.get_ref("VsConverter.qPccControl")
+            .unwrap()
+            .ends_with("voltagePcc")
+    );
+    assert!((value(two, "VsConverter.targetUpcc") - 1.01 * 110.0).abs() < 1e-9);
+    assert_eq!(value(two, "VsConverter.qShare"), 70.0);
+    let held = &ds.entries[two.get_ref("ACDCConverter.PccTerminal").unwrap()];
+    let bus = &ds.entries[held.get_ref("Terminal.TopologicalNode").unwrap()];
+    assert_eq!(
+        bus.get_str("IdentifiedObject.description"),
+        Some("PSS/E bus 3")
+    );
+    let curve = only(&ds, "VsCapabilityCurve");
+    assert_eq!(
+        two.get_ref("VsConverter.CapabilityCurve"),
+        Some(curve.mrid())
+    );
+    for point in of_type(&ds, "CurveData") {
+        assert_eq!(value(point, "CurveData.y1value"), -30.0);
+        assert_eq!(value(point, "CurveData.y2value"), 40.0);
+    }
+    assert!(
+        model
+            .notes
+            .iter()
+            .any(|n| n.starts_with("1 voltage source converter(s) holding"))
+    );
+}
+
+const MULTI_TERMINAL: &str = "'M',3,4,3,1,2,400,0\n\
+    1,4,20,8,0,6,230,0.4,1.0,1.2,0.9,0.0125,150\n\
+    2,4,22,17,0,6,230,0.42,1.0,1.2,0.9,0.0125,400\n\
+    3,4,22,17,0,6,110,0.9,1.0,1.2,0.9,0.0125,-60\n\
+    1,1,1,1,'WEST',0,0,1\n2,2,1,1,'EAST',0,0,1\n3,3,1,1,'NORTH',0,0,1\n4,0,1,1,'MID',0,0,1\n\
+    1,4,'1',1,8,0\n2,4,'1',1,4,0\n3,4,'1',1,6,0";
+
+#[test]
+fn a_dc_line_of_several_terminals() {
+    let raw = Raw {
+        multi_terminal: MULTI_TERMINAL,
+        ..with_dc()
+    };
+    let (_, ds) = raw.convert();
+    let at = |bus: &str| named(&ds, "CsConverter", &format!("converter {bus}"));
+    assert!((value(at("1"), "ACDCConverter.p") - 150.0).abs() < 1e-6);
+    assert!((value(at("3"), "ACDCConverter.p") + 60.0).abs() < 1e-6);
+    // The one that holds the voltage takes the rest, but for what is lost.
+    assert_eq!(value(at("2"), "ACDCConverter.udc"), 400.0);
+    let rest = value(at("2"), "ACDCConverter.p");
+    assert!(rest < -87.0 && rest > -90.0, "{rest}");
+    let amps = |bus| value(at(bus), "ACDCConverter.idc");
+    assert!((amps("1") + amps("2") + amps("3")).abs() < 1e-6);
+    // The bus in the middle: 400 kV and the drop on the way there.
+    let middle = 400.0 - amps("2") / 1e3 * 4.0;
+    let west = value(at("1"), "ACDCConverter.udc");
+    assert!((west - middle - amps("1") / 1e3 * 8.0).abs() < 1e-6);
+    assert_eq!(of_type(&ds, "DCLineSegment").len(), 3);
+    assert_eq!(
+        only(&ds, "DCTopologicalIsland")
+            .get_refs("DCTopologicalIsland.DCTopologicalNodes")
+            .len(),
+        4
+    );
+    // One at a bus the file does not have.
+    let text = raw.text().replace("\n3,4,22,17", "\n7,4,22,17");
+    let model = cimimport::psse("t.raw", text.as_bytes(), &Options::default()).unwrap();
+    assert!(
+        model
+            .notes
+            .iter()
+            .any(|n| n.starts_with("1 DC line(s) left out"))
+    );
+}
+
+// --- Impedance correction ---
+
+/// What a tap changer's table makes of the impedance of `end` at each step,
+/// with the ratio or the angle there.
+fn by_step(ds: &CimDataset, class: &str) -> Vec<(i64, f64, C)> {
+    let end = of_type(ds, "PowerTransformerEnd")
+        .into_iter()
+        .find(|e| value(e, "PowerTransformerEnd.x") != 0.0)
+        .unwrap();
+    let z = |a: &str| value(end, &format!("PowerTransformerEnd.{a}"));
+    let mut out: Vec<_> = of_type(ds, class)
+        .into_iter()
+        .map(|p| {
+            let v = |a: &str| value(p, &format!("TapChangerTablePoint.{a}"));
+            let at = if class.starts_with("Phase") {
+                value(p, "PhaseTapChangerTablePoint.angle")
+            } else {
+                v("ratio")
+            };
+            let of = |a: &str| z(a) * (1.0 + v(a) / 100.0);
+            (int(p, "TapChangerTablePoint.step"), at, C(of("r"), of("x")))
+        })
+        .collect();
+    out.sort_by_key(|p| p.0);
+    out
+}
+
+#[test]
+fn a_ratio_corrects_the_impedance_at_every_step() {
+    // Five steps from 0.9 to 1.1, now at 1.05. The impedance is in ohms on the
+    // side of the higher voltage, or between equals on that without the tap.
+    let other = "1,'ONE',110,3,1,1,1,1.02,0\n2,'TWO',20,1,1,1,1,0.98,-3";
+    for (bus, tapped) in [(TWO_BUSES, false), (other, true)] {
+        let (_, ds) = Raw {
+            bus,
+            machine: SWING,
+            transformer: "1,2,0,'1',1,1,1\n0.01,0.1,100\n\
+                1.05,0,0,0,0,0,1,2,1.1,0.9,1.02,0.98,5,1\n1"
+                .into(),
+            correction: "1,0.9,1.2,1.0,1.0,1.1,0.8,0,0,0,0",
+            ..Raw::default()
+        }
+        .convert();
+        let steps = by_step(&ds, "RatioTapChangerTablePoint");
+        assert_eq!(steps.len(), 5);
+        for ((step, ratio, z), (t, factor)) in
+            steps
+                .iter()
+                .zip([(0.9, 1.2), (0.95, 1.1), (1.0, 1.0), (1.05, 0.9), (1.1, 0.8)])
+        {
+            assert!((ratio - t).abs() < 1e-9);
+            let kv = if tapped { t * 110.0 } else { 110.0 };
+            let ohms = |v: f64| v * factor * kv * kv / 100.0;
+            assert!((*z - C(ohms(0.01), ohms(0.1))).abs() < 1e-8, "{t}: {z:?}");
+            // At the present step, the end has it itself.
+            let same = of_type(&ds, "RatioTapChangerTablePoint")
+                .into_iter()
+                .filter(|p| int(p, "TapChangerTablePoint.step") == *step)
+                .all(|p| value(p, "TapChangerTablePoint.x") == 0.0);
+            assert_eq!(same, t == 1.05);
+        }
+    }
+}
+
+#[test]
+fn an_angle_corrects_the_impedance_at_every_step() {
+    let (_, ds) = Raw {
+        bus: TWO_BUSES,
+        machine: SWING,
+        transformer: "1,2,0,'1',1,1,1\n0,0.1,100\n1,0,10,0,0,0,3,0,20,-20,5,-5,5,4\n1".into(),
+        correction: "4,-20,1.4,0,1.0,20,1.6",
+        ..Raw::default()
+    }
+    .convert();
+    only(&ds, "PhaseTapChangerTabular");
+    let steps = by_step(&ds, "PhaseTapChangerTablePoint");
+    for ((_, angle, z), (a, factor)) in steps.iter().zip([
+        (-20.0, 1.4),
+        (-10.0, 1.2),
+        (0.0, 1.0),
+        (10.0, 1.3),
+        (20.0, 1.6),
+    ]) {
+        assert!((angle.abs() - f64::abs(a)).abs() < 1e-9);
+        assert!((z.1 - 0.1 * factor * 121.0).abs() < 1e-8, "{a}: {z:?}");
+    }
+    assert_eq!(steps.len(), 5);
+}
+
+#[test]
+fn a_winding_without_a_tap_changer_has_the_corrected_impedance() {
+    let of = |transformer: &str, correction| {
+        Raw {
+            bus: THREE_BUSES,
+            machine: SWING,
+            branch: THREE_JOINED,
+            transformer: transformer.into(),
+            correction,
+            ..Raw::default()
+        }
+        .convert()
+    };
+    let x = |ds: &CimDataset| -> Vec<f64> {
+        let mut out: Vec<_> = of_type(ds, "PowerTransformerEnd")
+            .into_iter()
+            .map(|e| {
+                let n = int(e, "TransformerEnd.endNumber");
+                (
+                    n,
+                    value(e, "PowerTransformerEnd.x")
+                        / value(e, "PowerTransformerEnd.ratedU").powi(2),
+                )
+            })
+            .collect();
+        out.sort_by_key(|e| e.0);
+        out.into_iter().map(|e| e.1 * 100.0).collect()
+    };
+    let shifted = "2,3,0,'1',1,1,1\n0,0.1,100\n1,0,30,0,0,0,0,0,1.1,0.9,1.1,0.9,33,1\n1";
+    let (_, ds) = of(shifted, "1,-60,2,0,1,60,2");
+    assert!((x(&ds)[0] - 0.15).abs() < 1e-9);
+    // Beyond the last point as at it.
+    let (_, ds) = of(shifted, "1,-10,1.2,0,1,10,1.2");
+    assert!((x(&ds)[0] - 0.12).abs() < 1e-9);
+    let (model, ds) = of(shifted, "2,-10,1.2,0,1,10,1.2");
+    assert!((x(&ds)[0] - 0.1).abs() < 1e-9);
+    assert!(
+        model
+            .notes
+            .iter()
+            .any(|n| n.contains("the file does not have"))
+    );
+    // Of three windings each corrects its own.
+    let (_, ds) = of(
+        "1,2,3,'1',1,1,1\n0,0.2,100,0,0.2,100,0,0.2,100\n\
+         1,0,30,0,0,0,0,0,1.1,0.9,1.1,0.9,33,1\n1\n1",
+        "1,-60,2,0,1,60,2",
+    );
+    let mut all = x(&ds);
+    all.sort_by(f64::total_cmp);
+    for (x, expected) in all.iter().zip([0.1, 0.1, 0.15]) {
+        assert!((x - expected).abs() < 1e-9, "{all:?}");
+    }
+}
+
+#[test]
+fn correction_tables_of_version_35_are_complex_and_go_on() {
+    let head = "0,100,35,0,1,50\nT1\nT2\n0\n1,'A',110,3\n0\n0\n0\n0\n0\n0\n0\n0\n0\n0\n";
+    let text = format!(
+        "{head}1,-30,1.3,0,-20,1.2,0,-10,1.1,0,0,1,0,10,1.1,0.1,20,1.2,0.2\n30,1.3,0.3,0,0,0\n\
+         2,0.9,1.1,0,1.1,1,0,0,0,0\n0\n"
+    );
+    let case = parse::parse(text.as_bytes()).unwrap();
+    assert_eq!(case.corrections[&1].len(), 7);
+    assert_eq!(case.corrections[&1][6], (30.0, [1.3, 0.3]));
+    assert_eq!(case.corrections[&2], [(0.9, [1.1, 0.0]), (1.1, [1.0, 0.0])]);
+    let text = text.replace("2,0.9,1.1,0,1.1", "2,1.1,1.1,0,0.9");
+    let message = parse::parse(text.as_bytes()).unwrap_err().to_string();
+    assert!(message.contains("ascending"), "{message}");
+}
+
+#[test]
+fn what_has_no_place_is_counted() {
+    let (model, _) = Raw {
+        bus: TWO_BUSES,
+        machine: "1,'1',50,10,99,-99,1.02,0,100,0.01,0.3,0,0,1,1,100,80,10,1,0.6,2,0.4",
+        branch: "1,2,'1',0.01,0.1,0.02",
+        switched: "2,2,1,1,1.05,0.95,0,100,'',10,2,10,1,5",
+        ..Raw::default()
+    }
+    .convert();
+    for what in [
+        "1 source impedance(s) of machines",
+        "1 set(s) of owners' shares",
+        "1 switched shunt(s) whose blocks switch in any combination",
+    ] {
+        assert!(
+            model.notes.iter().any(|n| n.starts_with(what)),
+            "{what}: {:?}",
+            model.notes
+        );
+    }
 }
 
 #[test]

@@ -492,6 +492,31 @@ pub fn phase_changer(
     id
 }
 
+/// A `PhaseTapChangerTabular` on `end`, with the angles and impedances of the
+/// `PhaseTapChangerTable` `table`; the rest as for [`phase_changer`].
+#[allow(clippy::too_many_arguments)]
+pub fn phase_table(
+    b: &mut Builder,
+    (key, name): (&str, &str),
+    end: &str,
+    u: f64,
+    steps: Steps,
+    table: &str,
+    on_load: bool,
+    controlled: bool,
+    sv: &mut SvState,
+) -> String {
+    let id = b.add("PhaseTapChangerTabular", &format!("{key}:shift"), name);
+    b.link(&id, "PhaseTapChanger.TransformerEnd", end);
+    tap_steps(b, &id, u, steps);
+    b.flag(&id, "TapChanger.ltcFlag", on_load);
+    b.link(&id, "PhaseTapChangerTabular.PhaseTapChangerTable", table);
+    b.num(&id, "TapChanger.step", steps.at as f64);
+    b.flag(&id, "TapChanger.controlEnabled", controlled);
+    sv.taps.push((id.clone(), steps.at));
+    id
+}
+
 /// A `RatioTapChanger` on `end`, whose voltage is `u` kV at the neutral step
 /// and changes by `percent` of that with each step. `on_load` where it moves
 /// under load.
