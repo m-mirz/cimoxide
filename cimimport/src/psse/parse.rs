@@ -239,6 +239,10 @@ pub struct Load {
     pub current: [f64; 2],
     /// Its reactive part is positive for a capacitive load, against the others.
     pub admittance: [f64; 2],
+    /// Of the generation among the consumers, which is not in the powers
+    /// above, and whether it runs. Version 35 has it.
+    pub generation: [f64; 2],
+    pub generation_on: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -263,7 +267,6 @@ pub struct Machine {
     /// The bus whose voltage it holds, 0 its own.
     pub ireg: u64,
     pub mbase: f64,
-    /// The impedance of a step-up transformer that is part of the machine.
     /// The impedance behind which its voltage is in a fault, per unit on
     /// `mbase`. `None` for PSS/E's default, which tells nothing.
     pub source: Option<[f64; 2]>,
@@ -290,6 +293,51 @@ pub struct Branch {
     /// The shunt at each end, per unit: conductance and susceptance.
     pub end_shunts: [[f64; 2]; 2],
     pub on: bool,
+}
+
+/// An induction machine, a motor's powers positive. Its impedances are per unit
+/// on `mbase`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InductionMachine {
+    pub bus: u64,
+    pub id: String,
+    pub on: bool,
+    /// Whether `mbase` is the apparent power it draws, in MVA, and not its
+    /// mechanical one, in MW.
+    pub apparent: bool,
+    pub mbase: f64,
+    /// 0: that of its bus.
+    pub rated_kv: f64,
+    /// Whether `set` is the electrical power and not the mechanical one, MW.
+    pub electrical: bool,
+    pub set: f64,
+    pub ra: f64,
+    pub xa: f64,
+    pub xm: f64,
+    /// Of the rotor's cages, 999 where not given.
+    pub r1: f64,
+    pub x1: f64,
+    pub r2: f64,
+    pub x2: f64,
+    pub x3: f64,
+}
+
+/// A FACTS device: a shunt part at `bus`, and a series one if it leads to
+/// another bus.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Facts {
+    pub name: String,
+    pub bus: u64,
+    /// 0: it has no series part.
+    pub to: u64,
+    /// 0 out of service.
+    pub mode: i64,
+    /// The voltage its shunt part holds, per unit.
+    pub vset: f64,
+    /// The highest current of the shunt part, in MVA at 1 pu.
+    pub shunt: f64,
+    /// The bus whose voltage it holds, 0 its own.
+    pub controlled: u64,
 }
 
 /// A system switching device of version 35: 2 a breaker, 3 a disconnector.
@@ -507,6 +555,8 @@ pub struct Case {
     /// By number.
     pub corrections: BTreeMap<i64, Correction>,
     pub switched_shunts: Vec<SwitchedShunt>,
+    pub facts: Vec<Facts>,
+    pub induction: Vec<InductionMachine>,
     pub substations: Vec<Substation>,
     /// What is in the file and not read any further: what it is, and how many.
     pub unread: Vec<(&'static str, usize)>,
@@ -630,7 +680,7 @@ pub fn parse(bytes: &[u8]) -> Result<Case, PsseError> {
         case.buses.push(bus(&r)?);
     }
     for r in reader.section("load") {
-        case.loads.push(load(&r)?);
+        case.loads.push(load(&r, new)?);
     }
     for r in reader.section("fixed shunt") {
         case.fixed_shunts.push(FixedShunt {
@@ -721,7 +771,17 @@ pub fn parse(bytes: &[u8]) -> Result<Case, PsseError> {
         reader.section("inter-area transfer").len(),
     );
     unread("owner name(s)", reader.section("owner").len());
-    unread("FACTS device(s)", reader.section("FACTS device").len());
+    for r in reader.section("FACTS device") {
+        case.facts.push(Facts {
+            name: r.text(0),
+            bus: r.own_bus(1)?,
+            to: r.bus(2)?,
+            mode: r.int(3, 1)?,
+            vset: r.num(6, 1.0)?,
+            shunt: r.num(7, 9999.0)?,
+            controlled: r.bus(19)?,
+        });
+    }
     for r in reader.section("switched shunt") {
         case.switched_shunts.push(switched_shunt(&r, new)?);
     }
@@ -730,10 +790,9 @@ pub fn parse(bytes: &[u8]) -> Result<Case, PsseError> {
         .iter()
         .filter(|r| r.fields[0].quoted && r.maybe(2).is_ok_and(|v| v.is_some()));
     unread("GNE device(s)", gne.count());
-    unread(
-        "induction machine(s)",
-        reader.section("induction machine").len(),
-    );
+    for r in reader.section("induction machine") {
+        case.induction.push(induction(&r, base_mva)?);
+    }
     if new {
         substations(&mut reader, &mut case, &mut places)?;
         if places > 0 {
@@ -762,7 +821,7 @@ fn bus(r: &Record) -> Result<Bus, PsseError> {
     })
 }
 
-fn load(r: &Record) -> Result<Load, PsseError> {
+fn load(r: &Record, new: bool) -> Result<Load, PsseError> {
     let pair = |i: usize| Ok([r.num(i, 0.0)?, r.num(i + 1, 0.0)?]);
     Ok(Load {
         bus: r.own_bus(0)?,
@@ -771,6 +830,29 @@ fn load(r: &Record) -> Result<Load, PsseError> {
         power: pair(5)?,
         current: pair(7)?,
         admittance: pair(9)?,
+        generation: if new { pair(14)? } else { [0.0; 2] },
+        generation_on: new && r.int(16, 0)? != 0,
+    })
+}
+
+fn induction(r: &Record, base_mva: f64) -> Result<InductionMachine, PsseError> {
+    Ok(InductionMachine {
+        bus: r.own_bus(0)?,
+        id: r.id(1),
+        on: r.int(2, 1)? != 0,
+        apparent: r.int(9, 1)? == 2,
+        mbase: r.num(10, base_mva)?,
+        rated_kv: r.num(11, 0.0)?,
+        electrical: r.int(12, 1)? == 2,
+        set: r.num(13, 0.0)?,
+        ra: r.num(19, 0.0)?,
+        xa: r.num(20, 0.0)?,
+        xm: r.num(21, 2.5)?,
+        r1: r.num(22, 999.0)?,
+        x1: r.num(23, 999.0)?,
+        r2: r.num(24, 999.0)?,
+        x2: r.num(25, 999.0)?,
+        x3: r.num(26, 0.0)?,
     })
 }
 

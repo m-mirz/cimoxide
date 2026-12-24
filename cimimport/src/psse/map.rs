@@ -37,6 +37,12 @@
 //!   up would give wrong currents. A machine's own step-up transformer (`XTRAN`) is part of that and noted:
 //!   PSS/E's power flow has the machine's P, Q and voltage at the bus, and uses
 //!   the transformer for faults and dynamics alone.
+//! - **Distributed generation** in a load's record is an injection of its own.
+//! - **Induction machines** draw the active power they are set to, and the
+//!   reactive power that follows from their circuit ([`super::motor`]).
+//! - **FACTS devices**: the shunt part is a `StaticVarCompensator` that holds a
+//!   voltage. Its limit is a current in PSS/E and a reactance in CGMES, the two
+//!   the same at 1 pu. CGMES has no series part.
 //! - **Impedance correction tables** are the table of a tap changer: the
 //!   impedance of each step, against that of the present one, which the end
 //!   has. Without a tap changer the end has the corrected impedance.
@@ -47,6 +53,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::dc::{self, Ac, Told};
+use super::motor;
 use super::parse::{Case, Correction, PsseError, Transformer, Winding};
 use crate::build::{Builder, Header};
 use crate::grid::{
@@ -1336,7 +1343,7 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
 
     // --- Loads ---
     let mut responses: HashMap<String, String> = HashMap::new();
-    let (mut injections, mut following, mut lost_shares) = (0, 0, 0);
+    let (mut injections, mut following, mut lost_shares, mut generation) = (0, 0, 0, 0);
     for l in &case.loads {
         let i = find("load", l.bus)?;
         let on = l.on && !isolated[i];
@@ -1376,7 +1383,22 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
         let vm = case.buses[i].vm;
         let [p, q] = parts.map(|[s, i, y]| if on { s + i * vm + y * vm * vm } else { 0.0 });
         sv.flow.push((t, p, q));
+        if l.generation != [0.0; 2] {
+            generation += 1;
+            let on = on && l.generation_on;
+            let key = format!("{key}:generation");
+            let name = format!("{name} generation");
+            let [p, q] = l.generation.map(|v| -v);
+            let id = grid::load(&mut b, &key, &name, layout.vl(i), p, q);
+            let t = terminal(&mut b, &id, &key, 1, cn, tn, on);
+            sv.status.push((id, on));
+            sv.flow.push(if on { (t, p, q) } else { (t, 0.0, 0.0) });
+        }
     }
+    note(
+        generation,
+        "load(s) with distributed generation, written as an injection beside the load",
+    );
     note(
         injections,
         "load(s) with a negative P or Q written as EquivalentInjections, as CGMES has no negative \
@@ -1501,6 +1523,128 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
         other_control,
         "switched shunt(s) controlling something other than a voltage: the control is not \
          converted",
+    );
+
+    // --- FACTS devices ---
+    let (mut series, mut unplaced, mut unlike, mut compensators) = (0, 0, 0, 0);
+    // Those in service first: a control they share has their set point.
+    let mut facts: Vec<_> = case.facts.iter().collect();
+    facts.sort_by_key(|f| f.mode == 0);
+    for f in facts {
+        let Some(&i) = index.get(&f.bus) else {
+            unplaced += 1;
+            continue;
+        };
+        series += usize::from(f.to != 0);
+        if !positive(f.shunt) {
+            continue;
+        }
+        compensators += 1;
+        let on = f.mode != 0 && !isolated[i];
+        let key = keys.get(format!("FACTS:{}:{}", f.bus, f.name));
+        let name = format!("{} {}", names[i], f.name);
+        // Another bus only if no machine is there to hold its voltage.
+        let of = (index.get(&f.controlled).copied())
+            .filter(|&of| matches!(case.buses[of].kind, 1 | 2))
+            .unwrap_or(i);
+        let id = b.add("StaticVarCompensator", &key, &name);
+        b.link(&id, "Equipment.EquipmentContainer", layout.vl(i));
+        b.flag(&id, "Equipment.inService", true);
+        let ohm = kv[i] * kv[i] / f.shunt;
+        b.num(&id, "StaticVarCompensator.capacitiveRating", ohm);
+        b.num(&id, "StaticVarCompensator.inductiveRating", -ohm);
+        b.num(&id, "StaticVarCompensator.slope", 0.0);
+        b.num(&id, "StaticVarCompensator.q", 0.0);
+        let (rc, vset) = control.entry(of).or_insert_with(|| {
+            let id = voltage_control(
+                &mut b,
+                &format!("bus:{}:control", numbers[of]),
+                &format!("{} voltage", names[of]),
+                &layout.busbar_terminal[of],
+                f.vset * kv[of],
+            );
+            (id, f.vset)
+        });
+        unlike += usize::from(on && *vset != f.vset);
+        b.link(&id, "RegulatingCondEq.RegulatingControl", rc);
+        b.flag(&id, "RegulatingCondEq.controlEnabled", on);
+        let (cn, tn) = (&layout.node[i], &layout.tnode[i]);
+        let t = terminal(&mut b, &id, &key, 1, cn, tn, on);
+        sv.status.push((id, on));
+        sv.flow.push((t, 0.0, 0.0));
+    }
+    note(
+        compensators,
+        "FACTS device(s) with a shunt part written as StaticVarCompensators: the file does not \
+         have their reactive power, and it is written as 0",
+    );
+    note(
+        unlike,
+        "of these hold a voltage together with another device of a different set point, which is \
+         used",
+    );
+    note(
+        series,
+        "FACTS device(s) with a series part, which CGMES has no place for: not converted",
+    );
+
+    // --- Induction machines ---
+    let (mut motors, mut unknown) = (0, 0);
+    for m in &case.induction {
+        let Some(&i) = index.get(&m.bus) else {
+            unplaced += 1;
+            continue;
+        };
+        motors += 1;
+        let on = m.on && !isolated[i];
+        let key = keys.get(format!("induction machine:{}:{}", m.bus, m.id));
+        let name = format!("{} induction machine {}", names[i], m.id);
+        let rated = if positive(m.rated_kv) {
+            m.rated_kv
+        } else {
+            kv[i]
+        };
+        let base = if positive(m.mbase) { m.mbase } else { base_mva };
+        let drawn = motor::power(m, case.buses[i].vm * kv[i] / rated);
+        unknown += usize::from(drawn.is_none());
+        let [p, q] = drawn.unwrap_or([m.set, 0.0]);
+        let id = b.add("AsynchronousMachine", &key, &name);
+        b.link(&id, "Equipment.EquipmentContainer", layout.vl(i));
+        b.flag(&id, "Equipment.inService", true);
+        b.num(&id, "RotatingMachine.ratedU", rated);
+        b.num(&id, "RotatingMachine.ratedS", base);
+        if !m.apparent {
+            let text = format!("PSS/E MBASE {base} is its mechanical power, MW");
+            b.text(&id, "IdentifiedObject.description", &text);
+        }
+        b.num(&id, "RotatingMachine.p", p);
+        b.num(&id, "RotatingMachine.q", q);
+        let kind = if m.set < 0.0 { "generator" } else { "motor" };
+        b.value(
+            &id,
+            "AsynchronousMachine.asynchronousMachineType",
+            &format!("AsynchronousMachineKind.{kind}"),
+        );
+        b.flag(&id, "RegulatingCondEq.controlEnabled", false);
+        let (cn, tn) = (&layout.node[i], &layout.tnode[i]);
+        let t = terminal(&mut b, &id, &key, 1, cn, tn, on);
+        sv.status.push((id, on));
+        sv.flow.push(if on { (t, p, q) } else { (t, 0.0, 0.0) });
+    }
+    note(
+        motors,
+        "induction machine(s) with their power at the stored voltage, computed from their \
+         equivalent circuit without saturation, taken as per unit of MBASE, which is written as \
+         their rated apparent power",
+    );
+    note(
+        unknown,
+        "of these without a circuit, or unable to give their set power: that is their P, and \
+         their Q is unknown and written as 0",
+    );
+    note(
+        unplaced,
+        "FACTS device(s) or induction machine(s) at no bus of the file left out",
     );
 
     // --- DC lines ---

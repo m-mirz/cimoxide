@@ -5,6 +5,7 @@
 
 pub mod dc;
 pub mod map;
+pub mod motor;
 pub mod parse;
 
 pub use parse::{Case, PsseError};

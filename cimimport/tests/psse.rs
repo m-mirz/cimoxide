@@ -632,7 +632,9 @@ struct Raw {
     vsc: &'static str,
     correction: &'static str,
     multi_terminal: &'static str,
+    facts: &'static str,
     switched: &'static str,
+    induction: &'static str,
 }
 
 const TWO_BUSES: &str = "1,'ONE',110,3,1,1,1,1.02,0\n2,'TWO',110,1,1,1,1,0.98,-3";
@@ -656,8 +658,10 @@ impl Raw {
             "", // zone
             "", // transfer
             "", // owner
-            "", // FACTS
+            self.facts,
             self.switched,
+            "", // GNE
+            self.induction,
         ];
         let mut out = "0, 100.0, 33, 0, 0, 50.0 / a comment\nTITLE\n\n".to_string();
         for s in sections {
@@ -1616,6 +1620,148 @@ fn a_source_impedance_is_short_circuit_data() {
         assert_eq!(model.files.len(), 4);
         let m = only(&ds, "SynchronousMachine");
         assert!(m.get_f64("SynchronousMachine.satDirectSubtransX").is_none());
+    }
+}
+
+/// Version 35 has generation in a load's record, running or not.
+#[test]
+fn distributed_generation_is_an_injection() {
+    let text = "0,100,35,0,1,50\nT1\nT2\n0 / SYSTEM\n1,'A',110,3\n2,'B',110,1\n0 /BUS\n\
+        2,'1',1,1,1,100,25,0,0,0,0,1,1,0,20,5,1,'V'\n\
+        2,'2',1,1,1,50,10,0,0,0,0,1,1,0,15,3,0,'V'\n\
+        2,'3',0,1,1,50,10,0,0,0,0,1,1,0,15,3,1,'V'\n0 /LOAD\n0\n0\n\
+        1,2,'1',0.01,0.1,0,'L'\n0 /BRANCH\n0\n";
+    let model = cimimport::psse("t.raw", text.as_bytes(), &Options::default()).unwrap();
+    let (files, ds) = decode(&model);
+    assert!(violations(files).is_empty());
+    assert_eq!(
+        value(named(&ds, "EnergyConsumer", "load 1"), "EnergyConsumer.p"),
+        100.0
+    );
+    let flow = |part: &str| {
+        let g = named(&ds, "EquivalentInjection", part);
+        assert!(value(g, "EquivalentInjection.p") < 0.0);
+        flow_of(&ds, g).unwrap()
+    };
+    assert_eq!(flow("load 1 generation"), (-20.0, -5.0));
+    assert_eq!(flow("load 2 generation"), (0.0, 0.0));
+    assert_eq!(flow("load 3 generation"), (0.0, 0.0));
+}
+
+/// The state's flow into a device with one terminal, if it has one.
+fn flow_of(ds: &CimDataset, e: &Element) -> Option<(f64, f64)> {
+    let t = of_type(ds, "Terminal")
+        .into_iter()
+        .find(|t| t.get_ref("Terminal.ConductingEquipment") == Some(e.mrid()))?;
+    let f = of_type(ds, "SvPowerFlow")
+        .into_iter()
+        .find(|f| f.get_ref("SvPowerFlow.Terminal") == Some(t.mrid()))?;
+    Some((value(f, "SvPowerFlow.p"), value(f, "SvPowerFlow.q")))
+}
+
+#[test]
+fn a_facts_devices_shunt_part_is_a_compensator() {
+    let (model, ds) = Raw {
+        bus: TWO_BUSES,
+        machine: SWING,
+        branch: "1,2,'1',0.01,0.1,0.02",
+        facts: "'OFF',2,0,0,0,0,0.9,40\n'SVC',2,0,1,0,0,0.98,50,9999,0.9,1.1,1,0,0.05,100,1,0,0,0,0\n\
+                'UPFC',2,1,1,10,5,1.02,25,9999,0.9,1.1,1,0,0.05,100,1,0,0,0,1\n\
+                'SSSC',2,1,1,10,5,1,0\n'GONE',7,0,1",
+        ..Raw::default()
+    }
+    .convert();
+    assert_eq!(of_type(&ds, "StaticVarCompensator").len(), 3);
+    let svc = named(&ds, "StaticVarCompensator", "SVC");
+    let ohm = 110.0 * 110.0 / 50.0;
+    assert_eq!(value(svc, "StaticVarCompensator.capacitiveRating"), ohm);
+    assert_eq!(value(svc, "StaticVarCompensator.inductiveRating"), -ohm);
+    let control = |e: &Element| {
+        let rc = e.get_ref("RegulatingCondEq.RegulatingControl").unwrap();
+        value(&ds.entries[rc], "RegulatingControl.targetValue")
+    };
+    assert!((control(svc) - 0.98 * 110.0).abs() < 1e-9);
+    // The one out of service does not decide the set point.
+    let off = named(&ds, "StaticVarCompensator", "OFF");
+    assert_eq!(off.get_bool("RegulatingCondEq.controlEnabled"), Some(false));
+    assert_eq!(flow_of(&ds, off), Some((0.0, 0.0)));
+    assert_eq!(control(off), control(svc));
+    // Bus 1 is the swing bus, whose voltage no other bus's device holds.
+    assert_eq!(
+        control(named(&ds, "StaticVarCompensator", "UPFC")),
+        control(svc)
+    );
+    for what in [
+        "3 FACTS device(s) with a shunt part",
+        "1 of these hold a voltage together",
+        "2 FACTS device(s) with a series part",
+        "1 FACTS device(s) or induction machine(s) at no bus",
+    ] {
+        assert!(
+            model.notes.iter().any(|n| n.starts_with(what)),
+            "{what}: {:?}",
+            model.notes
+        );
+    }
+}
+
+/// The power drawn is that of the machine's circuit at the bus's voltage.
+#[test]
+fn an_induction_machine_draws_what_its_circuit_says() {
+    let of = |induction| {
+        Raw {
+            bus: TWO_BUSES,
+            machine: SWING,
+            branch: "1,2,'1',0.01,0.1,0.02",
+            induction,
+            ..Raw::default()
+        }
+        .convert()
+    };
+    let drawn = |ds: &CimDataset| {
+        let m = only(ds, "AsynchronousMachine");
+        let [p, q] = ["p", "q"].map(|a| value(m, &format!("RotatingMachine.{a}")));
+        assert_eq!(flow_of(ds, m), Some((p, q)));
+        (p, q)
+    };
+    // At no load only the stator and the magnetising reactance carry current.
+    let (_, ds) = of("2,'1',1,1,0,1,1,1,1,2,15,0,1,0,1,1,1,1,1,0,0.076,3.124,0.0085,0.0915");
+    let (p, q) = drawn(&ds);
+    assert!(
+        p.abs() < 1e-4 && (q - 15.0 * 0.98 * 0.98 / 3.2).abs() < 1e-4,
+        "{p} {q}"
+    );
+    let m = only(&ds, "AsynchronousMachine");
+    assert_eq!(value(m, "RotatingMachine.ratedS"), 15.0);
+
+    // Without losses in the stator, the air gap has all of P, and the shaft
+    // that without the slip: the slip follows, and the circuit's current.
+    for set in [12.0, -12.0] {
+        let text =
+            format!("2,'1',1,1,0,1,1,1,1,1,15,100,1,{set},1,1,1,1,1,0,0.076,3.124,0.0085,0.0915");
+        let (_, ds) = of(text.leak());
+        let (p, q) = drawn(&ds);
+        let s = 1.0 - set / p;
+        assert!(s * set > 0.0 && s.abs() < 0.02, "{s}");
+        let rotor = C(0.0085 / s, 0.0915);
+        let magnetising = C(0.0, 3.124);
+        let z = C(0.0, 0.076) + rotor * magnetising / (rotor + magnetising);
+        let v = 0.98 * 110.0 / 100.0;
+        let drawn = C(15.0 * v * v, 0.0) / C(z.0, -z.1);
+        assert!((drawn.0 - p).abs() < 1e-5 && (drawn.1 - q).abs() < 1e-5);
+    }
+    // The set power is the electrical one here.
+    let (_, ds) = of("2,'1',1,1,0,1,1,1,1,1,15,0,2,12,1,1,1,1,1,0.01,0.076,3.124,0.0085,0.0915");
+    assert!((drawn(&ds).0 - 12.0).abs() < 1e-6);
+
+    // A design class alone, and more than the machine can pull.
+    for induction in [
+        "2,'1',1,1,2,1,1,1,1,1,15,0,1,10",
+        "2,'1',1,1,0,1,1,1,1,1,15,0,1,100,1,1,1,1,1,0,0.076,3.124,0.0085,0.0915",
+    ] {
+        let (model, ds) = of(induction);
+        assert_eq!(drawn(&ds).1, 0.0);
+        assert!(model.notes.iter().any(|n| n.contains("Q is unknown")));
     }
 }
 
