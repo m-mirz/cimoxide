@@ -57,7 +57,7 @@ use super::motor;
 use super::parse::{Case, Correction, PsseError, Transformer, Winding};
 use crate::build::{Builder, Header};
 use crate::grid::{
-    self, End, Impedance, Layout, Steps, SvState, UnionFind, branch_class, branch_end,
+    self, End, Impedance, Layout, STAR, Steps, SvState, UnionFind, band, branch_class, branch_end,
     branch_values, end_values, fixed_shift, islands, limit_type, linear_shunt, machine_kind,
     phase_changer, phase_table, positive, ratings, ratio_changer, shunt_sections, terminal,
     transformer_end, voltage_control,
@@ -820,7 +820,7 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
                 for (n, k) in order.into_iter().enumerate() {
                     let (bus, t) = &terminals[k];
                     let bv = layout.bv(*bus);
-                    let end = transformer_end(&mut b, of, &eq, n + 1, t, bv, kv[*bus]);
+                    let end = transformer_end(&mut b, of, &eq, n + 1, t, bv, kv[*bus], STAR);
                     let values = if n == 0 {
                         let z_base = kv[*bus] * kv[*bus] / base_mva;
                         Impedance {
@@ -835,7 +835,15 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
                     end_values(&mut b, &end, &values);
                 }
             } else {
-                branch_values(&mut b, &eq, of, &z, layout.bv(l.from), layout.area(l.from));
+                branch_values(
+                    &mut b,
+                    &eq,
+                    of,
+                    &z,
+                    0.0,
+                    layout.bv(l.from),
+                    layout.area(l.from),
+                );
                 if group[l.from] == group[l.to] {
                     *inside.entry(group[l.from]).or_default() += 1;
                 }
@@ -986,6 +994,7 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
                 &terminals[k],
                 layout.bv(w.at[k]),
                 rated[k],
+                STAR,
             );
             let z_base = now[k] * now[k] / base_mva;
             let values = if order.len() == 3 {
@@ -1370,7 +1379,7 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
                     following += 1;
                     let text = format!("{p:?} {q:?}");
                     let response = responses.entry(text.clone()).or_insert_with(|| {
-                        load_response(&mut b, &format!("load response:{text}"), p, q)
+                        grid::load_response(&mut b, &format!("load response:{text}"), p, q)
                     });
                     b.link(&id, "EnergyConsumer.LoadResponse", response);
                 }
@@ -1851,28 +1860,6 @@ fn equal_steps(steps: &[f64]) -> bool {
     })
 }
 
-/// A control's terminal, and its target in the middle of `band`, highest and
-/// lowest. A `discrete` control leaves what is within the band alone; one that
-/// moves continuously has none in CGMES.
-fn band(
-    b: &mut Builder,
-    control: &str,
-    terminal: &str,
-    band: [f64; 2],
-    unit: &str,
-    discrete: bool,
-) {
-    let [high, low] = band;
-    b.link(control, "RegulatingControl.Terminal", terminal);
-    b.num(control, "RegulatingControl.targetValue", (high + low) / 2.0);
-    b.flag(control, "RegulatingControl.discrete", discrete);
-    if discrete {
-        let width = (high - low).abs();
-        b.num(control, "RegulatingControl.targetDeadband", width);
-    }
-    b.value(control, "RegulatingControl.targetValueUnitMultiplier", unit);
-}
-
 /// The control of a winding's tap changer: what it controls (1 a voltage, 2
 /// reactive and 3 active power) and its id. `own` is the winding's terminal,
 /// `busbar` a bus's, with its base voltage.
@@ -1904,23 +1891,4 @@ fn tap_control<'a>(
     band(b, &id, terminal, w.band.map(|v| v * kv), unit, true);
     b.flag(&id, "RegulatingControl.enabled", w.control > 0);
     Some((kind, id))
-}
-
-/// How a load follows its voltage: the shares of constant power, current and
-/// impedance in its P and in its Q.
-fn load_response(b: &mut Builder, key: &str, p: [f64; 3], q: [f64; 3]) -> String {
-    let percent = |v: [f64; 3]| {
-        let of = v.map(|v| format!("{:.0}", v * 100.0));
-        of.join("/")
-    };
-    let name = format!("ZIP P {} Q {}", percent(p), percent(q));
-    let id = b.add("LoadResponseCharacteristic", key, &name);
-    b.flag(&id, "LoadResponseCharacteristic.exponentModel", false);
-    for (power, shares) in [("p", p), ("q", q)] {
-        for (kind, share) in ["Power", "Current", "Impedance"].into_iter().zip(shares) {
-            let attr = format!("LoadResponseCharacteristic.{power}Constant{kind}");
-            b.num(&id, &attr, share);
-        }
-    }
-    id
 }

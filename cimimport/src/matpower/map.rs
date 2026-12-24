@@ -53,7 +53,7 @@ use super::parse::*;
 use crate::build::{Builder, Header};
 pub use crate::grid::station_name;
 use crate::grid::{
-    Bus, End, Impedance, Layout, SvState, UnionFind, branch_class, branch_end, branch_values,
+    Bus, End, Impedance, Layout, STAR, SvState, UnionFind, branch_class, branch_end, branch_values,
     end_values, fixed_shift, islands, limit_type, linear_shunt, load, machine_kind, phase_changer,
     positive, ratings, terminal, transformer_end, voltage_control,
 };
@@ -464,7 +464,7 @@ pub fn convert(
             let of = (br.key.as_str(), br.name.as_str());
             let mut end = |n: usize, at: usize, u: f64| {
                 let (bus, t) = &terminals[at];
-                transformer_end(&mut b, of, &eq, n, t, layout.bv(*bus), u)
+                transformer_end(&mut b, of, &eq, n, t, layout.bv(*bus), u, STAR)
             };
             let end1 = end(1, e1, u1);
             let end2 = end(2, e2, u2);
@@ -495,6 +495,7 @@ pub fn convert(
                 &eq,
                 (&br.key, &br.name),
                 &z,
+                0.0,
                 layout.bv(br.from),
                 layout.area(br.from),
             );

@@ -44,7 +44,7 @@ Data flow: RDFS/SHACL → `cimgen` → `cimmodel` (class tables) + `cimvalidatio
 | `cimoxide/` | `cimoxide` | facade re-exporting the above |
 | `cimoxide-cli/` | `cimoxide-cli` (binary `cimox`) | CLI |
 | `cimview/` | `cimoxide-view` | a model set's grid and tree, with findings, as JSON for whatever draws them; its files' index and text edits across them |
-| `cimimport/` | `cimoxide-import` | other grid formats into CGMES 3.0, as text in and files out: MATPOWER `.m`, UCTE-DEF `.uct` and PSS/E `.raw`, each a module whose `parse` reads and whose `map` builds, with `grid` and `build` shared, and CGMES 2.4.15 sets (`cgmes24`, on decoded datasets, only what the versions differ in); tests read the `benchmark-grids/` submodule |
+| `cimimport/` | `cimoxide-import` | other grid formats into CGMES 3.0, as text in and files out: MATPOWER `.m`, UCTE-DEF `.uct`, PSS/E `.raw` and PowerFactory `.dgs`, each a module whose `parse` reads and whose `map` builds, with `grid` and `build` shared, and CGMES 2.4.15 sets (`cgmes24`, on decoded datasets, only what the versions differ in); tests read the `benchmark-grids/` submodule |
 | `cimoxide-lsp/` | `cimoxide-lsp` (binary `cimlsp`) | language server; VS Code extension in `editors/vscode/` |
 | `cimoxide-mcp/` | `cimoxide-mcp` (binary `cimmcp`) | MCP server for chat clients; bundled and registered by the extension |
 | `cimoxide-py/` | — | PyO3 bindings, outside the workspace |
@@ -370,7 +370,7 @@ a `FileDecorationProvider` on the items' `cimoxide-tree:` resource URIs, which c
 
 `cimmcp`: MCP over stdio as newline-delimited JSON-RPC, hand-written in `src/main.rs` (no
 async runtime, no MCP SDK). Tools in `src/tools.rs`, output plain text with a `limit`; all read
-but `convert` (a MATPOWER, UCTE or PSS/E file through `cimimport::convert`, a CGMES 2.4.15 directory through `cimimport::cgmes24`, its profiles written into a
+but `convert` (a MATPOWER, UCTE, PSS/E or DGS file through `cimimport::convert`, a CGMES 2.4.15 directory through `cimimport::cgmes24`, its profiles written into a
 directory of their own, by default named after the source beside it) and `export` and `edit`, which write `to_xml_for_profile`/`to_xml` output to a file inside the
 workspace (never over one unless `overwrite`, never over a model set's own file), or return it
 when short; `format: "json"` writes instead every object of `entries` and `foreign`, as

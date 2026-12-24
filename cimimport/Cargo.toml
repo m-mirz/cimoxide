@@ -1,6 +1,6 @@
 [package]
 name = "cimoxide-import"
-description = "Importers from other power-grid formats (MATPOWER, UCTE-DEF, PSS/E, CGMES 2.4.15) into CGMES 3.0"
+description = "Importers from other power-grid formats (MATPOWER, UCTE-DEF, PSS/E, PowerFactory DGS, CGMES 2.4.15) into CGMES 3.0"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

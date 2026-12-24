@@ -1,6 +1,6 @@
 [package]
 name = "cimoxide-cli"
-description = "cimox: command-line tool to decode, validate, convert and query ENTSO-E CGMES data, and to convert MATPOWER, UCTE-DEF and PSS/E files to it"
+description = "cimox: command-line tool to decode, validate, convert and query ENTSO-E CGMES data, and to convert MATPOWER, UCTE-DEF, PSS/E and PowerFactory DGS files to it"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -20,7 +20,7 @@ cimoxide-sparql     = { workspace = true, optional = true }
 cimoxide-import     = { workspace = true }
 serde_json     = "1"
 quick-xml      = { version = "0.37", features = ["encoding"] }
-# `cimox convert --zip`: the profiles a MATPOWER, UCTE or PSS/E file converts to, in one archive.
+# `cimox convert --zip`: the profiles a MATPOWER, UCTE, PSS/E or DGS file converts to, in one archive.
 zip            = { version = "2", default-features = false, features = ["deflate"] }
 
 [features]

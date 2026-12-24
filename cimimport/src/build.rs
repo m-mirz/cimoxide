@@ -187,9 +187,9 @@ impl Builder {
     }
 
     /// The model's files, one per profile of `codes` ([`PROFILES`],
-    /// [`SHORT_CIRCUIT`] or [`NO_STATE`]), each with its header; each depends on
-    /// the one before it (SV on TP, TP on SSH, SSH on EQ), but SC on EQ, and is
-    /// named `<stem>_<profile>.xml`.
+    /// [`SHORT_CIRCUIT`], [`NO_STATE`] or others), each with its header; each depends on
+    /// the one before it (SV on TP, TP on SSH, SSH on EQ), but SC, GL and DL on
+    /// EQ, and is named `<stem>_<profile>.xml`.
     pub fn finish(
         mut self,
         stem: &str,
@@ -229,7 +229,8 @@ impl Builder {
                 &header.modeling_authority_set,
             );
             self.text(&id, "Model.version", "1");
-            let on = if code == "SC" { &equipment } else { &previous };
+            let beside = matches!(code, "SC" | "GL" | "DL");
+            let on = if beside { &equipment } else { &previous };
             if let Some(on) = on {
                 self.link(&id, "Model.DependentOn", on);
             }

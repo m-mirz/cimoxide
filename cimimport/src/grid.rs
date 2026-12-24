@@ -390,12 +390,14 @@ pub fn branch_class(z: &Impedance) -> &'static str {
 }
 
 /// The values of the branch `id` of [`branch_class`], its base voltage `bv`,
-/// and a `Line` of its own in `region` to hold it.
+/// and a `Line` of its own in `region` to hold it. `km` is a line's length, 0
+/// where the source has none.
 pub fn branch_values(
     b: &mut Builder,
     id: &str,
     (key, name): (&str, &str),
     z: &Impedance,
+    km: f64,
     bv: &str,
     region: &str,
 ) {
@@ -406,14 +408,19 @@ pub fn branch_values(
     if class == "ACLineSegment" {
         b.num(id, "ACLineSegment.bch", z.b);
         b.num(id, "ACLineSegment.gch", z.g);
-        b.num(id, "Conductor.length", 0.0);
+        b.num(id, "Conductor.length", km);
     }
     let line = b.add("Line", &format!("{key}:line"), name);
     b.link(&line, "Line.Region", region);
     b.link(id, "Equipment.EquipmentContainer", &line);
 }
 
-/// A winding of the transformer `of`, its end `n`, rated `u` kV.
+/// How a winding is connected where the source does not say.
+pub const STAR: (&str, i64) = ("Y", 0);
+
+/// A winding of the transformer `of`, its end `n`, rated `u` kV, with how it is
+/// connected (`Y`, `Yn`, `D`) and its phase angle clock.
+#[allow(clippy::too_many_arguments)]
 pub fn transformer_end(
     b: &mut Builder,
     (key, name): (&str, &str),
@@ -422,6 +429,7 @@ pub fn transformer_end(
     terminal: &str,
     bv: &str,
     u: f64,
+    connection: (&str, i64),
 ) -> String {
     let id = b.add(
         "PowerTransformerEnd",
@@ -433,12 +441,13 @@ pub fn transformer_end(
     b.link(&id, "TransformerEnd.BaseVoltage", bv);
     b.int(&id, "TransformerEnd.endNumber", n as i64);
     b.num(&id, "PowerTransformerEnd.ratedU", u);
+    let (kind, clock) = connection;
     b.value(
         &id,
         "PowerTransformerEnd.connectionKind",
-        "WindingConnection.Y",
+        &format!("WindingConnection.{kind}"),
     );
-    b.int(&id, "PowerTransformerEnd.phaseAngleClock", 0);
+    b.int(&id, "PowerTransformerEnd.phaseAngleClock", clock);
     id
 }
 
@@ -718,6 +727,28 @@ pub fn voltage_control(b: &mut Builder, key: &str, name: &str, terminal: &str, k
     id
 }
 
+/// A control's terminal, and its target in the middle of `band`, highest and
+/// lowest. A `discrete` control leaves what is within the band alone; one that
+/// moves continuously has none in CGMES.
+pub fn band(
+    b: &mut Builder,
+    control: &str,
+    terminal: &str,
+    band: [f64; 2],
+    unit: &str,
+    discrete: bool,
+) {
+    let [high, low] = band;
+    b.link(control, "RegulatingControl.Terminal", terminal);
+    b.num(control, "RegulatingControl.targetValue", (high + low) / 2.0);
+    b.flag(control, "RegulatingControl.discrete", discrete);
+    if discrete {
+        let width = (high - low).abs();
+        b.num(control, "RegulatingControl.targetDeadband", width);
+    }
+    b.value(control, "RegulatingControl.targetValueUnitMultiplier", unit);
+}
+
 /// A load of `p` and `q` at one bus, or, as CGMES has no negative loads, an
 /// `EquivalentInjection` for it.
 pub fn load(b: &mut Builder, key: &str, name: &str, vl: &str, p: f64, q: f64) -> String {
@@ -726,7 +757,6 @@ pub fn load(b: &mut Builder, key: &str, name: &str, vl: &str, p: f64, q: f64) ->
         b.num(&id, "EquivalentInjection.p", p);
         b.num(&id, "EquivalentInjection.q", q);
         b.flag(&id, "EquivalentInjection.regulationCapability", false);
-        b.flag(&id, "EquivalentInjection.regulationStatus", false);
         id
     } else {
         let id = b.add("EnergyConsumer", key, name);
@@ -736,6 +766,25 @@ pub fn load(b: &mut Builder, key: &str, name: &str, vl: &str, p: f64, q: f64) ->
     };
     b.link(&id, "Equipment.EquipmentContainer", vl);
     b.flag(&id, "Equipment.inService", true);
+    id
+}
+
+/// How a load follows its voltage: the shares of constant power, current and
+/// impedance in its P and in its Q.
+pub fn load_response(b: &mut Builder, key: &str, p: [f64; 3], q: [f64; 3]) -> String {
+    let percent = |v: [f64; 3]| {
+        let of = v.map(|v| format!("{:.0}", v * 100.0));
+        of.join("/")
+    };
+    let name = format!("ZIP P {} Q {}", percent(p), percent(q));
+    let id = b.add("LoadResponseCharacteristic", key, &name);
+    b.flag(&id, "LoadResponseCharacteristic.exponentModel", false);
+    for (power, shares) in [("p", p), ("q", q)] {
+        for (kind, share) in ["Power", "Current", "Impedance"].into_iter().zip(shares) {
+            let attr = format!("LoadResponseCharacteristic.{power}Constant{kind}");
+            b.num(&id, &attr, share);
+        }
+    }
     id
 }
 

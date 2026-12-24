@@ -19,8 +19,8 @@ use std::f64::consts::PI;
 use super::parse::{Converter, DcLine, MultiTerminal, VoltageSourceConverter, VscLine};
 use crate::build::Builder;
 use crate::grid::{
-    Impedance, Layout, Steps, SvState, UnionFind, end_values, kv_text, positive, ratio_changer,
-    terminal, transformer_end,
+    Impedance, Layout, STAR, Steps, SvState, UnionFind, end_values, kv_text, positive,
+    ratio_changer, terminal, transformer_end,
 };
 
 /// What a converter holds.
@@ -277,7 +277,7 @@ pub struct Ac<'a> {
 }
 
 /// The least a converter loses, MW: CGMES has none without losses.
-const LEAST_LOSS: f64 = 1e-6;
+pub const LEAST_LOSS: f64 = 1e-6;
 
 /// How many lines of which kind were written, and what was decided for them.
 #[derive(Default)]
@@ -509,7 +509,7 @@ pub fn multi_terminal(
 }
 
 /// A `DCNode` with its topological node, at voltage level or line `container`.
-fn dc_node(b: &mut Builder, key: &str, name: &str, container: &str) -> [String; 2] {
+pub fn dc_node(b: &mut Builder, key: &str, name: &str, container: &str) -> [String; 2] {
     let node = b.add("DCNode", key, name);
     b.link(&node, "DCNode.DCEquipmentContainer", container);
     let topological = b.add("DCTopologicalNode", &format!("{key}:tnode"), name);
@@ -523,7 +523,7 @@ fn dc_node(b: &mut Builder, key: &str, name: &str, container: &str) -> [String; 
 }
 
 /// A terminal of `class` between DC `equipment` and a node.
-fn dc_terminal(
+pub fn dc_terminal(
     b: &mut Builder,
     class: &str,
     (key, seq): (&str, usize),
@@ -864,7 +864,7 @@ fn transformer(
             (&cn, &tn, bv.as_str())
         };
         let t = terminal(b, &eq, &key, n + 1, node, tnode, on);
-        let end = transformer_end(b, of, &eq, n + 1, &t, base, rated);
+        let end = transformer_end(b, of, &eq, n + 1, &t, base, rated, STAR);
         let seen = if outside {
             primary * tap / secondary
         } else {
