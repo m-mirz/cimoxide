@@ -264,6 +264,10 @@ pub struct Machine {
     pub ireg: u64,
     pub mbase: f64,
     /// The impedance of a step-up transformer that is part of the machine.
+    /// The impedance behind which its voltage is in a fault, per unit on
+    /// `mbase`. `None` for PSS/E's default, which tells nothing.
+    pub source: Option<[f64; 2]>,
+    /// Of its own step-up transformer, on the same base.
     pub xtran: [f64; 2],
     pub on: bool,
     pub rmpct: f64,
@@ -638,12 +642,10 @@ pub fn parse(bytes: &[u8]) -> Result<Case, PsseError> {
         });
     }
     // What several records of one kind have and is not read any further.
-    let (mut sources, mut shares, mut places) = (0, 0, 0);
+    let (mut shares, mut places) = (0, 0);
     // Whether a second owner is named in this column.
     let shared = |r: &Record, at: usize| r.maybe(at).is_ok_and(|v| v.is_some_and(|v| v != 0.0));
     for r in reader.section("generator") {
-        let at = if new { 10 } else { 9 };
-        sources += usize::from((r.num(at, 0.0)?, r.num(at + 1, 1.0)?) != (0.0, 1.0));
         shares += usize::from(shared(&r, if new { 22 } else { 20 }));
         case.machines.push(machine(&r, new, base_mva)?);
     }
@@ -689,7 +691,6 @@ pub fn parse(bytes: &[u8]) -> Result<Case, PsseError> {
         }
     };
     unread("set(s) of owners' shares", shares);
-    unread("source impedance(s) of machines", sources);
     let mut records = reader.section("VSC DC line").into_iter();
     while let Some(first) = records.next() {
         let [one, two] = following::<2>(&first, &mut records)?;
@@ -787,6 +788,7 @@ fn machine(r: &Record, new: bool, base_mva: f64) -> Result<Machine, PsseError> {
         vs: r.num(6, 1.0)?,
         ireg: r.bus(7)?,
         mbase: r.num(at(8), base_mva)?,
+        source: Some([r.num(at(9), 0.0)?, r.num(at(10), 1.0)?]).filter(|z| *z != [0.0, 1.0]),
         xtran: [r.num(at(11), 0.0)?, r.num(at(12), 0.0)?],
         on: r.int(at(14), 1)? != 0,
         rmpct: r.num(at(15), 100.0)?,

@@ -361,9 +361,20 @@ fn worst(case: &Case, off: &BTreeMap<u64, C>, except: &[u64]) -> f64 {
 /// The SHACL violations by rule, warnings and advisories left out.
 fn violations(files: Vec<CimDataset>) -> BTreeMap<String, usize> {
     let cfg = cimvalidation::combined_config(&files, None, None, false, false, Vec::new());
+    // What the short-circuit profile requires for the negative and the zero
+    // sequence, which a power flow file does not have.
+    let sequence = |rule: &str| {
+        let of = rule
+            .strip_prefix("sc:")
+            .and_then(|r| r.strip_suffix("-cardinality"));
+        let attribute = of.and_then(|r| r.split('.').nth(1));
+        attribute.is_some_and(|a| {
+            ["r0", "x0", "g0", "b0", "r2", "x2", "earthing", "grounded"].contains(&a)
+        })
+    };
     let mut by_rule = BTreeMap::new();
     for v in cimvalidation::validate_files(files, &cfg) {
-        if v.severity.ends_with("Violation") {
+        if v.severity.ends_with("Violation") && !sequence(&v.rule_id) {
             *by_rule.entry(v.rule_id.clone()).or_default() += 1;
         }
     }
@@ -382,8 +393,9 @@ fn every_file_converts_and_validates() {
     let mut wrong = Vec::new();
     for name in FILES {
         let model = convert(name);
-        assert_eq!(model.files.len(), 4, "{name}");
         let case = parse::parse(&read(name)).unwrap();
+        let short_circuit = case.machines.iter().any(|m| m.source.is_some());
+        assert_eq!(model.files.len(), 4 + usize::from(short_circuit), "{name}");
         let (files, ds) = decode(&model);
         let count = |c: &str| of_type(&ds, c).len();
         assert_eq!(count("BusbarSection"), case.buses.len(), "{name}");
@@ -1566,6 +1578,47 @@ fn correction_tables_of_version_35_are_complex_and_go_on() {
     assert!(message.contains("ascending"), "{message}");
 }
 
+/// Per unit of MBASE in the file, of the rating in CGMES, with the resistance
+/// in ohms.
+#[test]
+fn a_source_impedance_is_short_circuit_data() {
+    let of = |machine| {
+        Raw {
+            bus: TWO_BUSES,
+            machine,
+            branch: "1,2,'1',0.01,0.1,0.02",
+            ..Raw::default()
+        }
+        .convert()
+    };
+    // Rated at 50 MVA, but giving up to 80 MW, and with a step-up transformer.
+    let (model, ds) = of("1,'1',50,10,99,-99,1.02,0,50,0.01,0.2,0.005,0.1,1,1,100,80,10");
+    let (name, text) = &model.files[4];
+    assert!(name.ends_with("_SC.xml") && text.contains("ShortCircuit-EU/3.0"));
+    let m = only(&ds, "SynchronousMachine");
+    assert_eq!(value(m, "RotatingMachine.ratedS"), 80.0);
+    assert!((value(m, "SynchronousMachine.satDirectSubtransX") - 0.3 * 80.0 / 50.0).abs() < 1e-9);
+    assert!((value(m, "SynchronousMachine.r") - 0.015 * 110.0 * 110.0 / 50.0).abs() < 1e-9);
+    // It is on the equipment, not on the state.
+    let header = |part: &str| {
+        of_type(&ds, "FullModel")
+            .into_iter()
+            .find(|h| h.get_str("Model.profile").is_some_and(|p| p.contains(part)))
+            .unwrap()
+    };
+    assert_eq!(
+        header("ShortCircuit").get_ref("Model.DependentOn"),
+        Some(header("CoreEquipment").mrid())
+    );
+    // PSS/E's default says nothing.
+    for machine in [SWING, "1,'1',50,10,99,-99,1.02,0,50,0,1,0,0,1,1,100,80,10"] {
+        let (model, ds) = of(machine);
+        assert_eq!(model.files.len(), 4);
+        let m = only(&ds, "SynchronousMachine");
+        assert!(m.get_f64("SynchronousMachine.satDirectSubtransX").is_none());
+    }
+}
+
 #[test]
 fn what_has_no_place_is_counted() {
     let (model, _) = Raw {
@@ -1577,7 +1630,6 @@ fn what_has_no_place_is_counted() {
     }
     .convert();
     for what in [
-        "1 source impedance(s) of machines",
         "1 set(s) of owners' shares",
         "1 switched shunt(s) whose blocks switch in any combination",
     ] {

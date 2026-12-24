@@ -1,4 +1,5 @@
-//! PSS/E power flow data as a CGMES model: EQ, SSH, TP and SV.
+//! PSS/E power flow data as a CGMES model: EQ, SSH, TP and SV, and SC where
+//! machines have short-circuit data.
 //!
 //! What a power flow of the converted model gives is meant to be what PSS/E
 //! stored in the file:
@@ -29,7 +30,11 @@
 //!   step is written as a fixed shunt of it: the stored voltages need it.
 //! - **Machines** hold a voltage where their bus is of type 2 or 3, their own
 //!   bus's or a remote one's. A limit of ±9999 MW or beyond is PSS/E's way to
-//!   say none. A machine's own step-up transformer (`XTRAN`) is only noted:
+//!   say none. Its source impedance (`ZSORCE`) is short-circuit data. The
+//!   file does not say whether it is the subtransient one, which it is taken
+//!   for. What the short-circuit profile requires for the negative and the zero
+//!   sequence is in another file of PSS/E's (`.seq`), and left out: a value made
+//!   up would give wrong currents. A machine's own step-up transformer (`XTRAN`) is part of that and noted:
 //!   PSS/E's power flow has the machine's P, Q and voltage at the bus, and uses
 //!   the transformer for faults and dynamics alone.
 //! - **Impedance correction tables** are the table of a tap changer: the
@@ -1196,7 +1201,7 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
     for &i in &at {
         *on_bus.entry(i).or_default() += 1;
     }
-    let (mut unlimited, mut raised, mut step_up) = (0, 0, 0);
+    let (mut unlimited, mut raised, mut step_up, mut short_circuit) = (0, 0, 0, 0);
     for (k, m) in case.machines.iter().enumerate() {
         let (i, on) = (at[k], machine_on[k]);
         let key = keys.get(format!("machine:{}:{}", m.bus, m.id));
@@ -1285,10 +1290,24 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
         );
         let (cn, tn) = (&layout.node[i], &layout.tnode[i]);
         let t = terminal(&mut b, &sm, &key, 1, cn, tn, on);
-        sv.status.push((sm, on));
+        sv.status.push((sm.clone(), on));
         let now = |v: f64| if on { v } else { 0.0 };
         sv.flow.push((t, now(-m.pg), now(-m.qg)));
         step_up += usize::from(m.xtran != [0.0; 2]);
+        // The machine is at its bus, so what is between them is its own too.
+        let source = (m.source.filter(|_| positive(mbase)))
+            .map(|[r, x]| [r + m.xtran[0], x + m.xtran[1]])
+            .filter(|[_, x]| positive(*x));
+        if let Some([r, x]) = source {
+            short_circuit += 1;
+            // Per unit of the rating, and ohms at the bus's voltage.
+            b.num(
+                &sm,
+                "SynchronousMachine.satDirectSubtransX",
+                x * rated / mbase,
+            );
+            b.num(&sm, "SynchronousMachine.r", r * kv[i] * kv[i] / mbase);
+        }
     }
     note(
         unlimited,
@@ -1302,7 +1321,13 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
     note(
         step_up,
         "machine(s) with a step-up transformer of their own (XTRAN), which the power flow does \
-         not have: not converted",
+         not have: only added to the source impedance, where there is one",
+    );
+    note(
+        short_circuit,
+        "machine(s) with a source impedance, written as the subtransient one: the file does not \
+         say whether it is, and has no data of the negative and the zero sequence, which a \
+         validation misses",
     );
     note(
         case.machines.iter().filter(|m| m.wmod == 0).count(),
@@ -1661,8 +1686,13 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
         ),
         modeling_authority_set: "urn:cimoxide:import:psse".to_string(),
     };
+    let profiles: &[&str] = if short_circuit > 0 {
+        &crate::build::SHORT_CIRCUIT
+    } else {
+        &crate::build::PROFILES
+    };
     let files = b
-        .finish(stem, &header, &crate::build::PROFILES)
+        .finish(stem, &header, profiles)
         .map_err(|e| PsseError::Unsupported(format!("writing the model: {e}")))?;
     Ok(Converted { files, notes })
 }
