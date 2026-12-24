@@ -192,6 +192,18 @@ pub fn validate(
         let mut diags = Vec::new();
         match ds {
             Ok(ds) => {
+                if ds.is_cgmes_2_4() {
+                    diags.push(Diagnostic {
+                        range: Range::default(),
+                        severity: Some(DiagnosticSeverity::WARNING),
+                        source: Some("cimoxide".into()),
+                        message: "CGMES 2.4.15, read and checked as CGMES 3.0: what 3.0 renamed \
+                                  or dropped is not understood, and what it added is reported \
+                                  missing"
+                            .into(),
+                        ..Default::default()
+                    });
+                }
                 datasets.push(ds);
                 origin.push(set.files.len());
             }
@@ -464,6 +476,23 @@ mod tests {
         let listed = set.files();
         assert_eq!(listed.len(), 2);
         assert!(listed[0].as_str().unwrap().ends_with("/set/a_SSH.xml"));
+    }
+
+    #[test]
+    fn a_cgmes_2_4_file_is_said_to_be_one() {
+        let new = doc("CoreEquipment-EU", r#"  <cim:BaseVoltage rdf:ID="_a"/>"#);
+        let old = Arc::from(new.replace("CIM100#", "2013/CIM-schema-cim16#"));
+        let dir = std::env::temp_dir();
+        let files = vec![(dir.join("new.xml"), new), (dir.join("old.xml"), old)];
+        let (_, out) = validate(&files, &Options::default());
+        let said = |i: usize| {
+            out[i]
+                .1
+                .iter()
+                .filter(|d| d.message.starts_with("CGMES 2.4.15"))
+                .count()
+        };
+        assert_eq!((said(0), said(1)), (0, 1));
     }
 
     #[test]

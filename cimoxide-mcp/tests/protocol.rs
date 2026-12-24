@@ -788,3 +788,21 @@ fn convert_writes_a_model_set_of_its_own() {
     assert!(err && outside.contains("output"), "{outside}");
     std::fs::remove_dir_all(repo_root().join(&dir)).unwrap();
 }
+
+#[test]
+fn a_cgmes_2_4_set_is_said_to_be_one() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cgmes24");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("old.xml"),
+        r#"<rdf:RDF xmlns:cim="http://iec.ch/TC57/2013/CIM-schema-cim16#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><cim:BaseVoltage rdf:ID="_a"/></rdf:RDF>"#,
+    )
+    .unwrap();
+    let mut s = Server::start();
+    for tool in ["summary", "validate"] {
+        let old = s.ok(tool, json!({ "path": dir }));
+        assert!(old.contains("CGMES 2.4.15"), "{tool}: {old}");
+        let new = s.ok(tool, json!({ "path": MICROGRID }));
+        assert!(!new.contains("CGMES 2.4.15"), "{tool}: {new}");
+    }
+}

@@ -446,6 +446,10 @@ fn summary(session: &mut Session, args: &Value) -> Result<String, String> {
         let _ = writeln!(out, "  {}", file_line(&set.display(file), file));
     }
 
+    if ds.is_cgmes_2_4() {
+        let _ = writeln!(out, "{CGMES_2_4}");
+    }
+
     let headers: Vec<&Element> = [
         "FullModel",
         "DifferenceModel",
@@ -773,6 +777,9 @@ fn validate(session: &mut Session, args: &Value) -> Result<String, String> {
     let filtered = found.len() != total;
 
     let mut out = String::new();
+    if ds.is_cgmes_2_4() {
+        let _ = writeln!(out, "{CGMES_2_4}");
+    }
     let count = |sev: &str| found.iter().filter(|v| v.severity == sev).count();
     let _ = writeln!(
         out,
@@ -845,6 +852,10 @@ fn validate(session: &mut Session, args: &Value) -> Result<String, String> {
     Ok(out)
 }
 
+/// Said of a set holding CGMES 2.4.15.
+const CGMES_2_4: &str = "The set holds CGMES 2.4.15, read as CGMES 3.0: what 3.0 renamed or \
+dropped (types of limits, boundary data) is not understood, and what 3.0 added is missing.";
+
 /// Most characters `export` and `edit` return in place of writing a file.
 const EXPORT_INLINE: usize = 100_000;
 
@@ -860,7 +871,13 @@ fn export(session: &mut Session, args: &Value) -> Result<String, String> {
         None => format!("all of {}", set.name),
     };
     let joins = joins_set(set, output.as_deref())?;
-    deliver(session, &xml, output, joins, &what)
+    // Not beside the text returned in place of a file, which is the data.
+    let old = output.is_some() && set.dataset.is_cgmes_2_4();
+    let mut msg = deliver(session, &xml, output, joins, &what)?;
+    if old {
+        let _ = write!(msg, "\n{CGMES_2_4}");
+    }
+    Ok(msg)
 }
 
 /// The edited set as a change list leaves it: each change's line, and the
@@ -889,6 +906,9 @@ fn edit(session: &mut Session, args: &Value) -> Result<String, String> {
 
     let mut changed: Vec<String> = Vec::new();
     let mut report: Vec<String> = Vec::new();
+    if ds.is_cgmes_2_4() {
+        report.push(CGMES_2_4.to_string());
+    }
     for (i, change) in changes.iter().enumerate() {
         let at = |e: String| format!("change {}: {e}", i + 1);
         let text = |key: &str| {

@@ -155,3 +155,30 @@ fn what_cannot_be_converted_is_refused() {
     std::fs::write(&file, "not a UCTE file\n").unwrap();
     refused(&["convert", file.to_str().unwrap()], "error converting");
 }
+
+#[test]
+fn cgmes_2_4_files_are_named_in_a_warning() {
+    let dir = out("cgmes24");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = |name: &str, ns: &str| {
+        let path = dir.join(name);
+        let xml = format!(
+            r#"<rdf:RDF xmlns:cim="http://iec.ch/TC57/{ns}#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><cim:BaseVoltage rdf:ID="_{name}"/></rdf:RDF>"#
+        );
+        std::fs::write(&path, xml).unwrap();
+        path.display().to_string()
+    };
+    let old = file("old.xml", "2013/CIM-schema-cim16");
+    let new = file("new.xml", "CIM100");
+    for command in [&["convert", "--to", "json"][..], &["import"], &["validate"]] {
+        let run = cimox(&[command, &[&old, &new]].concat());
+        let said = text(&run.stderr);
+        assert!(said.contains("CGMES 2.4.15"), "{command:?}: {said}");
+        assert!(
+            said.contains("old.xml") && !said.contains("new.xml"),
+            "{said}"
+        );
+        let run = cimox(&[command, &[new.as_str()]].concat());
+        assert!(!text(&run.stderr).contains("2.4.15"), "{command:?}");
+    }
+}

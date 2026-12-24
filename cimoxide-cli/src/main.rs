@@ -11,6 +11,37 @@ fn or_die<T, E: std::fmt::Display>(result: Result<T, E>, context: &str) -> T {
     })
 }
 
+/// Decode each file on its own, warning of those that are CGMES 2.4.15.
+fn decode_files(
+    paths: &[&std::path::Path],
+) -> Result<Vec<cimmodel::CimDataset>, Box<dyn std::error::Error>> {
+    let datasets = cimmodel::CimDataset::decode_files_parallel_separate(paths)?;
+    let old: Vec<String> = paths
+        .iter()
+        .zip(&datasets)
+        .filter(|(_, ds)| ds.is_cgmes_2_4())
+        .map(|(path, _)| path.display().to_string())
+        .collect();
+    if !old.is_empty() {
+        eprintln!(
+            "warning: CGMES 2.4.15, read as CGMES 3.0; what 3.0 renamed or dropped \
+             (types of limits, boundary data) is not understood: {}",
+            old.join(", ")
+        );
+    }
+    Ok(datasets)
+}
+
+fn merged(datasets: Vec<cimmodel::CimDataset>) -> cimmodel::CimDataset {
+    datasets
+        .into_iter()
+        .reduce(|mut a, b| {
+            a.merge(b);
+            a
+        })
+        .unwrap_or_default()
+}
+
 fn usage() -> ! {
     eprintln!("Usage:");
     eprintln!("  cimox import [--json] <xml-files...>");
@@ -243,10 +274,7 @@ fn write_zip(path: &std::path::Path, files: &[(String, String)]) -> Result<(), S
 
 fn cmd_to_json(xml_files: &[PathBuf], out: Option<&std::path::Path>) {
     let paths: Vec<&std::path::Path> = xml_files.iter().map(PathBuf::as_path).collect();
-    let ds = or_die(
-        cimmodel::CimDataset::decode_files_parallel(&paths),
-        "error decoding XML",
-    );
+    let ds = or_die(decode_files(&paths).map(merged), "error decoding XML");
     let json = cimmodel::convert::dataset_to_json(&ds);
     let text = or_die(
         serde_json::to_string_pretty(&json),
@@ -349,10 +377,7 @@ fn cmd_import(args: &[String]) {
 
     // Decode all files in parallel, collecting per-file counts before merging.
     let paths: Vec<&std::path::Path> = input_files.iter().map(PathBuf::as_path).collect();
-    let datasets = or_die(
-        cimmodel::CimDataset::decode_files_parallel_separate(&paths),
-        "error decoding input",
-    );
+    let datasets = or_die(decode_files(&paths), "error decoding input");
 
     let mut per_file: Vec<FileResult> = Vec::new();
     let mut combined = cimmodel::CimDataset::new();
@@ -500,10 +525,7 @@ fn cmd_validate(args: &[String]) {
 
     // Decode each file separately (in parallel) to enable per-profile pre-merge validation.
     let paths: Vec<&std::path::Path> = input_files.iter().map(PathBuf::as_path).collect();
-    let datasets = or_die(
-        cimmodel::CimDataset::decode_files_parallel_separate(&paths),
-        "error decoding input",
-    );
+    let datasets = or_die(decode_files(&paths), "error decoding input");
 
     let solved_override = if force_solved {
         Some(true)
@@ -737,10 +759,7 @@ fn cmd_query(args: &[String]) {
     }
 
     let paths: Vec<&std::path::Path> = input_files.iter().map(PathBuf::as_path).collect();
-    let dataset = or_die(
-        cimmodel::CimDataset::decode_files_parallel(&paths),
-        "error decoding input",
-    );
+    let dataset = or_die(decode_files(&paths).map(merged), "error decoding input");
     let store = or_die(
         cimsparql::CimStore::from_dataset(&dataset),
         "error building RDF graph",
