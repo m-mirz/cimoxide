@@ -22,6 +22,9 @@ const UUID_NAMESPACE: [u8; 16] = [
 /// The CGMES profiles a conversion writes, in the order of their files.
 pub const PROFILES: [&str; 4] = ["EQ", "SSH", "TP", "SV"];
 
+/// As [`PROFILES`], with short-circuit data.
+pub const SHORT_CIRCUIT: [&str; 5] = ["EQ", "SSH", "TP", "SV", "SC"];
+
 /// The profiles of a model without a state: no SV.
 pub const NO_STATE: [&str; 3] = ["EQ", "SSH", "TP"];
 
@@ -183,9 +186,10 @@ impl Builder {
         self.put(id, attr, FieldValue::Resource(value.to_string()));
     }
 
-    /// The model's files, one per profile of `codes` ([`PROFILES`] or
-    /// [`NO_STATE`]), each with its header; each depends on the one before it
-    /// (SV on TP, TP on SSH, SSH on EQ), and is named `<stem>_<profile>.xml`.
+    /// The model's files, one per profile of `codes` ([`PROFILES`],
+    /// [`SHORT_CIRCUIT`] or [`NO_STATE`]), each with its header; each depends on
+    /// the one before it (SV on TP, TP on SSH, SSH on EQ), but SC on EQ, and is
+    /// named `<stem>_<profile>.xml`.
     pub fn finish(
         mut self,
         stem: &str,
@@ -199,6 +203,7 @@ impl Builder {
             .profiles;
         let full_model = self.class("FullModel");
         let mut previous: Option<String> = None;
+        let mut equipment: Option<String> = None;
         for &code in codes {
             let uri = profiles
                 .iter()
@@ -224,8 +229,12 @@ impl Builder {
                 &header.modeling_authority_set,
             );
             self.text(&id, "Model.version", "1");
-            if let Some(previous) = &previous {
-                self.link(&id, "Model.DependentOn", previous);
+            let on = if code == "SC" { &equipment } else { &previous };
+            if let Some(on) = on {
+                self.link(&id, "Model.DependentOn", on);
+            }
+            if code == "EQ" {
+                equipment = Some(id.clone());
             }
             previous = Some(id);
         }
