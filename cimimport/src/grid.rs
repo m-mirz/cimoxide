@@ -6,6 +6,8 @@
 //! converter calling them in its source's order writes the same files every
 //! time.
 
+use std::collections::{BTreeMap, HashMap};
+
 use crate::build::Builder;
 
 /// A union-find over `0..n`, for grouping buses into substations and islands.
@@ -40,6 +42,213 @@ impl UnionFind {
 /// Above zero, and so not NaN.
 pub fn positive(v: f64) -> bool {
     v > 0.0
+}
+
+/// `230` for 230 kV, `13.8` for 13.8: how a base voltage reads in a key or a
+/// name.
+pub fn kv_text(kv: f64) -> String {
+    kv.to_string()
+}
+
+/// `MASON CITY` for `MASON CITY 3`, `Olive` for `Olive V2`: a name without a
+/// trailing section or voltage-level number. A name that is nothing but that
+/// number stays whole.
+pub fn station_name(name: &str) -> &str {
+    let name = name.trim();
+    let Some((rest, last)) = name.rsplit_once(char::is_whitespace) else {
+        return name;
+    };
+    let digits = last
+        .strip_prefix(|c: char| c.is_ascii_alphabetic())
+        .unwrap_or(last);
+    if !rest.trim().is_empty() && !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+        rest.trim_end()
+    } else {
+        name
+    }
+}
+
+/// A numbered bus of the source, as [`Layout::build`] places it.
+pub struct Bus {
+    pub number: u64,
+    pub name: String,
+    /// The source's own number of the bus, which a named bus otherwise loses.
+    pub description: String,
+    /// Base voltage, above zero.
+    pub kv: f64,
+    pub area: i64,
+    /// Highest and lowest voltage, kV.
+    pub limits: VoltageLimits,
+}
+
+/// The buses of a model in their substations and voltage levels.
+pub struct Layout {
+    /// Each bus's `ConnectivityNode`.
+    pub node: Vec<String>,
+    /// Each bus's `TopologicalNode`.
+    pub tnode: Vec<String>,
+    /// The terminal of each bus's busbar.
+    pub busbar_terminal: Vec<String>,
+    /// The voltage levels whose buses differ in their limits, and the buses in
+    /// them, which have `VoltageLimit`s of their own.
+    pub own_limits: (usize, Vec<usize>),
+    bv: Vec<String>,
+    vl: Vec<String>,
+    substation: Vec<String>,
+    area: Vec<String>,
+}
+
+impl Layout {
+    /// The regions, base voltages, substations, voltage levels and busbars of
+    /// `buses`. `group` has the first bus of each bus's substation, and
+    /// `station` the name of the substation whose first bus it is given.
+    /// `area_name` names an area by its number.
+    pub fn build(
+        b: &mut Builder,
+        region_name: &str,
+        buses: &[Bus],
+        group: &[usize],
+        station: impl Fn(usize) -> String,
+        area_name: impl Fn(i64) -> String,
+    ) -> Self {
+        let n = buses.len();
+        let region = b.add("GeographicalRegion", "region", region_name);
+        let mut areas: BTreeMap<i64, String> = BTreeMap::new();
+        for bus in buses {
+            areas.entry(bus.area).or_insert_with(|| {
+                let id = b.add(
+                    "SubGeographicalRegion",
+                    &format!("area:{}", bus.area),
+                    &area_name(bus.area),
+                );
+                b.link(&id, "SubGeographicalRegion.Region", &region);
+                id
+            });
+        }
+
+        let mut base_voltage: BTreeMap<String, String> = BTreeMap::new();
+        for bus in buses {
+            let text = kv_text(bus.kv);
+            base_voltage.entry(text.clone()).or_insert_with(|| {
+                let id = b.add("BaseVoltage", &format!("bv:{text}"), &format!("{text} kV"));
+                b.num(&id, "BaseVoltage.nominalVoltage", bus.kv);
+                id
+            });
+        }
+        let bv = |i: usize| base_voltage[&kv_text(buses[i].kv)].clone();
+
+        let mut substation: HashMap<usize, String> = HashMap::new();
+        for i in (0..n).filter(|&i| group[i] == i) {
+            let id = b.add(
+                "Substation",
+                &format!("substation:{}", buses[i].number),
+                &station(i),
+            );
+            b.link(&id, "Substation.Region", &areas[&buses[i].area]);
+            substation.insert(i, id);
+        }
+
+        // One voltage level per substation and base voltage. It holds the voltage
+        // limits its buses share; where they differ, each bus gets its own below.
+        // `None` for a level whose buses differ.
+        let mut limits: HashMap<(usize, String), Option<VoltageLimits>> = HashMap::new();
+        for i in 0..n {
+            let shared = limits
+                .entry((group[i], kv_text(buses[i].kv)))
+                .or_insert(Some(buses[i].limits));
+            if *shared != Some(buses[i].limits) {
+                *shared = None;
+            }
+        }
+        let mut level: HashMap<(usize, String), String> = HashMap::new();
+        for i in 0..n {
+            let key = (group[i], kv_text(buses[i].kv));
+            if level.contains_key(&key) {
+                continue;
+            }
+            let id = b.add(
+                "VoltageLevel",
+                &format!("level:{}:{}", buses[group[i]].number, key.1),
+                &format!("{} {} kV", station(group[i]), key.1),
+            );
+            b.link(&id, "VoltageLevel.Substation", &substation[&group[i]]);
+            b.link(&id, "VoltageLevel.BaseVoltage", &bv(i));
+            let (high, low) = limits[&key].unwrap_or_default();
+            if let Some(high) = high {
+                b.num(&id, "VoltageLevel.highVoltageLimit", high);
+            }
+            if let Some(low) = low {
+                b.num(&id, "VoltageLevel.lowVoltageLimit", low);
+            }
+            level.insert(key, id);
+        }
+        let vl = |i: usize| level[&(group[i], kv_text(buses[i].kv))].clone();
+
+        // Buses as busbars, nodes and topological nodes.
+        let mut layout = Self {
+            node: Vec::with_capacity(n),
+            tnode: Vec::with_capacity(n),
+            busbar_terminal: Vec::with_capacity(n),
+            own_limits: (0, Vec::new()),
+            bv: (0..n).map(bv).collect(),
+            vl: (0..n).map(vl).collect(),
+            substation: group.iter().map(|g| substation[g].clone()).collect(),
+            area: buses.iter().map(|b| areas[&b.area].clone()).collect(),
+        };
+        for (i, of) in buses.iter().enumerate() {
+            let key = format!("bus:{}", of.number);
+            let (cn, tn, t) = bus(
+                b,
+                &key,
+                &of.name,
+                Some(&of.description),
+                &layout.vl[i],
+                &layout.bv[i],
+            );
+            layout.node.push(cn);
+            layout.tnode.push(tn);
+            layout.busbar_terminal.push(t);
+        }
+
+        let own: Vec<usize> = (0..n)
+            .filter(|&i| limits[&(group[i], kv_text(buses[i].kv))].is_none())
+            .collect();
+        if !own.is_empty() {
+            let types = voltage_limit_types(b);
+            for &i in &own {
+                voltage_limits(
+                    b,
+                    &format!("bus:{}:limits", buses[i].number),
+                    &format!("{} limits", buses[i].name),
+                    &layout.busbar_terminal[i],
+                    &types,
+                    buses[i].limits,
+                );
+            }
+        }
+        layout.own_limits = (limits.values().filter(|l| l.is_none()).count(), own);
+        layout
+    }
+
+    /// The `BaseVoltage` of bus `i`.
+    pub fn bv(&self, i: usize) -> &str {
+        &self.bv[i]
+    }
+
+    /// The `VoltageLevel` of bus `i`.
+    pub fn vl(&self, i: usize) -> &str {
+        &self.vl[i]
+    }
+
+    /// The `Substation` of bus `i`.
+    pub fn substation(&self, i: usize) -> &str {
+        &self.substation[i]
+    }
+
+    /// The `SubGeographicalRegion` of bus `i`.
+    pub fn area(&self, i: usize) -> &str {
+        &self.area[i]
+    }
 }
 
 /// A bus: its `ConnectivityNode`, its `TopologicalNode` and a `BusbarSection`
@@ -155,6 +364,187 @@ pub fn branch_end(b: &mut Builder, end: &End, sv: &mut SvState) -> (String, Stri
     (cn, tn)
 }
 
+/// The series and shunt values of a branch or a transformer end, in ohms and
+/// siemens.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Impedance {
+    pub r: f64,
+    pub x: f64,
+    pub g: f64,
+    pub b: f64,
+}
+
+/// The class of a branch that is no transformer. CGMES has no negative
+/// impedances on lines: without shunt admittance a negative resistance makes an
+/// equivalent, and a negative reactance a series capacitor.
+pub fn branch_class(z: &Impedance) -> &'static str {
+    if z.g != 0.0 || z.b != 0.0 {
+        "ACLineSegment"
+    } else if z.r < 0.0 {
+        "EquivalentBranch"
+    } else if z.x < 0.0 {
+        "SeriesCompensator"
+    } else {
+        "ACLineSegment"
+    }
+}
+
+/// The values of the branch `id` of [`branch_class`], its base voltage `bv`,
+/// and a `Line` of its own in `region` to hold it.
+pub fn branch_values(
+    b: &mut Builder,
+    id: &str,
+    (key, name): (&str, &str),
+    z: &Impedance,
+    bv: &str,
+    region: &str,
+) {
+    b.link(id, "ConductingEquipment.BaseVoltage", bv);
+    let class = branch_class(z);
+    b.num(id, &format!("{class}.r"), z.r);
+    b.num(id, &format!("{class}.x"), z.x);
+    if class == "ACLineSegment" {
+        b.num(id, "ACLineSegment.bch", z.b);
+        b.num(id, "ACLineSegment.gch", z.g);
+        b.num(id, "Conductor.length", 0.0);
+    }
+    let line = b.add("Line", &format!("{key}:line"), name);
+    b.link(&line, "Line.Region", region);
+    b.link(id, "Equipment.EquipmentContainer", &line);
+}
+
+/// A winding of the transformer `of`, its end `n`, rated `u` kV.
+pub fn transformer_end(
+    b: &mut Builder,
+    (key, name): (&str, &str),
+    of: &str,
+    n: usize,
+    terminal: &str,
+    bv: &str,
+    u: f64,
+) -> String {
+    let id = b.add(
+        "PowerTransformerEnd",
+        &format!("{key}:end{n}"),
+        &format!("{name} {n}"),
+    );
+    b.link(&id, "PowerTransformerEnd.PowerTransformer", of);
+    b.link(&id, "TransformerEnd.Terminal", terminal);
+    b.link(&id, "TransformerEnd.BaseVoltage", bv);
+    b.int(&id, "TransformerEnd.endNumber", n as i64);
+    b.num(&id, "PowerTransformerEnd.ratedU", u);
+    b.value(
+        &id,
+        "PowerTransformerEnd.connectionKind",
+        "WindingConnection.Y",
+    );
+    b.int(&id, "PowerTransformerEnd.phaseAngleClock", 0);
+    id
+}
+
+/// The impedance of a transformer end.
+pub fn end_values(b: &mut Builder, end: &str, z: &Impedance) {
+    b.num(end, "PowerTransformerEnd.r", z.r);
+    b.num(end, "PowerTransformerEnd.x", z.x);
+    b.num(end, "PowerTransformerEnd.b", z.b);
+    b.num(end, "PowerTransformerEnd.g", z.g);
+}
+
+/// The steps of a tap changer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Steps {
+    pub low: i64,
+    pub high: i64,
+    pub neutral: i64,
+    pub at: i64,
+}
+
+/// A `PhaseTapChangerLinear` on `end`, whose neutral voltage is `u` kV and
+/// whose reactance is `x` at every step: the shift moves none.
+#[allow(clippy::too_many_arguments)]
+pub fn phase_changer(
+    b: &mut Builder,
+    (key, name): (&str, &str),
+    end: &str,
+    u: f64,
+    x: f64,
+    steps: Steps,
+    degrees: f64,
+    sv: &mut SvState,
+) -> String {
+    let id = b.add("PhaseTapChangerLinear", &format!("{key}:shift"), name);
+    b.link(&id, "PhaseTapChanger.TransformerEnd", end);
+    tap_steps(b, &id, u, steps);
+    b.flag(&id, "TapChanger.ltcFlag", false);
+    b.num(
+        &id,
+        "PhaseTapChangerLinear.stepPhaseShiftIncrement",
+        degrees,
+    );
+    b.num(&id, "PhaseTapChangerLinear.xMin", x);
+    b.num(&id, "PhaseTapChangerLinear.xMax", x);
+    b.num(&id, "TapChanger.step", steps.at as f64);
+    b.flag(&id, "TapChanger.controlEnabled", false);
+    sv.taps.push((id.clone(), steps.at));
+    id
+}
+
+fn tap_steps(b: &mut Builder, id: &str, u: f64, steps: Steps) {
+    b.int(id, "TapChanger.lowStep", steps.low);
+    b.int(id, "TapChanger.highStep", steps.high);
+    b.int(id, "TapChanger.neutralStep", steps.neutral);
+    b.int(id, "TapChanger.normalStep", steps.at);
+    b.num(id, "TapChanger.neutralU", u);
+}
+
+/// One step either way of `degrees`, set at `degrees`: a range whose largest
+/// angle is the shift's own, which a reader scaling the reactance by the angle
+/// (as gridoxide does between xMin and xMax) then leaves at its end's.
+pub fn fixed_shift(degrees: f64) -> (Steps, f64) {
+    let steps = Steps {
+        low: -1,
+        high: 1,
+        neutral: 0,
+        at: degrees.signum() as i64,
+    };
+    (steps, degrees.abs())
+}
+
+/// The current limits at `terminal`, end `k` of the branch, from apparent
+/// powers at `kv`: the first of `rates` permanent, the others for a time, each
+/// only where it is above the one before it.
+pub fn ratings(
+    b: &mut Builder,
+    (key, name): (&str, &str),
+    k: usize,
+    terminal: &str,
+    kv: f64,
+    rates: [(f64, Option<&String>, &str); 3],
+) {
+    let mut set: Option<String> = None;
+    let mut below = 0.0f64;
+    for (mva, kind, label) in rates {
+        let Some(kind) = kind else { continue };
+        if !positive(mva) || mva <= below {
+            continue;
+        }
+        below = mva;
+        let set = set
+            .get_or_insert_with(|| {
+                limit_set(
+                    b,
+                    &format!("{key}:limits{k}"),
+                    &format!("{name} limits"),
+                    terminal,
+                )
+            })
+            .clone();
+        let amps = mva * 1e3 / (3f64.sqrt() * kv);
+        let key = format!("{key}:limits{k}:{label}");
+        current_limit(b, &key, label, &set, kind, amps);
+    }
+}
+
 /// An operational limit type: the permanent limit, or a temporary one of
 /// `duration` seconds.
 pub fn limit_type(b: &mut Builder, name: &str, duration: Option<f64>) -> String {
@@ -254,6 +644,119 @@ pub fn machine_kind(pmin: f64, pmax: f64, p: f64) -> (&'static str, &'static str
     }
 }
 
+/// A control holding the voltage at `terminal` at `kv`.
+pub fn voltage_control(b: &mut Builder, key: &str, name: &str, terminal: &str, kv: f64) -> String {
+    let id = b.add("RegulatingControl", key, name);
+    b.value(
+        &id,
+        "RegulatingControl.mode",
+        "RegulatingControlModeKind.voltage",
+    );
+    b.link(&id, "RegulatingControl.Terminal", terminal);
+    b.flag(&id, "RegulatingControl.enabled", true);
+    b.flag(&id, "RegulatingControl.discrete", false);
+    b.num(&id, "RegulatingControl.targetValue", kv);
+    b.value(
+        &id,
+        "RegulatingControl.targetValueUnitMultiplier",
+        "UnitMultiplier.k",
+    );
+    id
+}
+
+/// A load of `p` and `q` at one bus, or, as CGMES has no negative loads, an
+/// `EquivalentInjection` for it.
+pub fn load(b: &mut Builder, key: &str, name: &str, vl: &str, p: f64, q: f64) -> String {
+    let id = if p < 0.0 || q < 0.0 {
+        let id = b.add("EquivalentInjection", key, name);
+        b.num(&id, "EquivalentInjection.p", p);
+        b.num(&id, "EquivalentInjection.q", q);
+        b.flag(&id, "EquivalentInjection.regulationCapability", false);
+        b.flag(&id, "EquivalentInjection.regulationStatus", false);
+        id
+    } else {
+        let id = b.add("EnergyConsumer", key, name);
+        b.num(&id, "EnergyConsumer.p", p);
+        b.num(&id, "EnergyConsumer.q", q);
+        id
+    };
+    b.link(&id, "Equipment.EquipmentContainer", vl);
+    b.flag(&id, "Equipment.inService", true);
+    id
+}
+
+/// A shunt of up to `maximum` equal sections, `g` and `b` siemens each, with
+/// `sections` of them in.
+#[allow(clippy::too_many_arguments)]
+pub fn linear_shunt(
+    builder: &mut Builder,
+    key: &str,
+    name: &str,
+    vl: &str,
+    kv: f64,
+    (g, b): (f64, f64),
+    maximum: i64,
+    sections: i64,
+) -> String {
+    let id = builder.add("LinearShuntCompensator", key, name);
+    builder.link(&id, "Equipment.EquipmentContainer", vl);
+    builder.flag(&id, "Equipment.inService", true);
+    builder.num(&id, "LinearShuntCompensator.bPerSection", b);
+    builder.num(&id, "LinearShuntCompensator.gPerSection", g);
+    shunt_sections(builder, &id, kv, maximum, sections);
+    id
+}
+
+/// How many sections a shunt has, and how many of them are in.
+pub fn shunt_sections(b: &mut Builder, id: &str, kv: f64, maximum: i64, sections: i64) {
+    b.int(id, "ShuntCompensator.maximumSections", maximum);
+    b.int(id, "ShuntCompensator.normalSections", sections);
+    b.num(id, "ShuntCompensator.nomU", kv);
+    b.num(id, "ShuntCompensator.sections", sections as f64);
+    b.flag(id, "RegulatingCondEq.controlEnabled", false);
+}
+
+/// The topological islands of `buses`, joined where `joins` says, without the
+/// `isolated` ones, each with the first of its `references` as its angle
+/// reference. Returns the references beyond an island's first and the islands
+/// without one.
+pub fn islands(
+    b: &mut Builder,
+    numbers: &[u64],
+    tnode: &[String],
+    joins: impl Iterator<Item = (usize, usize)>,
+    isolated: &[bool],
+    references: &[bool],
+) -> (usize, usize) {
+    let n = numbers.len();
+    let mut sets = UnionFind::new(n);
+    for (from, to) in joins {
+        sets.union(from, to);
+    }
+    let mut members: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for i in (0..n).filter(|&i| !isolated[i]) {
+        members.entry(sets.find(i)).or_default().push(i);
+    }
+    let (mut extra, mut without) = (0, 0);
+    for (root, buses) in &members {
+        let id = b.add(
+            "TopologicalIsland",
+            &format!("island:{}", numbers[*root]),
+            &format!("Island {}", numbers[*root]),
+        );
+        for &i in buses {
+            b.link(&id, "TopologicalIsland.TopologicalNodes", &tnode[i]);
+        }
+        let mut refs = buses.iter().filter(|&&i| references[i]);
+        match refs.next() {
+            Some(&r) => b.link(&id, "TopologicalIsland.AngleRefTopologicalNode", &tnode[r]),
+            None => without += 1,
+        }
+        extra += refs.count();
+    }
+    (extra, without)
+}
+
 /// What the SV holds, gathered while the equipment is built.
 #[derive(Default)]
 pub struct SvState {
@@ -265,8 +768,8 @@ pub struct SvState {
     pub status: Vec<(String, bool)>,
     /// Phase tap changers, at their step.
     pub taps: Vec<(String, i64)>,
-    /// Shunt compensators, each with its one section.
-    pub sections: Vec<String>,
+    /// Shunt compensators, with the sections that are in.
+    pub sections: Vec<(String, i64)>,
     /// Switches, open.
     pub switches: Vec<(String, bool)>,
 }
@@ -300,14 +803,14 @@ impl SvState {
             b.link(&id, "SvSwitch.Switch", &sw);
             b.flag(&id, "SvSwitch.open", open);
         }
-        for sc in self.sections {
+        for (sc, sections) in self.sections {
             let id = b.add(
                 "SvShuntCompensatorSections",
                 &format!("sv sections:{sc}"),
                 "",
             );
             b.link(&id, "SvShuntCompensatorSections.ShuntCompensator", &sc);
-            b.num(&id, "SvShuntCompensatorSections.sections", 1.0);
+            b.num(&id, "SvShuntCompensatorSections.sections", sections as f64);
         }
     }
 }
