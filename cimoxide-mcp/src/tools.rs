@@ -168,11 +168,11 @@ pub fn definitions() -> Value {
         {
             "name": "convert",
             "title": "Convert a MATPOWER, UCTE-DEF or PSS/E file to CGMES",
-            "description": "Convert a MATPOWER case (`.m`), a UCTE-DEF file (`.uct`) or a PSS/E file (`.raw`, versions 32, 33 and 35) to CGMES 3.0 and write its profiles (EQ, SSH, TP, and SV from \
+            "description": "Convert a MATPOWER case (`.m`), a UCTE-DEF file (`.uct`) or a PSS/E file (`.raw`, versions 32, 33 and 35, or `.rawx`) to CGMES 3.0 and write its profiles (EQ, SSH, TP, and SV from \
     MATPOWER and PSS/E, which hold a state) into a directory, a model set of its own that every other tool then reads by `path`. Returns the files written \
     and the notes: what the conversion invented, assumed or left out (substations it grouped, breakers it added, data CGMES has no place for).",
             "inputSchema": { "type": "object", "properties": {
-                "source": { "type": "string", "description": "The `.m`, `.uct` or `.raw` file, relative to the workspace." },
+                "source": { "type": "string", "description": "The `.m`, `.uct`, `.raw` or `.rawx` file, relative to the workspace." },
                 "output": { "type": "string", "description": "Directory to write into, relative to the workspace and inside it. Default: one named after the source, beside it (`grids/case14.m` → `grids/case14/`)." },
                 "breakers": { "type": "boolean", "description": "A breaker at each end of each branch, so a branch can be switched (default true)." },
                 "name_grouping": { "type": "boolean", "description": "MATPOWER and PSS/E: buses whose names differ only in a trailing number, and which a branch joins, in one substation (default true)." },
@@ -1146,13 +1146,13 @@ fn deliver(
 /// A MATPOWER, UCTE-DEF or PSS/E file converted to CGMES, its profiles written into a
 /// directory of their own.
 fn convert(session: &mut Session, args: &Value) -> Result<String, String> {
-    let source =
-        str_arg(args, "source").ok_or("`source` is required: a `.m`, `.uct` or `.raw` file")?;
+    let source = str_arg(args, "source")
+        .ok_or("`source` is required: a `.m`, `.uct`, `.raw` or `.rawx` file")?;
     let path = session.resolve(Some(source));
     let shown = session.relative(&path);
     let Some(format) = cimimport::Format::of(&shown) else {
         return Err(format!(
-            "{shown} is no MATPOWER case (`.m`), UCTE-DEF file (`.uct`) or PSS/E file (`.raw`)"
+            "{shown} is no MATPOWER case (`.m`), UCTE-DEF file (`.uct`) or PSS/E file (`.raw`, `.rawx`)"
         ));
     };
     if !path.is_file() {

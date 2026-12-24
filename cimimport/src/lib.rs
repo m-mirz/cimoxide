@@ -92,7 +92,8 @@ pub fn ucte(file_name: &str, bytes: &[u8], options: &Options) -> Result<Converte
 
 /// Converts the PSS/E power flow data `bytes`, read from the file `file_name`,
 /// whose stem names the model's files. Bytes, not text: the names in them are
-/// in whatever encoding the writer used.
+/// in whatever encoding the writer used. Whether they are `.raw` or `.rawx` is
+/// told by the bytes too.
 pub fn psse(file_name: &str, bytes: &[u8], options: &Options) -> Result<Converted, PsseError> {
     let case = psse::parse::parse(bytes)?;
     psse::map::convert(&case, stem(file_name), options)
@@ -105,7 +106,7 @@ pub enum Format {
     Matpower,
     /// A UCTE-DEF file, `.uct`.
     Ucte,
-    /// PSS/E power flow data, `.raw`.
+    /// PSS/E power flow data, `.raw` or `.rawx`.
     Psse,
 }
 
@@ -117,7 +118,7 @@ impl Format {
             Some(Self::Matpower)
         } else if name.ends_with(".uct") {
             Some(Self::Ucte)
-        } else if name.ends_with(".raw") {
+        } else if name.ends_with(".raw") || name.ends_with(".rawx") {
             Some(Self::Psse)
         } else {
             None

@@ -12,7 +12,7 @@ use cimimport::psse::parse::{self, Case};
 use cimimport::{Converted, Options, PsseError};
 use cimmodel::{CimDataset, Element};
 
-const FILES: [&str; 10] = [
+const FILES: [&str; 11] = [
     "IEEE_30_bus.raw",
     "illinois/literature-based/IEEE 39 bus.RAW",
     "illinois/literature-based/IEEE300Bus.raw",
@@ -23,6 +23,7 @@ const FILES: [&str; 10] = [
     "ThreeMIB_T3W_phase.raw",
     "SwitchedShunt.raw",
     "remoteControl.raw",
+    "IEEE_14_bus_rev35.rawx",
 ];
 
 fn read(name: &str) -> Vec<u8> {
@@ -1809,6 +1810,142 @@ fn version_35_has_switches_between_buses() {
     assert_eq!(q.get_str("IdentifiedObject.name"), Some("Q1"));
     assert_eq!(q.get_bool("Switch.open"), Some(true));
     assert_eq!(q.get_bool("Switch.normalOpen"), Some(false));
+}
+
+/// The same grid in both formats, with every kind of table that is read.
+#[test]
+fn rawx_is_version_35_as_json() {
+    let raw = "0,100,35,0,1,50\nTWICE\nTHE SAME\nGENERAL, THRSHZ=0.0001\n0 / SYSTEM\n\
+        1,'A',110,3,1,1,1,1.02,0,1.1,0.9,1.15,0.85\n2,'B',110,1,1,1,1,0.98,-3\n\
+        3,'C',20,2,1,1,1,1.01,-2\n4,'D',110,1,2,1,1,0.99,-4\n5,'E',110,1,2,1,1,0.99,-4\n0 /BUS\n\
+        2,'1',1,1,1,30,10,1,2,3,4,1,1,0,5,1,1,'V'\n0 /LOAD\n\
+        4,'1',1,0.5,-12\n0 /FIXED SHUNT\n\
+        1,'1',50,10,99,-99,1.02,0,0,100,0.01,0.2,0,0,1,1,100,80,10,0,1,0.5,2,0.5\n\
+        3,'G',10,1,9,-9,1.01,0,0,20,0,1,0,0,1,1,100,15,0,0,1,1\n0 /GENERATOR\n\
+        1,2,'1',0.01,0.1,0.02,'L12',100,110,120,0,0,0,0,0,0,0,0,0,0,0,0,0,1\n\
+        2,4,'1',0.01,0.1,0.02,'',90\n0 /BRANCH\n\
+        4,5,'1',0.0001,0,0,0,0,0,0,0,0,0,0,0,0,1,1,1,3,'Q45'\n0 / SWITCHES\n\
+        2,3,0,'1',1,1,1,0,0,2,'T23',1,1,1\n0.005,0.12,100\n\
+        1.01,110,0,40,45,50,0,0,0,0,0,0,0,0,0,1,2,0,1.1,0.9,1.02,0.98,17,1\n1,20\n\
+        1,2,3,'3',1,1,1,0,0,2,'T123',1,1,1\n0,0.1,100,0,0.2,100,0,0.15,100,1,0\n\
+        1,110,0,30\n1,110,0,31\n1,20,0,32\n0 /TRANSFORMER\n\
+        1,1,-5,1,'NORTH'\n2,0,5,1,'SOUTH'\n0 /AREA\n\
+        'LCC',1,5,20,100,0,0,0.1,'I'\n1,1,20,10,0,5,110,0.4,1,1.1,0.9,0.0125\n\
+        4,1,20,15,0,5,110,0.4,1,1.1,0.9,0.0125\n0 /LCC\n\
+        'VSC',1,0.5,1,1\n1,1,1,100,1,10,0.1,5,50,0,1,30,-30,0,0,100\n\
+        4,2,2,-10,0.99,10,0.1,5,50,0,1,30,-30,0,0,90\n0 /VSC\n\
+        1,0.9,1.1,0,1,1,0,1.1,1.2,0,0,0,0\n0 /CORRECTION\n\
+        'MT',2,2,1,1,1,0,0\n1,1,20,10,0,5,110,0.4,1,1.1,0.9,0.0125,100\n\
+        4,1,20,15,0,5,110,0.4,1,1.1,0.9,0.0125,-10\n1,1,1,1,'N1',0,0,1\n2,4,1,1,'N2',0,0,1\n\
+        1,2,'1',1,4,0\n0 /MULTI-TERMINAL\n\
+        1,4,'&1',1,2\n0 /MULTI-SECTION\n1,'Z'\n0 /ZONE\n1,2,'1',5\n0 /TRANSFER\n1,'O'\n0 /OWNER\n\
+        'SVC',2,0,1,0,0,0.98,40,9999,0.9,1.1,1,0,0.05,100,1,0,0,0,0,0,''\n0 /FACTS\n\
+        5,'1',1,0,1,1.05,0.95,0,0,100,'',10,1,2,10\n0 /SWITCHED SHUNT\n0 /GNE\n\
+        4,'1',1,1,0,2,1,1,1,2,15,0,1,12,1,1,1,1,1,0,0.076,3.124,0.0085,0.0915\n0 /INDUCTION\n\
+        1,'NORTH',50.5,8.5,0.1\n1,'N1',1,1,1,0\n2,'N2',2,1,1,0\n0 /NODE\n1,2,'1','CB',2,1,1\n0 /SWITCH\n\
+        1,1,'M','1'\n0 /TERMINAL\n0 /SUBSTATION\nQ\n";
+    let rawx = r#"{"general": {"version": "35.5"}, "network": {
+        "caseid": {"fields": ["title1", "title2", "ic", "sbase", "rev"], "data": ["TWICE", "THE SAME", 0, 1.0E+02, 35]},
+        "rating": {"fields": ["irate", "name", "desc"], "data": [[1, "RATE1", "A"]]},
+        "bus": {"fields": ["ibus", "name", "baskv", "ide", "area", "zone", "owner", "vm", "va", "nvhi", "nvlo", "evhi", "evlo"], "data": [
+            [1, "A", 110, 3, 1, 1, 1, 1.02, 0, 1.1, 0.9, 1.15, 0.85], [2, "B", 110, 1, 1, 1, 1, 0.98, -3, null, null, null, null],
+            [3, "C", 20, 2, 1, 1, 1, 1.01, -2], [4, "D", 110, 1, 2, 1, 1, 0.99, -4], [5, "E", 110, 1, 2, 1, 1, 0.99, -4]]},
+        "load": {"fields": ["ibus", "loadid", "pl", "ql", "ip", "iq", "yp", "yq", "dgenm", "dgenp", "dgenq", "name"], "data": [[2, "1", 30, 10, 1, 2, 3, 4, 1, 5, 1, "x"]]},
+        "fixshunt": {"fields": ["ibus", "shntid", "gl", "bl"], "data": [[4, "1", 0.5, -12]]},
+        "generator": {"fields": ["ibus", "machid", "pg", "qg", "qt", "qb", "vs", "mbase", "zr", "zx", "pt", "pb", "o1", "f1", "o2", "f2"], "data": [
+            [1, "1", 50, 10, 99, -99, 1.02, 100, 0.01, 0.2, 80, 10, 1, 0.5, 2, 0.5], [3, "G", 10, 1, 9, -9, 1.01, 20, 0, 1, 15, 0, 1, 1, 0, 1]]},
+        "acline": {"fields": ["ibus", "jbus", "ckt", "rpu", "xpu", "bpu", "name", "rate1", "rate2", "rate3", "stat"], "data": [
+            [1, 2, "1", 0.01, 0.1, 0.02, "L12", 100, 110, 120, 1], [2, 4, "1", 0.01, 0.1, 0.02, "", 90, null, null, 1]]},
+        "sysswd": {"fields": ["ibus", "jbus", "ckt", "xpu", "stat", "nstat", "stype", "name"], "data": [[4, 5, "1", 0.0001, 1, 1, 3, "Q45"]]},
+        "transformer": {"fields": ["ibus", "jbus", "kbus", "ckt", "cw", "cz", "cm", "name", "stat", "r1_2", "x1_2", "sbase1_2", "r2_3", "x2_3", "sbase2_3", "r3_1", "x3_1", "sbase3_1",
+            "windv1", "nomv1", "ang1", "wdg1rate1", "wdg1rate2", "wdg1rate3", "cod1", "cont1", "rma1", "rmi1", "vma1", "vmi1", "ntp1", "tab1", "windv2", "nomv2", "wdg2rate1", "windv3", "nomv3", "wdg3rate1"], "data": [
+            [2, 3, 0, "1", 1, 1, 1, "T23", 1, 0.005, 0.12, 100, null, null, null, null, null, null, 1.01, 110, 0, 40, 45, 50, 1, 2, 1.1, 0.9, 1.02, 0.98, 17, 1, 1, 20],
+            [1, 2, 3, "3", 1, 1, 1, "T123", 1, 0, 0.1, 100, 0, 0.2, 100, 0, 0.15, 100, 1, 110, 0, 30, null, null, null, null, null, null, null, null, null, null, 1, 110, 31, 1, 20, 32]]},
+        "area": {"fields": ["iarea", "isw", "pdes", "ptol", "arname"], "data": [[1, 1, -5, 1, "NORTH"], [2, 0, 5, 1, "SOUTH"]]},
+        "twotermdc": {"fields": ["name", "mdc", "rdc", "setvl", "vschd", "ipr", "nbr", "anmxr", "anmnr", "rcr", "xcr", "ebasr", "trr", "tapr", "tmxr", "tmnr", "stpr", "ipi", "nbi", "anmxi", "anmni", "rci", "xci", "ebasi", "tri", "tapi", "tmxi", "tmni", "stpi"],
+            "data": [["LCC", 1, 5, 20, 100, 1, 1, 20, 10, 0, 5, 110, 0.4, 1, 1.1, 0.9, 0.0125, 4, 1, 20, 15, 0, 5, 110, 0.4, 1, 1.1, 0.9, 0.0125]]},
+        "vscdc": {"fields": ["name", "mdc", "rdc", "ibus1", "type1", "mode1", "dcset1", "acset1", "aloss1", "bloss1", "minloss1", "smax1", "maxq1", "minq1", "rmpct1", "ibus2", "type2", "mode2", "dcset2", "acset2", "aloss2", "bloss2", "minloss2", "smax2", "maxq2", "minq2", "rmpct2"],
+            "data": [["VSC", 1, 0.5, 1, 1, 1, 100, 1, 10, 0.1, 5, 50, 30, -30, 100, 4, 2, 2, -10, 0.99, 10, 0.1, 5, 50, 30, -30, 90]]},
+        "impcor": {"fields": ["itable", "tap", "refact", "imfact"], "data": [[1, 0.9, 1.1, 0], [1, 1, 1, 0], [1, 1.1, 1.2, 0]]},
+        "ntermdc": {"fields": ["name", "nconv", "ndcbs", "ndcln", "mdc", "vconv"], "data": [["MT", 2, 2, 1, 1, 1]]},
+        "ntermdcconv": {"fields": ["name", "ib", "n", "angmx", "angmn", "rc", "xc", "ebas", "tr", "tap", "tpmx", "tpmn", "tstp", "setvl"], "data": [
+            ["MT", 1, 1, 20, 10, 0, 5, 110, 0.4, 1, 1.1, 0.9, 0.0125, 100], ["MT", 4, 1, 20, 15, 0, 5, 110, 0.4, 1, 1.1, 0.9, 0.0125, -10]]},
+        "ntermdcbus": {"fields": ["name", "idc", "ib", "area", "zone", "dcname", "idc2"], "data": [["MT", 1, 1, 1, 1, "N1", 0], ["MT", 2, 4, 1, 1, "N2", 0]]},
+        "ntermdclink": {"fields": ["name", "idc", "jdc", "dcckt", "met", "rdc", "ldc"], "data": [["MT", 1, 2, "1", 1, 4, 0]]},
+        "msline": {"fields": ["ibus", "jbus", "mslid", "met", "dum1"], "data": [[1, 4, "&1", 1, 2]]},
+        "zone": {"fields": ["izone", "zoname"], "data": [[1, "Z"]]},
+        "iatrans": {"fields": ["arfrom", "arto", "trid", "ptran"], "data": [[1, 2, "1", 5]]},
+        "owner": {"fields": ["iowner", "owname"], "data": [[1, "O"]]},
+        "facts": {"fields": ["name", "ibus", "jbus", "mode", "vset", "shmx", "fcreg"], "data": [["SVC", 2, 0, 1, 0.98, 40, 0]]},
+        "swshunt": {"fields": ["ibus", "shntid", "modsw", "adjm", "stat", "vswhi", "vswlo", "swreg", "binit", "name", "s1", "n1", "b1"], "data": [[5, "1", 1, 0, 1, 1.05, 0.95, 0, 10, "S", 1, 2, 10]]},
+        "gne": {"fields": ["name", "model", "nterm"], "data": []},
+        "indmach": {"fields": ["ibus", "imid", "name", "bc", "mbase", "ratekv", "pcode", "pset", "xa", "xm", "r1", "x1"], "data": [[4, "1", "M", 2, 15, 0, 1, 12, 0.076, 3.124, 0.0085, 0.0915]]},
+        "sub": {"fields": ["isub", "name", "lati", "long", "srg"], "data": [[1, "NORTH", 50.5, 8.5, 0.1]]},
+        "subnode": {"fields": ["isub", "inode", "name", "ibus"], "data": [[1, 1, "N1", 1], [1, 2, "N2", 2]]},
+        "subswd": {"fields": ["isub", "inode", "jnode", "swdid"], "data": [[1, 1, 2, "1"]]}
+    }}"#;
+    let [a, b] = [raw, rawx].map(|text| {
+        let case = parse::parse(text.as_bytes()).unwrap_or_else(|e| panic!("{e}"));
+        let model = cimimport::psse("t", text.as_bytes(), &Options::default()).unwrap();
+        (case, model)
+    });
+    // Every kind of record is there, so that none is the same for being lost.
+    assert!(a.0.dc_lines.len() == 1 && a.0.vsc_lines.len() == 1);
+    assert!(a.0.multi_terminals.len() == 1 && a.0.corrections[&1].len() == 3);
+    assert!(a.0.facts.len() == 1 && a.0.induction.len() == 1 && a.0.substations.len() == 1);
+    assert!(a.0.switched_shunts.len() == 1 && a.0.switches.len() == 1);
+    assert_eq!(a.1.notes, b.1.notes);
+    assert_eq!(a.1.files, b.1.files);
+}
+
+#[test]
+fn what_rawx_cannot_say_is_an_error() {
+    let of = |network: &str| {
+        let text = format!(
+            r#"{{"network": {{"caseid": {{"fields": ["ic", "sbase", "rev"], "data": [0, 100, 35]}}, {network}}}}}"#
+        );
+        parse::parse(text.as_bytes())
+    };
+    let error = |network: &str| of(network).expect_err("it is read").to_string();
+    let bus = |columns: &str, row: &str| {
+        error(&format!(
+            r#""bus": {{"fields": [{columns}], "data": [[1], [{row}]]}}"#
+        ))
+    };
+    assert_eq!(
+        bus(r#""ibus", "vm""#, r#"2, "high""#),
+        "row 2, bus data: column vm is no number: high"
+    );
+    assert!(bus(r#""ibus", "vm""#, "null, 1").contains("column ibus has no bus number"));
+    assert!(bus(r#""ibus""#, "2, 1").contains("2 value(s) in row 2 and 1 column(s)"));
+    assert!(bus(r#""ibus", "vm""#, "2, [1]").contains("column vm is no value"));
+    // What is not known is counted.
+    let case = of(
+        r#""bus": {"fields": ["ibus"], "data": [[1]]}, "new": {"fields": ["a"], "data": [[1], [2]]}"#,
+    );
+    assert_eq!(
+        case.unwrap().unread,
+        [("row(s) of tables that are not known", 2)]
+    );
+
+    // One column may stand for all ratings, with others after it.
+    let case = of(
+        r#""bus": {"fields": ["ibus"], "data": [[1], [2]]}, "acline":
+        {"fields": ["ibus", "jbus", "ckt", "rsetnam", "stat"], "data": [[1, 2, "1", 70, 80, 90, 0]]}"#,
+    );
+    let branch = &case.unwrap().branches[0];
+    assert!(branch.rates == [70.0, 80.0, 90.0] && !branch.on);
+    // The header needs no more than the version.
+    let least = r#"{"network": {"caseid": {"fields": ["rev"], "data": [35]},
+        "bus": {"fields": ["ibus"], "data": [[1]]}}}"#;
+    assert_eq!(parse::parse(least.as_bytes()).unwrap().base_mva, 100.0);
+
+    let error = |text: &str| parse::parse(text.as_bytes()).unwrap_err().to_string();
+    assert!(error("{").contains("no JSON"));
+    assert!(error("{}").contains("without a network"));
+    let version =
+        r#"{"network": {"caseid": {"fields": ["ic", "sbase", "rev"], "data": [0, 100, 36]}}}"#;
+    assert!(error(version).contains("version 36"));
 }
 
 #[test]

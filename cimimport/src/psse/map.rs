@@ -514,8 +514,8 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
             .collect::<Result<Vec<_>, _>>()?;
         if at.iter().collect::<HashSet<_>>().len() < at.len() {
             return Err(PsseError::Unsupported(format!(
-                "line {}: a transformer with two windings at one bus",
-                t.line
+                "{}: a transformer with two windings at one bus",
+                t.place
             )));
         }
         // Of three windings one may be out alone: 2 and 3 by their number, 1

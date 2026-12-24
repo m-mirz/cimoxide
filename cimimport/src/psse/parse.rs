@@ -1,4 +1,5 @@
-//! Reading a PSS/E `.raw` file: the records as written, nothing converted.
+//! Reading a PSS/E `.raw` file: the records as written, nothing converted. A
+//! `.rawx` file is brought to the same records first ([`super::rawx`]).
 //!
 //! A file is a header, two title lines and one section after another, each
 //! ended by a record of a lone `0`. Sections are told apart by their place, not
@@ -12,8 +13,10 @@
 //! column numbers. Version 34 is close to 35, but no file was at hand to test
 //! it with, so it is refused as every other version is, rather than misread.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
+
+use super::rawx;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum PsseError {
@@ -23,7 +26,8 @@ pub enum PsseError {
     Version(String),
     /// A record that does not hold what its section asks for.
     Parse {
-        line: usize,
+        /// `line 12`, or `row 3` of a table.
+        place: String,
         section: &'static str,
         message: String,
     },
@@ -45,10 +49,10 @@ impl fmt::Display for PsseError {
                 "PSS/E version {version} is not read; versions 32, 33 and 35 are"
             ),
             PsseError::Parse {
-                line,
+                place,
                 section,
                 message,
-            } => write!(f, "line {line}, {section} data: {message}"),
+            } => write!(f, "{place}, {section} data: {message}"),
             PsseError::UnknownBus { section, bus } => write!(
                 f,
                 "{section} data name bus {bus}, which bus data does not define"
@@ -62,23 +66,43 @@ impl std::error::Error for PsseError {}
 
 /// One value of a record. A default is empty and not quoted.
 #[derive(Debug, Clone, PartialEq, Default)]
-struct Field {
-    text: String,
-    quoted: bool,
+pub(super) struct Field {
+    pub(super) text: String,
+    pub(super) quoted: bool,
 }
 
 /// One line of data, split into its values.
 #[derive(Debug, Clone)]
-struct Record {
-    line: usize,
-    section: &'static str,
-    fields: Vec<Field>,
+pub(super) struct Record {
+    /// Its line, or its row where it is from a table.
+    pub(super) line: usize,
+    pub(super) section: &'static str,
+    /// The names of its columns, where it is from a table.
+    pub(super) columns: Option<&'static [&'static str]>,
+    pub(super) fields: Vec<Field>,
 }
 
 impl Record {
-    fn error(&self, message: impl Into<String>) -> PsseError {
+    fn place(&self) -> String {
+        let kind = if self.columns.is_some() {
+            "row"
+        } else {
+            "line"
+        };
+        format!("{kind} {}", self.line)
+    }
+
+    /// How column `i` is called in a message.
+    fn column(&self, i: usize) -> String {
+        match self.columns.and_then(|c| c.get(i)) {
+            Some(name) => name.to_string(),
+            None => (i + 1).to_string(),
+        }
+    }
+
+    pub(super) fn error(&self, message: impl Into<String>) -> PsseError {
         PsseError::Parse {
-            line: self.line,
+            place: self.place(),
             section: self.section,
             message: message.into(),
         }
@@ -92,7 +116,7 @@ impl Record {
     }
 
     /// The text of column `i`, without the blanks it is padded with.
-    fn text(&self, i: usize) -> String {
+    pub(super) fn text(&self, i: usize) -> String {
         self.given(i).unwrap_or_default().to_string()
     }
 
@@ -106,27 +130,27 @@ impl Record {
         };
         number(text)
             .map(Some)
-            .ok_or_else(|| self.error(format!("column {} is no number: {text}", i + 1)))
+            .ok_or_else(|| self.error(format!("column {} is no number: {text}", self.column(i))))
     }
 
     fn int(&self, i: usize, default: i64) -> Result<i64, PsseError> {
         let v = self.num(i, default as f64)?;
         if v.fract() != 0.0 || v.abs() > 1e15 {
-            return Err(self.error(format!("column {} is no whole number: {v}", i + 1)));
+            return Err(self.error(format!("column {} is no whole number: {v}", self.column(i))));
         }
         Ok(v as i64)
     }
 
     /// A bus number. The sign some columns give it is dropped: it says which
     /// end is metered, or which side a control acts on.
-    fn bus(&self, i: usize) -> Result<u64, PsseError> {
+    pub(super) fn bus(&self, i: usize) -> Result<u64, PsseError> {
         Ok(self.int(i, 0)?.unsigned_abs())
     }
 
     /// A bus number that has to be there.
     fn own_bus(&self, i: usize) -> Result<u64, PsseError> {
         match self.bus(i)? {
-            0 => Err(self.error(format!("column {} has no bus number", i + 1))),
+            0 => Err(self.error(format!("column {} has no bus number", self.column(i)))),
             bus => Ok(bus),
         }
     }
@@ -374,7 +398,8 @@ pub struct Winding {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Transformer {
-    pub line: usize,
+    /// Where it is in the file, for a message.
+    pub place: String,
     pub id: String,
     pub name: String,
     /// The codes that say what units the windings, the impedances and the
@@ -563,20 +588,36 @@ pub struct Case {
 }
 
 /// The records of a file, section by section.
-struct Reader {
-    records: std::vec::IntoIter<Record>,
-    ended: bool,
+pub(super) enum Reader {
+    /// Of a `.raw` file, whose sections follow one another.
+    Lines {
+        records: std::vec::IntoIter<Record>,
+        ended: bool,
+    },
+    /// Of a `.rawx` file: the records of each section, one after another where
+    /// it is there more than once, and the rows of tables that are not known.
+    Tables {
+        sections: HashMap<&'static str, VecDeque<Vec<Record>>>,
+        unknown: usize,
+    },
 }
 
 impl Reader {
     /// The records of the next section, without the `0` that ends it. After the
     /// end of the file every section is empty: a file may stop after any.
     fn section(&mut self, name: &'static str) -> Vec<Record> {
+        let (records, ended) = match self {
+            Self::Lines { records, ended } => (records, ended),
+            Self::Tables { sections, .. } => {
+                let of = sections.get_mut(name);
+                return of.and_then(VecDeque::pop_front).unwrap_or_default();
+            }
+        };
         let mut out = Vec::new();
-        while !self.ended {
-            match self.records.next() {
-                None => self.ended = true,
-                Some(r) if r.is_quit() => self.ended = true,
+        while !*ended {
+            match records.next() {
+                None => *ended = true,
+                Some(r) if r.is_quit() => *ended = true,
                 Some(r) if r.is_end() => break,
                 Some(mut r) => {
                     r.section = name;
@@ -604,12 +645,62 @@ fn following<const N: usize>(
     })
 }
 
+/// What a file begins with.
+pub(super) struct Header {
+    pub(super) version: i64,
+    base_mva: f64,
+    titles: [String; 2],
+}
+
+impl Header {
+    /// From the first record: IC, SBASE and REV.
+    pub(super) fn of(first: &Record, titles: [String; 2]) -> Result<Self, PsseError> {
+        let not_raw = |why: &str| PsseError::NotRaw(why.to_string());
+        let value = |i: usize| first.maybe(i).ok().flatten();
+        let change = value(0).ok_or_else(|| not_raw("its first record is no header"))?;
+        let base_mva = value(1)
+            .filter(|&v| v > 0.0)
+            .ok_or_else(|| not_raw("its first record has no system base"))?;
+        let version = match value(2) {
+            Some(v) if v.fract() == 0.0 && v > 0.0 => v as i64,
+            // Before version 31 the header has no version.
+            _ => return Err(PsseError::Version("30 or older".into())),
+        };
+        if ![32, 33, 35].contains(&version) {
+            return Err(PsseError::Version(version.to_string()));
+        }
+        if change != 0.0 {
+            return Err(PsseError::Unsupported(
+                "the file adds to a case that is already loaded (IC is not 0), and is no case of \
+                 its own"
+                    .into(),
+            ));
+        }
+        Ok(Self {
+            version,
+            base_mva,
+            titles,
+        })
+    }
+}
+
 pub fn parse(bytes: &[u8]) -> Result<Case, PsseError> {
     // Names are not always UTF-8; the rest is ASCII either way.
     let text = match std::str::from_utf8(bytes) {
         Ok(text) => text.trim_start_matches('\u{feff}').to_string(),
         Err(_) => bytes.iter().map(|&b| char::from(b)).collect(),
     };
+    // By the content, not the name: no `.raw` file begins with a brace.
+    let (header, reader) = if text.trim_start().starts_with('{') {
+        rawx::read(&text)?
+    } else {
+        lines(&text)?
+    };
+    case(header, reader)
+}
+
+/// The header and the records of a `.raw` file.
+fn lines(text: &str) -> Result<(Header, Reader), PsseError> {
     let mut lines = text
         .lines()
         .enumerate()
@@ -623,48 +714,40 @@ pub fn parse(bytes: &[u8]) -> Result<Case, PsseError> {
     let header = Record {
         line: header.0,
         section: "header",
+        columns: None,
         fields: split(header.1),
     };
-    let not_raw = |why: &str| PsseError::NotRaw(why.to_string());
-    let value = |i: usize| header.maybe(i).ok().flatten();
-    let change = value(0).ok_or_else(|| not_raw("its first record is no header"))?;
-    let base_mva = value(1)
-        .filter(|&v| v > 0.0)
-        .ok_or_else(|| not_raw("its first record has no system base"))?;
-    let version = match value(2) {
-        Some(v) if v.fract() == 0.0 && v > 0.0 => v as i64,
-        // Before version 31 the header has no version.
-        _ => return Err(PsseError::Version("30 or older".into())),
-    };
-    if ![32, 33, 35].contains(&version) {
-        return Err(PsseError::Version(version.to_string()));
-    }
-    if change != 0.0 {
-        return Err(PsseError::Unsupported(
-            "the file adds to a case that is already loaded (IC is not 0), and is no case of its own"
-                .into(),
-        ));
-    }
+    let mut header = Header::of(&header, Default::default())?;
     let mut title = || {
         lines
             .next()
             .map(|(_, line)| line.trim().to_string())
             .unwrap_or_default()
     };
-    let titles = [title(), title()];
+    header.titles = [title(), title()];
 
     let records: Vec<Record> = lines
         .map(|(line, text)| Record {
             line,
             section: "",
+            columns: None,
             fields: split(text),
         })
         .filter(|r| !r.fields.is_empty())
         .collect();
-    let mut reader = Reader {
+    let reader = Reader::Lines {
         records: records.into_iter(),
         ended: false,
     };
+    Ok((header, reader))
+}
+
+fn case(header: Header, mut reader: Reader) -> Result<Case, PsseError> {
+    let Header {
+        version,
+        base_mva,
+        titles,
+    } = header;
     let new = version >= 35;
     let mut case = Case {
         version,
@@ -798,6 +881,12 @@ pub fn parse(bytes: &[u8]) -> Result<Case, PsseError> {
         if places > 0 {
             case.unread.push(("place(s) of substations", places));
         }
+    }
+
+    if let Reader::Tables { unknown, .. } = reader
+        && unknown > 0
+    {
+        (case.unread).push(("row(s) of tables that are not known", unknown));
     }
 
     if case.buses.is_empty() {
@@ -944,7 +1033,7 @@ fn transformer(
         )
     };
     Ok(Transformer {
-        line: first.line,
+        place: first.place(),
         id: first.id(3),
         cw: code(4, 3, "CW")?,
         cz: code(5, 3, "CZ")?,

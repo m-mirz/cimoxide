@@ -14,7 +14,9 @@ fn or_die<T, E: std::fmt::Display>(result: Result<T, E>, context: &str) -> T {
 fn usage() -> ! {
     eprintln!("Usage:");
     eprintln!("  cimox import [--json] <xml-files...>");
-    eprintln!("  cimox convert <case.m | file.uct | file.raw ...> [--out <dir/>] [--zip]");
+    eprintln!(
+        "  cimox convert <case.m | file.uct | file.raw | file.rawx ...> [--out <dir/>] [--zip]"
+    );
     eprintln!(
         "                [--no-breakers] [--no-name-grouping] [--time <2026-01-01T00:00:00Z>]"
     );
