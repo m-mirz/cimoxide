@@ -8,14 +8,14 @@ Language support for ENTSO-E **CGMES** and **Network Code (NC)** RDF/XML, powere
   usually several files (EQ, SSH, SV, TP, …), so the unit of validation is a *model set*:
   every CIM XML file in the document's directory. Cross-profile findings appear on every
   file that writes the object.
+
+  ![A finding on a MicroGrid file: its squiggle, its message and rule id on hover, and the Problems panel](https://github.com/user-attachments/assets/2b9ca5b0-3331-44a4-95fb-2846f532d841)
 - **Choosing a model set** — *Choose model set files…* (in the *CIM Model* view's title, or
   the command palette), or *Use as CIM model set* on files selected in the Explorer, makes
   those files one model set, from any folders: an IGM with its boundary kept elsewhere, say,
   or some of a folder's files. They leave their folders' sets; the rest of each folder stays
   a set of its own. The status bar shows the set chosen; from there it can be changed, added
   to, or given up for folders again. The workspace remembers it, and chat reads it too.
-
-  ![A finding on a MicroGrid file: its squiggle, its message and rule id on hover, and the Problems panel](https://github.com/user-attachments/assets/2b9ca5b0-3331-44a4-95fb-2846f532d841)
 - **Hover** — a class's definition from the ENTSO-E vocabulary, inheritance chain and
   profiles, an attribute's definition, type, multiplicity and profiles, an enumeration
   value's definition, and the class and name of the object an `rdf:resource` points to.
@@ -72,11 +72,12 @@ Language support for ENTSO-E **CGMES** and **Network Code (NC)** RDF/XML, powere
   draws them, on its Geographical Locations, or laid out automatically as a schematic, every line
   horizontal, vertical or at 45°, routed round other substations, with lines that share a stretch
   (double circuits among them) drawn side by side. Substations are boxes in their highest voltage's
-  colour; lines are wider the higher their voltage (key below the drawing). Labels that would
+  colour; lines are wider the higher their voltage. Labels that would
   crowd a more important one are hidden until you zoom in (Shift with the wheel zooms faster, Ctrl and
-  Shift slower); hover anything for its name and values.
-  Select one for its voltage levels, equipment and findings, in a box over the drawing; double-click a line to open where it
-  is written. Drag to pan, or pan with the middle or right button over anything. Findings are the
+  Shift slower); hover anything for its name and values. Select a substation for its voltage levels,
+  equipment and findings, in a box over the drawing, and double-click it to see inside; double-click a
+  line to open where it is written. The line below the drawing has the key to the colours, what the grid
+  holds and its findings. Drag to pan, or pan with the middle or right button over anything. Findings are the
   *CIM Model* view's to show, not the drawing's.
 - **Detailed view** — the whole grid on one page with its substations drawn out (busbars, breakers,
   transformers, machines) and the lines between them, as control rooms show a grid; names and symbols

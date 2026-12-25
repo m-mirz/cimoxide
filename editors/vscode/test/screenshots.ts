@@ -211,6 +211,14 @@ export async function run(): Promise<void> {
     await sleep(6000);
     await shot("grid-realgrid");
   }
+  if (take.includes("grid-detailed")) {
+    // Its diagram as drawn, substations and all.
+    await commands.executeCommand("workbench.action.closeSidebar");
+    await commands.executeCommand("workbench.action.closeAllEditors");
+    await commands.executeCommand("cimoxide.showGrid", main);
+    await sleep(5000);
+    await shot("grid-detailed");
+  }
   if (take.includes("grid-substation")) {
     await commands.executeCommand("workbench.action.closeSidebar");
     await commands.executeCommand("workbench.action.closeAllEditors");
