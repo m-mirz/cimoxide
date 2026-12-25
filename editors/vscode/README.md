@@ -79,6 +79,8 @@ Language support for ENTSO-E **CGMES** and **Network Code (NC)** RDF/XML, powere
   line to open where it is written. The line below the drawing has the key to the colours, what the grid
   holds and its findings. Drag to pan, or pan with the middle or right button over anything. Findings are the
   *CIM Model* view's to show, not the drawing's.
+
+  ![RealGrid's 4,875 substations as a schematic: lines along axes and diagonals, wider and brighter the higher their voltage, the 380 kV backbone standing out](https://github.com/user-attachments/assets/77361d59-15b2-4da6-acf3-5608f1413d20)
 - **Detailed view** — the whole grid on one page with its substations drawn out (busbars, breakers,
   transformers, machines) and the lines between them, as control rooms show a grid; names and symbols
   appear as you zoom in. *Detailed* switches between that and a box for each substation. A diagram of the
@@ -88,6 +90,8 @@ Language support for ENTSO-E **CGMES** and **Network Code (NC)** RDF/XML, powere
   horizontally and vertically between the frames. Colours and values are the grid's (voltage levels, or
   the SV's state). Search finds anything drawn; select an object for its values and *Show inside*,
   double-click it to open where it is written.
+
+  ![MicroGrid's diagram in detail: busbars, transformers, generators and loads of its substations, and the lines between them across the border](https://github.com/user-attachments/assets/979a7dc6-db04-4631-b531-8468b67b5747)
 - **Auto layout** — tidies up the diagram or map picked, detailed or not: only the substations it has,
   about where it has them, laid out automatically with the lines between them. Inside a substation, its
   single-line diagram laid out automatically.
@@ -97,6 +101,8 @@ Language support for ENTSO-E **CGMES** and **Network Code (NC)** RDF/XML, powere
   faded; as its Diagram Layout draws it, or laid out automatically. Names appear by importance as
   you zoom in: busbars, lines and transformers first, switches and nodes close up. Double-click a
   line to go to its other end, Escape to go back. The view follows each revalidation.
+
+  ![Inside MicroGrid's PP_Brussels: its single-line diagram, voltage levels stacked from 380 kV down, with the SV's voltages and loadings beside each item](https://github.com/user-attachments/assets/7d35592e-361f-4fa3-992a-1183e3e82039)
 - **State** — where the set has an SV file, *Colour by* switches between voltage levels (the
   default) and the SV's state: voltages within 5 % of nominal and lines loaded below 80 % of their
   PATL in green, then amber, then red. *Values* shows the voltages, loadings and flows beside what
@@ -111,10 +117,6 @@ Language support for ENTSO-E **CGMES** and **Network Code (NC)** RDF/XML, powere
   level, a switch into a wire, a bay (single or double feeder, transformer bay, coupler) onto a
   busbar. What is added opens where it is written, with what it still needs as findings. Edits
   are left unsaved and undoable, as VS Code's refactorings are.
-
-  ![RealGrid's 4,875 substations as a schematic: lines along axes and diagonals, wider and brighter the higher their voltage, the 380 kV backbone standing out](https://github.com/user-attachments/assets/ea3ae615-2345-4e8f-a1d4-6b8fe4be2816)
-
-  ![Inside MicroGrid's PP_Brussels: its single-line diagram, voltage levels stacked from 380 kV down, with the SV's voltages and loadings beside each item](https://github.com/user-attachments/assets/0c4ec6d8-de9f-4459-9d50-b364f3b61152)
 
 - **Converting to CGMES 3.0** — *Convert to CGMES* on a MATPOWER case (`.m`), UCTE-DEF file (`.uct`),
   PSS/E file (`.raw`, `.rawx`) or PowerFactory DGS file (`.dgs`) in the Explorer, or from the command
