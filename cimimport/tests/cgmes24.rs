@@ -1,6 +1,11 @@
 //! CGMES 2.4.15 into 3.0, on a small grid that has each thing the versions
 //! differ in: a boundary node, limits, a machine's sequence impedances, a
-//! transformer with its impedance at end 2, a source, a switch, a DC line.
+//! transformer with its impedance at end 2, a source, a switch, a DC line. Then
+//! ENTSO-E's test configurations from benchmark-grids (`entsoe-cgmes-2.4.15/`, a
+//! submodule).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 
 use cimmodel::{CimDataset, Element};
 
@@ -116,7 +121,7 @@ impl Set {
                 .files
                 .into_iter()
                 .map(|(n, x)| {
-                    assert!(!x.contains("cim16") && !x.contains("entsoe.eu"), "{n}");
+                    assert!(!x.contains("cim16") && !x.contains("entsoe.eu/CIM"), "{n}");
                     (n, CimDataset::decode_str(&x).unwrap())
                 })
                 .collect(),
@@ -349,4 +354,212 @@ fn converting_twice_gives_the_same() {
     let b = cimimport::cgmes24(&files).unwrap();
     assert_eq!(a.files, b.files);
     assert_eq!(a.notes, b.notes);
+}
+
+/// The files of one of ENTSO-E's sets, by name.
+fn entsoe(set: &str) -> Vec<(String, String)> {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../benchmark-grids/entsoe-cgmes-2.4.15")
+        .join(set);
+    let listing = std::fs::read_dir(&dir).unwrap_or_else(|e| {
+        panic!(
+            "{}: {e}; benchmark-grids is a submodule: git submodule update --init benchmark-grids",
+            dir.display()
+        )
+    });
+    let mut files: Vec<(String, String)> = listing
+        .map(|f| f.unwrap().path())
+        .map(|p| {
+            let name = p.file_name().unwrap().to_str().unwrap().to_string();
+            (name, std::fs::read_to_string(p).unwrap())
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+fn merged<'a>(files: impl IntoIterator<Item = &'a CimDataset>) -> CimDataset {
+    let mut all = CimDataset::new();
+    for file in files {
+        all.merge(file.clone());
+    }
+    all
+}
+
+/// A set before and after its conversion.
+fn both(name: &str) -> (CimDataset, Set) {
+    let files = entsoe(name);
+    let before: Vec<CimDataset> = files
+        .iter()
+        .filter(|(n, _)| !n.contains("_DY_"))
+        .map(|(_, x)| CimDataset::decode_str(x).unwrap())
+        .collect();
+    let files: Vec<(&str, String)> = files.iter().map(|(n, x)| (n.as_str(), x.clone())).collect();
+    (merged(&before), Set::of(&files))
+}
+
+/// The objects of `class` in both, before and after.
+fn pairs<'a>(
+    before: &'a CimDataset,
+    after: &'a CimDataset,
+    class: &str,
+) -> Vec<(&'a Element, &'a Element)> {
+    let of = before
+        .entries
+        .iter()
+        .filter(|(_, e)| e.type_name() == class);
+    of.map(|(id, e)| (e, &after.entries[id])).collect()
+}
+
+const SETS: [&str; 3] = ["microgrid-bc", "microgrid-t4", "minigrid"];
+
+#[test]
+fn entsoe_grids_keep_their_objects_and_state() {
+    // The boundary topology's header, and MicroGrid's boundary node without a line.
+    let lost = [
+        &["FullModel", "TopologicalNode"][..],
+        &["FullModel", "TopologicalNode"],
+        &["FullModel"],
+    ];
+    for (name, lost) in SETS.into_iter().zip(lost) {
+        let (before, set) = both(name);
+        let after = merged(set.files.iter().map(|(_, d)| d));
+        let mut gone: Vec<&str> = (before.entries.iter())
+            .filter(|(id, _)| !after.entries.contains_key(*id))
+            .map(|(_, e)| e.type_name())
+            .collect();
+        gone.sort_unstable();
+        assert_eq!(gone, lost, "{name}");
+
+        let mut volts = 0;
+        for (class, keys) in [
+            ("SvVoltage", ["SvVoltage.v", "SvVoltage.angle"]),
+            ("SvPowerFlow", ["SvPowerFlow.p", "SvPowerFlow.q"]),
+        ] {
+            for (old, new) in pairs(&before, &after, class) {
+                volts += usize::from(class == "SvVoltage");
+                for key in keys {
+                    assert_eq!(old.get_f64(key), new.get_f64(key), "{name} {key}");
+                }
+            }
+        }
+        assert!(volts > 0, "{name}");
+        for (_, terminal) in pairs(&before, &after, "Terminal") {
+            if let Some(node) = terminal.get_ref("Terminal.TopologicalNode") {
+                assert!(after.entries.contains_key(node), "{name}: {node}");
+            }
+        }
+    }
+}
+
+#[test]
+fn entsoe_grids_keep_their_impedances() {
+    let mut moved = 0;
+    for name in SETS {
+        let (before, set) = both(name);
+        let after = merged(set.files.iter().map(|(_, d)| d));
+        let close = |a: f64, b: f64, what: &str| {
+            assert!(
+                (a - b).abs() <= 1e-9 * a.abs().max(1.0),
+                "{name} {what}: {a} {b}"
+            );
+        };
+
+        // A transformer's ends together, each seen from 1 kV.
+        let sum = |ds: &CimDataset, attr: &str| {
+            let mut sums: BTreeMap<String, f64> = BTreeMap::new();
+            for e in ds.entries.values() {
+                let get = |a: &str| e.get_f64(&format!("PowerTransformerEnd.{a}"));
+                if let (Some(of), Some(kv)) = (
+                    e.get_ref("PowerTransformerEnd.PowerTransformer"),
+                    get("ratedU"),
+                ) {
+                    *sums.entry(of.to_string()).or_default() +=
+                        get(attr).unwrap_or(0.0) / (kv * kv);
+                }
+            }
+            sums
+        };
+        for attr in ["r", "x"] {
+            let (old, new) = (sum(&before, attr), sum(&after, attr));
+            assert!(!old.is_empty(), "{name}");
+            for (of, v) in &old {
+                close(1e6 * v, 1e6 * new[of], attr);
+            }
+        }
+        for (old, new) in pairs(&before, &after, "PowerTransformerEnd") {
+            let x = |e: &Element| e.get_f64("PowerTransformerEnd.x").unwrap_or(0.0);
+            moved += usize::from(x(old) == 0.0 && x(new) != 0.0);
+        }
+
+        // A machine's from per unit into ohm.
+        let mut machines = 0;
+        for (old, new) in pairs(&before, &after, "SynchronousMachine") {
+            let rated = |a: &str| old.get_f64(&format!("RotatingMachine.{a}")).unwrap();
+            let ohm = rated("ratedU").powi(2) / rated("ratedS");
+            for key in ["r0", "x0", "r2", "x2"] {
+                let key = format!("SynchronousMachine.{key}");
+                if let Some(v) = old.get_f64(&key) {
+                    close(v * ohm, new.get_f64(&key).unwrap(), &key);
+                    machines += 1;
+                }
+            }
+        }
+        assert!(machines > 0, "{name}");
+    }
+    assert_eq!(
+        moved, 1,
+        "MiniGrid has one transformer with its impedance at end 2"
+    );
+}
+
+#[test]
+fn entsoe_grids_validate_but_for_what_they_lack() {
+    // MicroGrid has no connectivity nodes, and no container for its injections.
+    let micro = [
+        "eq452:CurveData.xvalue-value",
+        "eq452:EquivalentInjection-containment",
+        "eq452:PowerTransformerEnd.b-valueRange",
+        "eq452:ReactiveCapabilityCurve-reactiveCountP",
+        "eq452:SynchronousMachine-reactiveLimits",
+        "eq6001:Terminal-EXCH8ConnectivityNode",
+        "equ:LoadResponseCharacteristic.exponentModel-exponentCoefficient",
+        "equ:OperationalLimitType.isInfiniteDuration-usage",
+        "equ:RegulatingControl-terminalConnectivityNode",
+        "ido:IdentifiedObject.name-cardinality",
+    ];
+    let own: [&[&str]; 3] = [
+        &["fh:Model.modelingAuthoritySet-cardinality"],
+        &[
+            "eq452:ConductingEquipment.BaseVoltage-whereRequired",
+            "eq452:StaticVarCompensator-controlMode",
+            "equ:LimitKind.patl-numberOfLimitType",
+            "equ:PhaseTapChangerAsymmetrical.windingConnectionAngle-valueRange",
+            "equ:PhaseTapChangerNonLinear.xMin-valueRangePair",
+            "scu:SeriesCompensator.varistorRatedCurrent-valueRange",
+            "sv456:TopologicalIsland-instance",
+        ],
+        &[
+            "eq452:GeneratingUnit.maxOperatingP-ratedS",
+            "eq:ControlArea.EnergyArea-cardinality",
+            "eqbdu:BoundaryPoint.fromEndIsoCode-valueValidity",
+            "eqbdu:BoundaryPoint.toEndIsoCode-valueValidity",
+            "svs456:SvPowerFlow-instance",
+            "svs456:SvVoltage.v-absoluteLimit",
+            "svu:SvVoltage.v-valueRange",
+        ],
+    ];
+    for (name, own) in SETS.into_iter().zip(own) {
+        let shared: &[&str] = if name == "minigrid" { &[] } else { &micro };
+        let expected: BTreeSet<&str> = shared.iter().chain(own).copied().collect();
+        let (_, set) = both(name);
+        let files: Vec<CimDataset> = set.files.into_iter().map(|(_, d)| d).collect();
+        let cfg = cimvalidation::combined_config(&files, None, None, false, false, Vec::new());
+        let violations = cimvalidation::validate_files(files, &cfg);
+        let found: BTreeSet<&str> = (violations.iter())
+            .filter(|v| v.severity.ends_with("Violation"))
+            .map(|v| v.rule_id.as_ref())
+            .collect();
+        assert_eq!(found, expected, "{name}");
+    }
 }
