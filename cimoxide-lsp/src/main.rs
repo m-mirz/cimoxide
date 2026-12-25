@@ -136,16 +136,6 @@ const REROUTE: &str = "cimoxide/reroute";
 /// a substation's layout as a DL diagram ([`edit::diagram`]): `{ "edit", "id" }`.
 const DIAGRAM: &str = "cimoxide/diagram";
 
-/// `cimoxide/palette` `{ "uri", "level" }`: what can be added in voltage level `level`
-/// ([`cimview::topology::palette`]) and the bay templates: `{ "classes": [{ "group", "class" }],
-/// "templates": [{ "id", "label" }] }`.
-const PALETTE: &str = "cimoxide/palette";
-
-/// `cimoxide/topology` `{ "uri", "substation", "op", "diagram"?, "at"? }`: the edit of a topology
-/// operation inside a substation ([`edit::topology`]), the DL diagram `diagram` drawn anew with
-/// it: `{ "edit", "select" }`.
-const TOPOLOGY: &str = "cimoxide/topology";
-
 /// `cimoxide/setFiles` `{ "files": [uri] }` (a notification): the files the
 /// user chose form one model set, taking them out of their directories' sets;
 /// none, every directory's set holds all its files again.
@@ -649,7 +639,14 @@ fn handle_request(state: &Shared, jobs: &Sender<SetKey>, req: Request) -> Respon
                 Err(e) => return error(id, ErrorCode::InvalidParams, e.to_string()),
             };
             match with_set_files(state, &p.uri, |set, files| {
-                edit::add(files, &set.tree, &p.parent, &p.class, p.name.as_deref())
+                edit::add(
+                    files,
+                    &set.tree,
+                    &set.grid,
+                    &p.parent,
+                    &p.class,
+                    p.name.as_deref(),
+                )
             }) {
                 Some(Ok(a)) => Ok(
                     serde_json::json!({ "edit": a.edit, "uri": a.url, "select": a.select, "id": a.id }),
@@ -707,68 +704,6 @@ fn handle_request(state: &Shared, jobs: &Sender<SetKey>, req: Request) -> Respon
                 )
             }) {
                 Some(Ok((edit, diagram))) => Ok(serde_json::json!({ "edit": edit, "id": diagram })),
-                Some(Err(e)) => return error(id, ErrorCode::RequestFailed, e),
-                None => {
-                    return error(
-                        id,
-                        ErrorCode::RequestFailed,
-                        "the model set has not been validated yet".into(),
-                    );
-                }
-            }
-        }
-        PALETTE => {
-            #[derive(serde::Deserialize)]
-            struct Params {
-                uri: Url,
-                level: String,
-            }
-            let p: Params = match serde_json::from_value(req.params) {
-                Ok(p) => p,
-                Err(e) => return error(id, ErrorCode::InvalidParams, e.to_string()),
-            };
-            let classes = with_set_files(state, &p.uri, |_, files| {
-                cimview::topology::palette(files, &p.level)
-                    .into_iter()
-                    .map(|(g, c)| serde_json::json!({ "group": g, "class": c }))
-                    .collect::<Vec<_>>()
-            });
-            let templates: Vec<serde_json::Value> = cimview::topology::Template::ALL
-                .iter()
-                .map(|(t, l)| serde_json::json!({ "id": t, "label": l }))
-                .collect();
-            Ok(
-                serde_json::json!({ "classes": classes.unwrap_or_default(), "templates": templates }),
-            )
-        }
-        TOPOLOGY => {
-            #[derive(serde::Deserialize)]
-            struct Params {
-                uri: Url,
-                substation: String,
-                op: serde_json::Value,
-                diagram: Option<String>,
-                at: Option<(f64, f64)>,
-            }
-            let p: Params = match serde_json::from_value(req.params) {
-                Ok(p) => p,
-                Err(e) => return error(id, ErrorCode::InvalidParams, e.to_string()),
-            };
-            let done = with_set_files(state, &p.uri, |set, files| {
-                edit::topology(
-                    files,
-                    &set.tree,
-                    &set.grid,
-                    &p.substation,
-                    &p.op,
-                    p.diagram.as_deref(),
-                    p.at,
-                )
-            });
-            match done {
-                Some(Ok((edit, select))) => {
-                    Ok(serde_json::json!({ "edit": edit, "select": select }))
-                }
                 Some(Err(e)) => return error(id, ErrorCode::RequestFailed, e),
                 None => {
                     return error(

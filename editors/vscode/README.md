@@ -43,13 +43,15 @@ Language support for ENTSO-E **CGMES** and **Network Code (NC)** RDF/XML, powere
   *Rename mRID…* in the *CIM Model* view, renames the mRID in every file of the model set:
   definitions, descriptions, references and an `IdentifiedObject.mRID` that writes it; the files it
   changes open for review. *Delete* in the view removes an object from every file with the
-  references to it, or with everything it holds (a voltage level's bays, equipment, terminals, …):
+  references to it and its drawing in diagrams, or with everything it holds (a voltage level's bays, equipment, terminals, …):
   once confirmed, it is made and saved in every file at once, so no file is left half-deleted. Both
   change the files as written and nothing else.
 - **Add an object** — *Add…* on an object in the *CIM Model* view: pick a class among those it can hold (equipment, bays and connectivity nodes in a voltage
   level; terminals, ends, limit sets on equipment, …) and a name. The object is written with a new
   UUID, its mRID, name and container, in the file whose profile carries it, after what the
-  container already holds, with an empty element for its SSH part; its name is selected. What else
+  container already holds, with an empty element for its SSH part; its name is selected. Equipment
+  added in a voltage level comes with its terminals, each on a new connectivity node (a transformer with
+  its windings too, the second in the nearest other voltage level), so the drawing shows it. What else
   it needs shows as findings, which the quick fixes below complete.
 - **Quick fixes** — on a finding that a field is missing (*Quick Fix…*, Ctrl+., or *Fix…* in the
   *CIM Model* view): add it, to the
@@ -108,15 +110,11 @@ Language support for ENTSO-E **CGMES** and **Network Code (NC)** RDF/XML, powere
   PATL in green, then amber, then red. *Values* shows the voltages, loadings and flows beside what
   they describe: only those needing attention (the default), all, or none; arrows show which way
   active power flows.
-- **Edit a substation** — *Edit* inside a substation: drag items to move them (the routes follow)
-  and *Save as diagram* to keep the layout as a DL diagram, into a new DL file if the set has
-  none. Double-click a switch to open or close it; select equipment and press Delete to remove it
-  with its terminals, limits and diagram objects; drop a node onto another or onto a busbar to
-  join them (where it would land is highlighted); *Disconnect* a selected wire. Add from the
-  palette by dragging, or clicking and then clicking where it goes: equipment into a voltage
-  level, a switch into a wire, a bay (single or double feeder, transformer bay, coupler) onto a
-  busbar. What is added opens where it is written, with what it still needs as findings. Edits
-  are left unsaved and undoable, as VS Code's refactorings are.
+- **Arrange a substation** — *Edit layout* inside a substation: drag items to move them (the routes
+  follow) and *Save as diagram* to keep the layout as a DL diagram, into a new DL file if the set has
+  none; the file is left unsaved and undoable, as VS Code's refactorings are. What the substation holds
+  is edited in the *CIM Model* view: what is added or deleted there shows in the drawing after the next
+  validation.
 
 - **Converting to CGMES 3.0** — *Convert to CGMES* on a MATPOWER case (`.m`), UCTE-DEF file (`.uct`),
   PSS/E file (`.raw`, `.rawx`) or PowerFactory DGS file (`.dgs`) in the Explorer, or from the command
@@ -141,7 +139,7 @@ Language support for ENTSO-E **CGMES** and **Network Code (NC)** RDF/XML, powere
 **Files over 50 MB** (a large EQ file): VS Code does not pass them to extensions, so their editor
 has no hover, completion, quick fixes or rename; a notice says so when one opens. Their model set is
 still validated, and the *CIM Model* view browses, fixes (*Fix…*), renames, deletes and adds in
-them as in any other, as does the grid view's *Edit*: their edits are computed from the files on
+them as in any other, as does the grid view's *Save as diagram*: their edits are computed from the files on
 disk and written straight to them, which VS Code cannot undo (the status bar says so).
 
 **CIM XML**: CGMES and NC files open as their own language, *CIM XML*, highlighted as XML, so

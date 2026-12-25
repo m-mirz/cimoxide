@@ -157,8 +157,30 @@ pub struct Deletion<'a> {
     pub references: usize,
 }
 
-/// Delete objects `ids`.
+/// Delete objects `ids`, with what draws them in a diagram: left there, it would be a symbol
+/// that stands for nothing.
 pub fn delete<'a>(files: &[File<'a>], ids: &HashSet<&str>) -> Deletion<'a> {
+    let mut ids = ids.clone();
+    for field in [
+        "DiagramObject.IdentifiedObject",
+        "DiagramObjectPoint.DiagramObject",
+    ] {
+        let drawing: Vec<&str> = files
+            .iter()
+            .flat_map(|f| &f.index.elements)
+            .filter(|e| !e.mrid.is_empty())
+            .filter(|e| {
+                e.fields.iter().any(|f| {
+                    f.key() == field
+                        && f.resource
+                            .as_ref()
+                            .is_some_and(|(m, _)| ids.contains(m.as_str()))
+                })
+            })
+            .map(|e| e.mrid.as_str())
+            .collect();
+        ids.extend(drawing);
+    }
     let mut changes = Vec::new();
     let (mut objects, mut references) = (HashSet::new(), 0);
     for file in files {
@@ -1871,6 +1893,33 @@ mod tests {
             );
             assert!(!apply(SSH, of(&d.edits, "SSH.xml")).contains("Breaker"));
         });
+    }
+
+    #[test]
+    fn deleting_an_object_takes_its_drawing() {
+        let dl = r##"<rdf:RDF xmlns:cim="http://iec.ch/TC57/CIM100#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <cim:DiagramObject rdf:ID="_d1">
+    <cim:DiagramObject.IdentifiedObject rdf:resource="#_b1"/>
+  </cim:DiagramObject>
+  <cim:DiagramObjectPoint rdf:ID="_p1">
+    <cim:DiagramObjectPoint.DiagramObject rdf:resource="#_d1"/>
+  </cim:DiagramObjectPoint>
+  <cim:DiagramObject rdf:ID="_d2">
+    <cim:DiagramObject.IdentifiedObject rdf:resource="#_t1"/>
+  </cim:DiagramObject>
+</rdf:RDF>
+"##;
+        let (lines, index) = (LineIndex::new(dl), Index::build(dl));
+        let file = File {
+            name: "DL.xml",
+            text: dl,
+            lines: &lines,
+            index: &index,
+        };
+        let d = delete(&[file], &HashSet::from(["_b1"]));
+        assert_eq!((d.objects, d.references), (2, 0));
+        let left = apply(dl, of(&d.edits, "DL.xml"));
+        assert!(!left.contains("_d1") && left.contains("_d2"), "{left}");
     }
 
     /// On MicroGrid, the object each reference names is among the

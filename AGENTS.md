@@ -307,6 +307,8 @@ profiles the set declares; written with a v4 UUID from random bytes its caller d
 non-SSH file whose profile carries the class (the parent's own first), after the last element
 there of an object the parent holds, plus an empty `rdf:about` in the SSH file when the class is
 in SSH. No mandatory fields: the findings ask for them, and the quick fixes add them.
+Equipment in a voltage level or bay cimlsp adds with `cimview::topology::add`, terminals and nodes
+included, as the drawing shows only what is wired. The drawing itself edits nothing but positions.
 
 A DL diagram as drawn is `cimview::page` (`cimoxide/page`): every object with its points as the diagram has
 them, against the grid's `Layout` of the same diagram, which has one node for each substation. A page is built

@@ -225,23 +225,10 @@ async function applyChanges(edit: { changes: Record<string, { range: { start: { 
   assert.ok(await workspace.applyEdit(we), "the edit applied");
 }
 
-test("inside a substation, equipment is added and a layout saved as a diagram, through the server", async () => {
+test("a substation's layout is saved as a diagram, through the server", async () => {
   const anvers = (await api.request<Hit[]>("cimoxide/search", { uri: eq.toString(), query: "Anvers" })).find((h) => h.class === "Substation");
   assert.ok(anvers, "no substation Anvers");
-  type Inside = { groups: { id: string }[]; items: { id: string; class: string }[]; auto: unknown };
-  const inside = await api.request<Inside>("cimoxide/substation", { uri: eq.toString(), id: anvers.id });
-  const palette = await api.request<{ classes: { class: string }[]; templates: unknown[] }>("cimoxide/palette", { uri: eq.toString(), level: inside.groups[0].id });
-  assert.ok(palette.classes.some((c) => c.class === "Breaker"), JSON.stringify(palette.classes));
-  assert.strictEqual(palette.templates.length, 4);
-  const added = await api.request<{ edit: Parameters<typeof applyChanges>[0]; select: string }>("cimoxide/topology", {
-    uri: eq.toString(), substation: anvers.id, op: { op: "add", class: "Breaker", level: inside.groups[0].id },
-  });
-  assert.ok(Object.keys(added.edit.changes).some((u) => u.includes("_SSH_")), "its state in SSH");
-  await applyChanges(added.edit);
-  await until("the breaker, in the substation", async () => {
-    const now = await api.request<Inside>("cimoxide/substation", { uri: eq.toString(), id: anvers.id });
-    return now.items.find((it) => it.id === added.select);
-  });
+  const inside = await api.request<{ auto: unknown }>("cimoxide/substation", { uri: eq.toString(), id: anvers.id });
   const saved = await api.request<{ edit: Parameters<typeof applyChanges>[0]; id: string }>("cimoxide/diagram", {
     uri: eq.toString(), substation: anvers.id, layout: inside.auto, existing: null, name: "Anvers single-line",
   });
@@ -264,7 +251,7 @@ test("Show grid opens its panel", async () => {
     window.tabGroups.all.flatMap((g) => g.tabs).find((t) => t.input instanceof TabInputWebview && t.label.startsWith("Grid:")));
 });
 
-test("a file over 50 MB, which VS Code keeps from the server, takes topology edits one after another", async () => {
+test("a file over 50 MB, which VS Code keeps from the server, takes edits one after another", async () => {
   // NL's EQ file, padded past VS Code's limit for passing documents to extensions.
   await commands.executeCommand("workbench.action.closeAllEditors");
   const nl = file("_NL_EQ_");
@@ -279,14 +266,12 @@ test("a file over 50 MB, which VS Code keeps from the server, takes topology edi
   const inside = await api.request<Inside>("cimoxide/substation", { uri: nl.toString(), id: amsterdam.id });
   const level = inside.groups[0].id;
   const add = async () => {
-    const added = await api.request<{ edit: Parameters<typeof applyChanges>[0]; select: string }>("cimoxide/topology", {
-      uri: nl.toString(), substation: amsterdam.id, op: { op: "add", class: "Breaker", level },
-    });
+    const added = await api.request<{ edit: Parameters<typeof applyChanges>[0]; id: string }>("cimoxide/add", { uri: nl.toString(), parent: level, class: "Breaker" });
     assert.ok(Object.keys(added.edit.changes).some((u) => u.includes("_NL_EQ_")), "into NL's EQ file");
     assert.ok(await api.apply(added.edit), "the edit made");
-    return added.select;
+    return added.id;
   };
-  // Two in a row, as one adds in the grid view, before anything is saved.
+  // Two in a row, as one adds in the tree, before anything is saved.
   const first = await add();
   const second = await add();
   await workspace.saveAll(false);

@@ -82,14 +82,20 @@ pub fn random() -> [u8; 16] {
     b
 }
 
-/// Add an object of `class` in `parent` ([`cimview::edit::add`]).
+/// Add an object of `class` in `parent` ([`cimview::edit::add`]); equipment in a voltage level or
+/// bay with its terminals and their nodes ([`cimview::topology::add`]), as without them nothing
+/// joins it to the grid, and no diagram of the substation shows it.
 pub fn add(
     files: &[File],
     tree: &cimview::tree::Tree,
+    grid: &cimview::grid::Grid,
     parent: &str,
     class: &str,
     name: Option<&str>,
 ) -> Result<Added, String> {
+    if let Some(added) = add_wired(files, tree, grid, parent, class, name) {
+        return added;
+    }
     let added = cimview::edit::add(files, tree, parent, class, name, &mut random)?;
     let url = Url::parse(&added.file).map_err(|e| e.to_string())?;
     Ok(Added {
@@ -100,53 +106,62 @@ pub fn add(
     })
 }
 
-/// Each file `texts` changes from what `files` hold, replaced whole: an edit made in steps, the
-/// later ones on the texts the first left.
-pub fn replaced(files: &[File], texts: &[(String, String)]) -> WorkspaceEdit {
-    let changes: HashMap<Url, Vec<lsp_types::TextEdit>> = files
-        .iter()
-        .zip(texts)
-        .filter(|(f, (_, t))| f.text != t.as_str())
-        .filter_map(|(f, (_, t))| {
-            let end = f.lines.position(f.text, f.text.len());
-            let range = cimview::text::Range::new(cimview::text::Position::new(0, 0), end);
-            Some((
-                Url::parse(f.name).ok()?,
-                vec![lsp_edit(cimview::text::TextEdit::new(range, t.clone()))],
-            ))
-        })
-        .collect();
-    WorkspaceEdit {
-        changes: Some(changes),
-        ..Default::default()
-    }
-}
-
-/// A topology edit inside `substation` ([`cimview::topology::apply`]); with `diagram`, that DL
-/// diagram drawn anew with it ([`cimview::topology::redraw`]). The edit, and what it added.
-pub fn topology(
+/// [`add`] for equipment with its terminals; `None` where that is not what is added: another
+/// class or container, a bus-branch model, a transformer with no second voltage level to go to.
+fn add_wired(
     files: &[File],
     tree: &cimview::tree::Tree,
     grid: &cimview::grid::Grid,
-    substation: &str,
-    op: &serde_json::Value,
-    diagram: Option<&str>,
-    at: Option<(f64, f64)>,
-) -> Result<(WorkspaceEdit, Option<String>), String> {
-    let inside = grid
-        .inside_of(substation)
-        .ok_or_else(|| format!("no substation `{substation}`"))?;
-    let done = cimview::topology::apply(files, tree, inside, op, &mut random)?;
-    let Some(diagram) = diagram else {
-        return Ok((workspace(done.edits), done.select));
-    };
-    let mut texts = cimview::topology::after(files, &done.edits);
-    for (name, edits) in cimview::topology::redraw(&texts, substation, diagram, at, &mut random)? {
-        if let Some((_, t)) = texts.iter_mut().find(|(n, _)| *n == name) {
-            *t = cimview::text::apply(t, &edits);
-        }
+    parent: &str,
+    class: &str,
+    name: Option<&str>,
+) -> Option<Result<Added, String>> {
+    use cimview::{index::local, topology};
+    let elements = || files.iter().flat_map(|f| &f.index.elements);
+    let written = |class: &str| elements().any(|e| local(&e.qname) == class);
+    let level =
+        elements().any(|e| e.mrid == parent && ["VoltageLevel", "Bay"].contains(&local(&e.qname)));
+    let bus_branch = written("TopologicalNode") && !written("ConnectivityNode");
+    if !level || bus_branch || topology::kind(class).is_none() {
+        return None;
     }
-    Ok((replaced(files, &texts), done.select))
+    let inside = || {
+        grid.inside
+            .values()
+            .find(|i| i.groups.iter().any(|g| g.id == parent))
+    };
+    let other = match class {
+        "PowerTransformer" => Some(topology::other_level(inside()?, parent)?),
+        _ => None,
+    };
+    let done = match topology::add(files, tree, parent, class, name, other, &mut random) {
+        Ok(done) => done,
+        Err(e) => return Some(Err(e)),
+    };
+    let id = done.select?;
+    // Its name, where the edit puts it.
+    let (url, select) = done.edits.iter().find_map(|(file, edits)| {
+        let f = files.iter().find(|f| f.name == *file)?;
+        let index = cimview::index::Index::build(&cimview::text::apply(f.text, edits));
+        let element = index
+            .elements
+            .iter()
+            .find(|e| e.mrid == id && e.id_kind == Some(cimview::index::IdKind::Id))?;
+        let name = element
+            .fields
+            .iter()
+            .find(|f| f.key() == "IdentifiedObject.name")?;
+        let mut end = name.full.end;
+        end.character -= format!("</{}>", name.qname).len() as u32;
+        let value = cimview::text::Range::new(name.head.end, end);
+        Some((Url::parse(file).ok()?, crate::index::lsp(value)))
+    })?;
+    Some(Ok(Added {
+        edit: workspace(done.edits),
+        url,
+        select,
+        id,
+    }))
 }
 
 /// Substation `substation`'s layout `layout` (positions in the diagram's coordinates) written as
@@ -332,42 +347,50 @@ mod tests {
         (grid.nodes[n].id.clone(), &grid.inside[&n])
     }
 
+    /// What `added` selects in the file it names, after its edit.
+    fn selected(files: &[File], added: &Added) -> String {
+        let f = files
+            .iter()
+            .find(|f| Url::parse(f.name).unwrap() == added.url)
+            .unwrap();
+        let edits: Vec<cimview::text::TextEdit> = added.edit.changes.as_ref().unwrap()[&added.url]
+            .iter()
+            .map(|e| {
+                let at = |p: lsp_types::Position| cimview::text::Position::new(p.line, p.character);
+                let range = cimview::text::Range::new(at(e.range.start), at(e.range.end));
+                cimview::text::TextEdit::new(range, e.new_text.clone())
+            })
+            .collect();
+        let text = cimview::text::apply(f.text, &edits);
+        let r = added.select;
+        assert_eq!(r.start.line, r.end.line);
+        let line = text.lines().nth(r.start.line as usize).unwrap();
+        line[r.start.character as usize..r.end.character as usize].to_string()
+    }
+
     #[test]
-    fn a_topology_edit_in_a_diagram_changes_eq_ssh_and_dl() {
+    fn equipment_added_comes_with_its_terminals() {
         with(&micro_grid(true), |files, tree, grid| {
             let (substation, inside) = anvers(grid);
-            let diagram = inside
-                .layouts
-                .iter()
-                .find(|l| l.kind == "diagram")
-                .unwrap()
-                .id
-                .trim_start_matches("dl:")
-                .to_string();
-            let op = serde_json::json!({ "op": "add", "class": "Breaker", "level": inside.groups[0].id });
-            let (edit, select) = topology(
-                files,
-                tree,
-                grid,
-                &substation,
-                &op,
-                Some(&diagram),
-                Some((0.0, 0.0)),
-            )
-            .unwrap();
-            assert!(select.is_some());
-            let changed: Vec<String> = edit
-                .changes
-                .unwrap()
-                .keys()
-                .map(|u| u.to_string())
-                .collect();
-            for profile in ["_EQ_", "_SSH_", "_DL_"] {
-                assert!(
-                    changed.iter().any(|u| u.contains(profile)),
-                    "{profile}: {changed:?}"
-                );
-            }
+            let level = &inside.groups[0].id;
+            let terminals = |a: &Added| {
+                let new = a.edit.changes.as_ref().unwrap().values().flatten();
+                new.map(|e| e.new_text.matches("<cim:Terminal rdf:ID").count())
+                    .sum::<usize>()
+            };
+            let breaker = add(files, tree, grid, level, "Breaker", Some("Q1")).unwrap();
+            assert_eq!(
+                (terminals(&breaker), selected(files, &breaker)),
+                (2, "Q1".into())
+            );
+            let unnamed = add(files, tree, grid, level, "ConformLoad", None).unwrap();
+            assert_eq!(terminals(&unnamed), 1);
+            assert_eq!(selected(files, &unnamed), "ConformLoad");
+            // No equipment, or not in a voltage level: the object alone.
+            let bay = add(files, tree, grid, level, "Bay", Some("B1")).unwrap();
+            assert_eq!((terminals(&bay), selected(files, &bay)), (0, "B1".into()));
+            let level = add(files, tree, grid, &substation, "VoltageLevel", Some("V")).unwrap();
+            assert_eq!(terminals(&level), 0);
         });
     }
 

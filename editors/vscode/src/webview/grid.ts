@@ -7,7 +7,7 @@ import cytoscape, { Core, ElementDefinition, NodeSingular, EdgeSingular } from "
 import { drawnSymbol, Symbol, symbolSvg } from "../symbols";
 import { messageOf, plural } from "../text";
 import { keepDecluttered } from "./declutter";
-import { offLine, Page, PageItem, PageView } from "./page";
+import { Page, PageItem, PageView } from "./page";
 import { panFromNodes, panWithOtherButtons } from "./pan";
 import { cytoscapeWheel, zoomOf, zoomSpeeds } from "./wheel";
 
@@ -210,13 +210,10 @@ style.textContent = `
   #info button:hover { background: var(--vscode-button-hoverBackground); }
   #info button.close { position: absolute; top: 4px; right: 4px; margin: 0; padding: 2px 7px; color: inherit; background: none; }
   #info button.close:hover { background: var(--vscode-toolbar-hoverBackground); }
-  #edit, #palette { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
-  #palette { padding: 4px 10px; border-bottom: 1px solid var(--vscode-panel-border); overflow-x: auto; flex-wrap: nowrap; }
-  #edit button, #palette button { color: var(--vscode-button-secondaryForeground); background: var(--vscode-button-secondaryBackground);
+  #edit { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+  #edit button { color: var(--vscode-button-secondaryForeground); background: var(--vscode-button-secondaryBackground);
           border: none; padding: 3px 10px; cursor: pointer; flex: none; }
-  #edit button:hover, #palette button:hover { background: var(--vscode-button-secondaryHoverBackground); }
-  #palette button[aria-pressed="true"] { outline: 1px solid var(--vscode-focusBorder); }
-  #palette select { color: var(--vscode-dropdown-foreground); background: var(--vscode-dropdown-background); flex: none; }
+  #edit button:hover { background: var(--vscode-button-secondaryHoverBackground); }
   #edit .hint { color: var(--vscode-descriptionForeground); }
   #edit .failed { color: var(--vscode-errorForeground); }
   .violation { color: var(--vscode-errorForeground); }
@@ -607,9 +604,6 @@ function stylesheet(): cytoscape.StylesheetJson {
     { selector: 'node[kind = "symbol"]:selected', style: { "background-opacity": 0.3 } },
     { selector: "edge:selected", style: { "line-color": focus, opacity: 1 } },
     ...stateBands(),
-    // Where what is dragged would land, while editing: over a state's halos.
-    { selector: ".target", style: { "overlay-color": focus, "overlay-opacity": 0.3, "overlay-padding": 6, "overlay-shape": "round-rectangle" } },
-    { selector: 'node[kind = "group"].target', style: { "border-color": focus, "border-width": 2, "overlay-opacity": 0 } },
     // A label that would crowd one that matters more (declutter.ts).
     { selector: ".crowded", style: { "text-opacity": 0 } },
     { selector: ".dim", style: { opacity: 0.15 } },
@@ -893,7 +887,7 @@ function place(
   ids: string[],
   pairs: [string, string][],
   l: Layout,
-): { nodes: Map<string, Point>; routes: Map<string, Point[]>; scale: number; back: (p: Point) => [number, number] } {
+): { nodes: Map<string, Point>; routes: Map<string, Point[]>; scale: number; back: (p: Point) => [number, number]; to: (p: [number, number]) => Point } {
   const raw = Object.values(l.nodes);
   let project = (p: [number, number]): Point => ({ x: p[0], y: l.flipY ? -p[1] : p[1] });
   if (l.kind === "geographic") {
@@ -941,7 +935,7 @@ function place(
     const y = p.y / scale + minY;
     return [p.x / scale + minX, l.flipY ? -y : y];
   };
-  return { nodes, routes, scale, back };
+  return { nodes, routes, scale, back, to: screen };
 }
 
 /**
@@ -1017,7 +1011,7 @@ function arrange(): void {
     }).run();
     return;
   }
-  const { nodes, routes, scale, back } = place(ids, pairs, layout);
+  const { nodes, routes, scale, back, to } = place(ids, pairs, layout);
   cy.layout({ name: "preset", positions: Object.fromEntries(nodes), fit: true, padding: 30 }).run();
   const pair = (p: Point): [number, number] => [p.x, p.y];
   const screen: Layout = {
@@ -1027,7 +1021,7 @@ function arrange(): void {
     edges: Object.fromEntries([...routes].map(([id, ps]) => [id, ps.map(pair)])),
     sizes: Object.fromEntries(Object.entries(layout.sizes ?? {}).map(([id, [w, h]]) => [id, [w * scale, h * scale]])),
   };
-  current = inside && layout.kind === "diagram" ? { screen, from: layout, back, scale } : undefined;
+  current = inside && layout.kind === "diagram" ? { screen, from: layout, back, to, scale } : undefined;
   // Drawn as laid out: busbars as long as the layout makes them, labels beside the bays' columns.
   paint(screen, routed, !!layout.unit);
   if (layout.unit) cy.fit(undefined, 30);
@@ -1149,47 +1143,16 @@ function draw(previous?: Shown): void {
   }
   cy.on("select", "node, edge", (e) => {
     const t = e.target as NodeSingular | EdgeSingular;
-    picked = !inside ? undefined : t.isEdge() ? { kind: "link", id: t.id().slice(2) } : t.data("kind") === "group" ? undefined : { kind: "item", id: t.id() };
     show(t);
-    toolbar();
   });
   cy.on("unselect", () => {
     queueMicrotask(() => {
-      if (cy?.$(":selected").empty()) {
-        picked = undefined;
-        show(undefined);
-        toolbar();
-      }
+      if (cy?.$(":selected").empty()) show(undefined);
     });
   });
-  cy.on("dbltap", "node, edge", (e) => {
-    const it = editing ? inside?.items.find((x) => x.id === (e.target as NodeSingular).id()) : undefined;
-    // Editing, a switch double-clicked opens or closes.
-    if (it && it.open !== null && !it.junction) void topology({ op: "switch", id: it.id, open: !it.open });
-    else open(e.target);
-  });
-  // A junction dragged: the busbar or node it would join, if let go there.
-  cy.on("drag", "node", (e) => {
-    const node = e.target as NodeSingular;
-    if (!editing || node.data("kind") !== "junction") return;
-    const onto = hit(node.position(), node).node;
-    target(onto && isBus(onto) ? onto : undefined);
-  });
-  // Armed from the palette: where a click would put it.
-  cy.on("mousemove", (e) => {
-    if (editing && armed) aim(armed, e.position);
-  });
+  cy.on("dbltap", "node, edge", (e) => open(e.target));
   cy.on("dragfree", "node", (e) => {
-    if (editing) released(e.target as NodeSingular);
-  });
-  cy.on("tap", (e) => {
-    if (editing && armed) {
-      const entry = armed;
-      armed = undefined;
-      target();
-      toolbar();
-      drop(entry, e.position);
-    }
+    if (editing) void moved(e.target as NodeSingular);
   });
   toolbar();
   paintState();
@@ -1390,13 +1353,9 @@ function hover(el: NodeSingular | EdgeSingular | undefined): void {
 window.addEventListener("keydown", (e) => {
   const typing = document.activeElement instanceof HTMLElement && document.activeElement.closest("input, select, textarea");
   if (e.key === "Escape" && !typing) {
-    if (armed) {
-      armed = undefined;
-      toolbar();
-    } else if (editing) stopEditing(true);
+    if (editing) stopEditing(true);
     else leave();
   }
-  if (editing && !typing && (e.key === "Delete" || e.key === "Backspace")) deletePicked();
 });
 
 (document.getElementById("search") as HTMLInputElement).addEventListener("input", (e) => {
@@ -1433,14 +1392,14 @@ window.addEventListener("message", (e) => {
     // `null`: the substation is gone from the set.
     inside = (e.data.inside as Inside | null) ?? undefined;
     if (!inside) stopEditing(false);
-    // After an edit here, drawn anew: on the diagram it saved, its moves gone.
-    const anew = redraw;
+    // Saved, drawn anew: on the diagram it was saved as.
+    const saved = redraw;
     redraw = false;
-    changed = false;
-    if (inside || grid) draw(anew ? undefined : previous);
-    // After a topology edit, the view where it was.
-    if (anew && keepView && inside && cy) restore(keepView);
-    keepView = undefined;
+    const kept = inside && changed ? placed() : undefined;
+    const before = cy;
+    if (inside || grid) draw(saved ? undefined : previous);
+    // Something added or deleted while items are moved, and not saved yet: what was moved stays so.
+    if (kept && cy !== before) void keep(kept);
   } else if (e.data?.type === "leave" && inside) {
     left();
   } else if (e.data?.type === "select") {
@@ -1463,36 +1422,28 @@ function select(id: string): void {
   }
   cy.$(":selected").unselect();
   el.select();
-  // Editing, the view stays where it is: what was added only brought into it.
-  if (inside && editing) {
-    if (!inView(el)) cy.animate({ center: { eles: el } }, { duration: 200 });
-    return;
-  }
   const near = el.isEdge() ? el.union(el.connectedNodes()) : (el as NodeSingular).closedNeighborhood();
   cy.animate({ fit: { eles: near, padding: 80 } }, { duration: 200 });
 }
-// Editing inside a substation: moving items (the routes follow, the layout saved as a DL
-// diagram) and its topology (switches, deleting, joining nodes, adding from the palette), each
-// asked of the language server through the extension, which applies the edit it answers.
+// Arranging a substation: items moved, the routes following, and the layout saved as a DL diagram,
+// both asked of the language server through the extension. What the substation holds is edited in
+// the CIM Model view.
 
 /** The layout shown inside a substation, on the screen; the one it came from; and the way back. */
-let current: { screen: Layout; from: Layout; back: (p: Point) => [number, number]; scale: number } | undefined;
+let current: { screen: Layout; from: Layout; back: (p: Point) => [number, number]; to: (p: [number, number]) => Point; scale: number } | undefined;
 let editing = false;
 /** An item moved since editing began. */
 let changed = false;
 /** Draw anew with the next substation the extension sends. */
 let redraw = false;
 let busy = false;
-let palette: { classes: { group: string; class: string }[]; templates: { id: string; label: string }[] } | undefined;
-let armed: { class?: string; template?: string; label: string } | undefined;
-let picked: { kind: "item" | "link"; id: string } | undefined;
 let failed = "";
 
 /** Requests to the extension waiting for its reply, by number. */
 const asked = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
 let asking = 0;
 
-/** Ask the language server `method` (one of the editing requests) with `params`, through the extension. */
+/** Ask the language server `method` with `params`, through the extension. */
 function ask<T>(method: string, params: Record<string, unknown>): Promise<T> {
   const n = ++asking;
   return new Promise<T>((resolve, reject) => {
@@ -1501,22 +1452,7 @@ function ask<T>(method: string, params: Record<string, unknown>): Promise<T> {
   });
 }
 
-type TopologyOp =
-  | { op: "switch"; id: string; open: boolean }
-  | { op: "delete"; ids: string[] }
-  | { op: "merge"; from: string; into: string }
-  | { op: "disconnect"; terminal: string }
-  | { op: "add"; class: string; level: string }
-  | { op: "insert"; class: string; terminal: string }
-  | { op: "bay"; template: string; bus: string };
-
-const MIME = "application/x-cimoxide-add";
-const COMMON = ["BusbarSection", "Breaker", "Disconnector", "LoadBreakSwitch", "ConformLoad", "EnergyConsumer", "SynchronousMachine", "LinearShuntCompensator", "PowerTransformer"];
-
 const links = () => inside?.links.map((l) => ({ id: `t:${l.id}`, key: l.id })) ?? [];
-const itemOf = (id: string) => inside?.items.find((x) => x.id === id);
-const isBus = (n: NodeSingular) => n.data("kind") === "junction" || n.data("kind") === "busbar";
-
 function button(label: string, run: () => void, title = ""): HTMLButtonElement {
   const b = document.createElement("button");
   b.textContent = label;
@@ -1526,84 +1462,28 @@ function button(label: string, run: () => void, title = ""): HTMLButtonElement {
   return b;
 }
 
-/** The editing controls in the bar, and the palette, as things are now. */
+/** The editing controls in the bar, as things are now. */
 function toolbar(): void {
-  if (!armed) target();
   const bar = document.getElementById("edit") as HTMLElement;
-  const pal = document.getElementById("palette") as HTMLElement;
   bar.replaceChildren();
-  pal.replaceChildren();
-  pal.style.display = "none";
   if (!inside) return;
   if (!editing) {
-    const edit = button("Edit", () => void startEditing(), "Move, wire, add and delete equipment");
+    const edit = button("Edit layout", startEditing, "Move items, and save the layout as a diagram");
     edit.disabled = !current;
     bar.append(edit);
     return;
   }
   bar.append(button("Save as diagram", () => void saveDiagram()), button(changed ? "Discard" : "Done", () => stopEditing(true)));
-  const it = picked?.kind === "item" ? itemOf(picked.id) : undefined;
-  if (it && !it.junction && it.open !== null) bar.append(button(`${it.open ? "Close" : "Open"} ${it.label || "switch"}`, () => void topology({ op: "switch", id: it.id, open: !it.open })));
-  if (it && !it.junction) bar.append(button(`Delete ${it.label || it.class}`, deletePicked));
-  if (picked?.kind === "link") {
-    const terminal = picked.id;
-    bar.append(button("Disconnect", () => void topology({ op: "disconnect", terminal })));
-  }
   const hint = document.createElement("span");
   hint.className = failed ? "failed" : "hint";
-  hint.textContent = failed
-    ? `Not edited: ${failed}`
-    : armed
-      ? `Click where ${armed.label} goes: a voltage level, a wire for a switch, a busbar for a bay.`
-      : changed
-        ? "Save or discard the moves before changing the topology."
-        : "Drag to move; drop a node onto another to join them; add from below.";
+  hint.textContent = failed ? `Not edited: ${failed}` : "Drag to move.";
   bar.append(hint);
-  if (!palette) return;
-  pal.style.display = "";
-  const entries = [
-    ...COMMON.filter((c) => palette?.classes.some((x) => x.class === c)).map((c) => ({ label: c, add: { class: c } })),
-    ...palette.templates.map((t) => ({ label: t.label, add: { template: t.id } })),
-  ];
-  for (const entry of entries) {
-    const b = button(entry.label, () => {
-      armed = armed?.label === entry.label ? undefined : { ...entry.add, label: entry.label };
-      toolbar();
-    });
-    b.draggable = true;
-    b.disabled = busy || changed;
-    b.setAttribute("aria-pressed", String(armed?.label === entry.label));
-    b.addEventListener("dragstart", (e) => {
-      e.dataTransfer?.setData(MIME, JSON.stringify(entry.add));
-      carried = entry.add;
-    });
-    b.addEventListener("dragend", () => {
-      carried = undefined;
-      target();
-    });
-    pal.append(b);
-  }
-  const more = document.createElement("select");
-  more.title = "More equipment";
-  more.disabled = busy || changed;
-  more.innerHTML = `<option value="">More…</option>` +
-    [...new Set(palette.classes.map((c) => c.group))]
-      .map((g) => `<optgroup label="${escape(g)}">${palette?.classes.filter((c) => c.group === g).map((c) => `<option>${escape(c.class)}</option>`).join("")}</optgroup>`)
-      .join("");
-  more.addEventListener("change", () => {
-    if (more.value) armed = { class: more.value, label: more.value };
-    toolbar();
-  });
-  pal.append(more);
 }
 
-async function startEditing(): Promise<void> {
+function startEditing(): void {
   editing = true;
   cy?.autoungrabify(false);
   failed = "";
-  toolbar();
-  const level = inside?.groups[0]?.id;
-  palette = level ? await ask<typeof palette>("cimoxide/palette", { level }).catch(() => undefined) : undefined;
   toolbar();
 }
 
@@ -1612,7 +1492,6 @@ function stopEditing(rearrange: boolean): void {
   editing = false;
   cy?.autoungrabify(true);
   changed = false;
-  armed = undefined;
   failed = "";
   if (rearrange && moved) arrange();
   toolbar();
@@ -1620,13 +1499,34 @@ function stopEditing(rearrange: boolean): void {
 
 /** An item moved: snapped to the grid, and the routes follow. */
 async function moved(node: NodeSingular): Promise<void> {
-  if (!cy || !inside || !current) return;
   const snap = (v: number, step: number) => Math.round(v / step) * step;
   node.union(node.descendants()).forEach((n) => {
     if (n.data("kind") === "group") return;
     const p = n.position();
     n.position({ x: snap(p.x, 4), y: snap(p.y, 14) });
   });
+  await reroute();
+}
+
+/** Where everything is, in the layout's own coordinates. */
+function placed(): Map<string, [number, number]> {
+  const { screen, back } = current as NonNullable<typeof current>;
+  return new Map(Object.entries(screen.nodes).map(([id, [x, y]]) => [id, back({ x, y })]));
+}
+
+/** Puts the items still there back where they were, after the substation was drawn anew. */
+async function keep(was: Map<string, [number, number]>): Promise<void> {
+  if (!cy || !current) return;
+  for (const [id, p] of was) {
+    const n = cy.getElementById(id);
+    if (n.nonempty()) n.position(current.to(p));
+  }
+  await reroute();
+}
+
+/** The routes anew, for where the items are now. */
+async function reroute(): Promise<void> {
+  if (!cy || !inside || !current) return;
   const core = cy;
   const nodes = Object.fromEntries(inside.items.map((it) => {
     const p = core.getElementById(it.id).position();
@@ -1634,7 +1534,8 @@ async function moved(node: NodeSingular): Promise<void> {
   }));
   try {
     const again = await ask<Layout | null>("cimoxide/reroute", { id: inside.id, layout: { ...current.screen, nodes, edges: {} } });
-    if (!again || !current) return;
+    // Drawn anew meanwhile: these are for what is gone.
+    if (!again || !current || cy !== core) return;
     current = { ...current, screen: { ...again, flipY: false } };
     changed = true;
     paint(current.screen, links(), true, true);
@@ -1668,6 +1569,7 @@ async function saveDiagram(): Promise<void> {
     chosen.inside = `dl:${done.id}`;
     relaid.inside = false;
     editing = false;
+    changed = false;
     redraw = true;
   } catch (e) {
     failed = messageOf(e);
@@ -1675,160 +1577,6 @@ async function saveDiagram(): Promise<void> {
     busy = false;
     toolbar();
   }
-}
-
-/** A topology edit inside the substation shown; in a DL diagram, drawn there too, what is new `at`. */
-async function topology(op: TopologyOp, at: Point | null = null): Promise<void> {
-  if (!inside || busy) return;
-  if (changed) {
-    failed = "save or discard the moves first";
-    toolbar();
-    return;
-  }
-  const diagram = diagramOf(current?.from);
-  busy = true;
-  failed = "";
-  toolbar();
-  keepView = anchor();
-  try {
-    await ask("cimoxide/topology", { substation: inside.id, op, diagram, at: at && current ? current.back(at) : null });
-    redraw = true;
-  } catch (e) {
-    failed = messageOf(e);
-    keepView = undefined;
-  } finally {
-    busy = false;
-    toolbar();
-  }
-}
-
-function deletePicked(): void {
-  const it = picked?.kind === "item" ? itemOf(picked.id) : undefined;
-  if (it && !it.junction) void topology({ op: "delete", ids: [it.id] });
-}
-
-/** How far `p` is from wire `e`, as drawn. */
-function distance(e: EdgeSingular, p: Point): number {
-  return offLine([e.sourceEndpoint(), ...(e.segmentPoints() ?? []), e.targetEndpoint()], p);
-}
-
-/** What is at `p` (in the scene's coordinates): an item, a wire, the voltage level around it. */
-function hit(p: Point, except?: NodeSingular): { node?: NodeSingular; edge?: EdgeSingular; group?: string } {
-  const core = cy as Core;
-  const pad = 4 / core.zoom();
-  const within = (n: NodeSingular, by = pad) => {
-    const bb = n.boundingBox({ includeLabels: false });
-    return p.x >= bb.x1 - by && p.x <= bb.x2 + by && p.y >= bb.y1 - by && p.y <= bb.y2 + by;
-  };
-  const node = core.nodes().filter((n) => n.data("kind") !== "group" && (!except || n.id() !== except.id()) && within(n));
-  const edge = node.empty() ? core.edges().filter((e) => distance(e, p) < 6 / core.zoom()) : core.collection();
-  const group = core.nodes('[kind = "group"]').filter((g) => within(g, 0));
-  return {
-    node: node.nonempty() ? (node.first() as NodeSingular) : undefined,
-    edge: edge.nonempty() ? (edge.first() as EdgeSingular) : undefined,
-    group: group.nonempty() ? group.last().id().slice(2) : inside?.groups.length === 1 ? inside.groups[0].id : undefined,
-  };
-}
-
-/** Where a palette entry dropped at `p` goes, and the edit that puts it there: a bay onto a busbar, a
- * switch into a wire, else equipment in the voltage level there. A text says why it goes nowhere. */
-function landing(entry: { class?: string; template?: string }, p: Point): { onto: cytoscape.CollectionArgument; op: TopologyOp } | string {
-  const at = hit(p);
-  if (entry.template) {
-    if (!at.node || !isBus(at.node)) return "drop a bay onto a busbar";
-    return { onto: at.node, op: { op: "bay", template: entry.template, bus: at.node.id() } };
-  }
-  const cls = entry.class as string;
-  const isSwitch = palette?.classes.some((c) => c.class === cls && c.group === "Switches");
-  if (isSwitch && at.edge) return { onto: at.edge, op: { op: "insert", class: cls, terminal: at.edge.id().slice(2) } };
-  const level = (at.node && itemOf(at.node.id())?.group) || at.group;
-  if (!level) return "drop it into a voltage level";
-  return { onto: (cy as Core).getElementById(`g:${level}`), op: { op: "add", class: cls, level } };
-}
-
-/** Marks where a palette entry would land at `p`. */
-function aim(entry: { class?: string; template?: string }, p: Point): void {
-  const at = landing(entry, p);
-  target(typeof at === "string" ? undefined : at.onto);
-}
-
-/** Marks where a drop would land, while something is dragged; nothing, when it would land nowhere. */
-function target(el?: cytoscape.CollectionArgument): void {
-  cy?.$(".target").removeClass("target");
-  el?.addClass("target");
-}
-
-/** What is being dragged from the palette: `dragover` cannot read what is carried. */
-let carried: { class?: string; template?: string } | undefined;
-
-/**
- * Where the view was before a topology edit: drawn again, it stays there, not fitted anew. The
- * drawing may shift as a whole, so the view keeps an item near its middle where it was.
- */
-let keepView: { zoom: number; id: string; at: Point } | undefined;
-
-function anchor(): typeof keepView {
-  if (!cy) return undefined;
-  const core = cy;
-  const middle = { x: core.width() / 2, y: core.height() / 2 };
-  const items = core.nodes().filter((n) => n.data("kind") !== "group");
-  if (items.empty()) return undefined;
-  const off = (n: NodeSingular) => Math.hypot(n.renderedPosition().x - middle.x, n.renderedPosition().y - middle.y);
-  const near = items.min((n) => off(n as NodeSingular)).ele as NodeSingular;
-  return { zoom: core.zoom(), id: near.id(), at: { ...near.renderedPosition() } };
-}
-
-/** The view as `keep` had it, if its item is still drawn and the drawing in view. */
-function restore(keep: NonNullable<typeof keepView>): void {
-  const core = cy as Core;
-  const el = core.getElementById(keep.id);
-  if (el.empty() || !el.isNode()) return;
-  const fitted = { zoom: core.zoom(), pan: { ...core.pan() } };
-  core.zoom(keep.zoom);
-  const now = el.renderedPosition();
-  core.panBy({ x: keep.at.x - now.x, y: keep.at.y - now.y });
-  const bb = core.elements().renderedBoundingBox({});
-  const [w, h] = [core.width(), core.height()];
-  // Nothing of it in view any more: as fitted.
-  if (bb.x2 < 0 || bb.y2 < 0 || bb.x1 > w || bb.y1 > h) {
-    core.viewport(fitted);
-    return;
-  }
-  // A drawing that fits at this zoom is moved wholly into view, as little as it takes.
-  const pad = 20;
-  const into = (lo: number, hi: number, size: number) => (hi - lo > size - 2 * pad ? 0 : lo < pad ? pad - lo : hi > size - pad ? size - pad - hi : 0);
-  core.panBy({ x: into(bb.x1, bb.x2, w), y: into(bb.y1, bb.y2, h) });
-}
-
-/** `el` is wholly in view. */
-function inView(el: cytoscape.SingularElementArgument): boolean {
-  const core = cy as Core;
-  const bb = el.renderedBoundingBox({ includeLabels: false });
-  return bb.x1 >= 0 && bb.y1 >= 0 && bb.x2 <= core.width() && bb.y2 <= core.height();
-}
-
-/** A palette entry dropped at `p`. */
-function drop(entry: { class?: string; template?: string }, p: Point): void {
-  const at = landing(entry, p);
-  if (typeof at !== "string") {
-    void topology(at.op, p);
-    return;
-  }
-  failed = at;
-  toolbar();
-}
-
-/** A node let go of, while editing: a junction onto another joins them, else a move. */
-function released(node: NodeSingular): void {
-  target();
-  if (node.data("kind") === "junction") {
-    const onto = hit(node.position(), node).node;
-    if (onto && isBus(onto)) {
-      void topology({ op: "merge", from: node.id(), into: onto.id() });
-      return;
-    }
-  }
-  void moved(node);
 }
 
 const graphBox = document.getElementById("graph") as HTMLElement;
@@ -1841,25 +1589,4 @@ zoomSpeeds(pageBox, (factor, e) => {
   const decades = zoomOf(e, factor);
   if (decades) pageView.zoomBy(10 ** decades, e.clientX, e.clientY);
 });
-/** The scene's coordinates of a point on the screen. */
-function sceneAt(clientX: number, clientY: number): Point {
-  const core = cy as Core;
-  const box = graphBox.getBoundingClientRect();
-  const pan = core.pan();
-  return { x: (clientX - box.left - pan.x) / core.zoom(), y: (clientY - box.top - pan.y) / core.zoom() };
-}
-graphBox.addEventListener("dragover", (e) => {
-  if (!editing || !e.dataTransfer?.types.includes(MIME)) return;
-  e.preventDefault();
-  if (carried && cy) aim(carried, sceneAt(e.clientX, e.clientY));
-});
-graphBox.addEventListener("dragleave", () => target());
-graphBox.addEventListener("drop", (e) => {
-  target();
-  const data = e.dataTransfer?.getData(MIME);
-  if (!editing || !data || !cy) return;
-  e.preventDefault();
-  drop(JSON.parse(data), sceneAt(e.clientX, e.clientY));
-});
-
 vscode.postMessage({ type: "ready" });

@@ -57,7 +57,7 @@ export interface Hooks {
 }
 
 /** How far `p` is from the line along `points`. */
-export function offLine(points: { x: number; y: number }[], p: { x: number; y: number }): number {
+function offLine(points: { x: number; y: number }[], p: { x: number; y: number }): number {
   let off = Infinity;
   for (let i = 1; i < points.length; i++) {
     const [a, b] = [points[i - 1], points[i]];
