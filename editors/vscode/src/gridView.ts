@@ -13,23 +13,15 @@ import {
   ViewColumn,
   WebviewPanel,
   window,
-  workspace,
 } from "vscode";
 import { LanguageClient, WorkspaceEdit as LspWorkspaceEdit } from "vscode-languageclient/node";
 import { applyEdit } from "./applyEdit";
-import { activeFile, openAt, validateSet } from "./open";
+import { activeFile, Location, openAt, validateSet } from "./open";
+import { messageOf } from "./text";
 
-/** A place in a file, as the server sends it. */
-interface Location {
-  uri: string;
-  range: { start: { line: number; character: number }; end: { line: number; character: number } };
-}
-
-/** The `cimoxide/grid` response; `null` before the set's first validation. */
+/** The `cimoxide/grid` response, as far as it is not only passed on; `null` before the set's first validation. */
 interface Grid {
   files: string[];
-  nodes: unknown[];
-  edges: unknown[];
 }
 
 /**
@@ -134,7 +126,7 @@ class GridPanel {
 <body>
 <div id="bar"><button id="back" title="Back to the grid (Escape)">&larr; Grid</button><select id="layout" title="Layout"></select><label id="drawn" title="Substations drawn out, with their busbars, switches and equipment, instead of a box for each" style="display:none"><input type="checkbox">Detailed</label><label id="relaid" title="What the diagram draws, laid out automatically instead of as it has it" style="display:none"><input type="checkbox">Auto layout</label><select id="colour" title="Colour by" style="display:none"><option value="voltage">Voltage level</option><option value="state">State (SV)</option></select><select id="values" title="The SV's values beside what they describe: all, those that need attention (loaded from 80 %, 5 % off nominal), or none" style="display:none"><option value="exceptions">Values: exceptions</option><option value="all">Values: all</option><option value="off">Values: off</option></select><input id="search" type="search" placeholder="Find a substation"><span id="edit"></span></div>
 <div id="palette" style="display:none"></div>
-<div id="main"><div id="stage"><div id="graph"></div><div id="page"></div><div id="info"></div></div></div>
+<div id="stage"><div id="graph"></div><div id="page"></div><div id="info"></div></div>
 <div id="foot"><span id="legend"></span><span id="summary"></span><span id="help">?</span></div>
 <script nonce="${nonce}" src="${script}"></script>
 </body>
@@ -153,15 +145,11 @@ class GridPanel {
     this.panel.onDidDispose(() => this.dispose(), null, this.disposables);
   }
 
-  private post(grid: Grid): void {
-    this.panel.webview.postMessage({ type: "grid", grid });
-  }
-
   private async update(): Promise<void> {
     const grid = await this.client.sendRequest<Grid | null>(GRID_REQUEST, { uri: this.uri.toString() });
     if (grid) {
       this.files = new Set(grid.files);
-      this.post(grid);
+      this.panel.webview.postMessage({ type: "grid", grid });
     }
     if (this.inside) {
       await this.updateInside();
@@ -229,7 +217,7 @@ class GridPanel {
       }
       reply(answer);
     } catch (e) {
-      reply(null, e instanceof Error ? e.message : String(e));
+      reply(null, messageOf(e));
     }
   }
 

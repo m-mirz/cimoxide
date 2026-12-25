@@ -1,11 +1,10 @@
 // Panning the drawing with the middle or right mouse button held, over anything in it: the left
-// button can then move what it grabs (while editing) without a pan ever doing so by accident. As
-// cimlens has it (web/src/grid/pan.ts).
+// button can then move what it grabs (while editing) without a pan ever doing so by accident.
 
 import type { Core } from "cytoscape";
 
 /** Pans whatever `cy()` draws in `container` while the middle or right button is held. */
-export function panWithOtherButtons(container: HTMLElement, cy: () => Core | undefined): () => void {
+export function panWithOtherButtons(container: HTMLElement, cy: () => Core | undefined): void {
   let from: { x: number; y: number } | null = null;
   let dragged = false;
   const down = (e: PointerEvent) => {
@@ -16,7 +15,7 @@ export function panWithOtherButtons(container: HTMLElement, cy: () => Core | und
     from = { x: e.clientX, y: e.clientY };
     dragged = false;
     container.setPointerCapture(e.pointerId);
-    container.style.cursor = 'grabbing';
+    container.style.cursor = "grabbing";
   };
   const move = (e: PointerEvent) => {
     if (!from) return;
@@ -34,7 +33,7 @@ export function panWithOtherButtons(container: HTMLElement, cy: () => Core | und
     e.stopPropagation();
     from = null;
     container.releasePointerCapture?.(e.pointerId);
-    container.style.cursor = '';
+    container.style.cursor = "";
   };
   // The browser's menu after a right-button pan would be in the way; the drawing offers none.
   const menu = (e: MouseEvent) => {
@@ -48,20 +47,12 @@ export function panWithOtherButtons(container: HTMLElement, cy: () => Core | und
       e.stopPropagation();
     }
   };
-  container.addEventListener('pointerdown', down, true);
-  container.addEventListener('pointermove', move, true);
-  container.addEventListener('pointerup', up, true);
-  container.addEventListener('pointercancel', up, true);
-  container.addEventListener('mousedown', mouse, true);
-  container.addEventListener('contextmenu', menu);
-  return () => {
-    container.removeEventListener('pointerdown', down, true);
-    container.removeEventListener('pointermove', move, true);
-    container.removeEventListener('pointerup', up, true);
-    container.removeEventListener('pointercancel', up, true);
-    container.removeEventListener('mousedown', mouse, true);
-    container.removeEventListener('contextmenu', menu);
-  };
+  container.addEventListener("pointerdown", down, true);
+  container.addEventListener("pointermove", move, true);
+  container.addEventListener("pointerup", up, true);
+  container.addEventListener("pointercancel", up, true);
+  container.addEventListener("mousedown", mouse, true);
+  container.addEventListener("contextmenu", menu);
 }
 
 /**
@@ -70,16 +61,16 @@ export function panWithOtherButtons(container: HTMLElement, cy: () => Core | und
  */
 export function panFromNodes(cy: Core, ungrabbed: () => boolean): void {
   let last: { x: number; y: number } | null = null;
-  cy.on('tapstart', 'node', (e) => {
+  cy.on("tapstart", "node", (e) => {
     last = ungrabbed() ? { ...e.renderedPosition } : null;
   });
-  cy.on('tapdrag', (e) => {
+  cy.on("tapdrag", (e) => {
     if (!last) return;
     const p = e.renderedPosition;
     cy.panBy({ x: p.x - last.x, y: p.y - last.y });
     last = { ...p };
   });
-  cy.on('tapend', () => {
+  cy.on("tapend", () => {
     last = null;
   });
 }

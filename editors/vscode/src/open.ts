@@ -19,6 +19,12 @@ export interface Span {
   end: { line: number; character: number };
 }
 
+/** A place in a file, as the server sends it. */
+export interface Location {
+  uri: string;
+  range: Span;
+}
+
 /** Open `uri` in the first editor column with `span` selected. */
 export async function openAt(uri: string, span: Span, preserveFocus = false): Promise<void> {
   const selection = new Range(span.start.line, span.start.character, span.end.line, span.end.character);

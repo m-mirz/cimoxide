@@ -3,8 +3,8 @@
 // canvas of its own, not in Cytoscape: a page is thousands of lines that join
 // no two nodes, and stays smooth to pan and zoom only if they are stroked together.
 
-import { Symbol, symbolOf, symbolSvg } from "../symbols";
-import { crowded, Label } from "./declutter";
+import { drawnSymbol, Symbol, symbolSvg } from "../symbols";
+import { Box, crowded, Label } from "./declutter";
 
 export interface PageItem {
   /** None for a text or a line that stands for no object. */
@@ -56,6 +56,18 @@ export interface Hooks {
   hover(it: PageItem | undefined, x: number, y: number): void;
 }
 
+/** How far `p` is from the line along `points`. */
+export function offLine(points: { x: number; y: number }[], p: { x: number; y: number }): number {
+  let off = Infinity;
+  for (let i = 1; i < points.length; i++) {
+    const [a, b] = [points[i - 1], points[i]];
+    const [dx, dy] = [b.x - a.x, b.y - a.y];
+    const t = dx || dy ? Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / (dx * dx + dy * dy))) : 0;
+    off = Math.min(off, Math.hypot(p.x - a.x - t * dx, p.y - a.y - t * dy));
+  }
+  return off;
+}
+
 type Kind = "frame" | "substation" | "line" | "wire" | "bar" | "node" | "switch" | "equipment" | "text";
 
 interface Drawn {
@@ -63,7 +75,7 @@ interface Drawn {
   kind: Kind;
   symbol: Symbol;
   points: { x: number; y: number }[];
-  box: { x1: number; y1: number; x2: number; y2: number };
+  box: Box;
   /** As the hooks last coloured it: asked once, not at every frame. */
   colour: string;
   faint?: boolean;
@@ -77,14 +89,6 @@ function kindOf(it: PageItem): Kind {
   if (/Node$/.test(it.class) || it.class === "BusbarSection") return line ? "bar" : "node";
   if (line) return "line";
   return it.open !== undefined ? "switch" : "equipment";
-}
-
-function symbolFor(it: PageItem): Symbol {
-  const s = symbolOf(it.class) ?? (it.open !== undefined ? "breaker" : "other");
-  if (s === "breaker") return it.open ? "breakerOpen" : "breaker";
-  if (s === "disconnector") return it.open ? "disconnectorOpen" : "disconnector";
-  if (s === "transformer" && it.terminals >= 3) return "transformer3";
-  return s;
 }
 
 /** Symbols that look the same whichever way their terminals are: drawn upright. */
@@ -134,7 +138,7 @@ export class PageView {
     this.drawn = page.items.map((it) => {
       const points = it.points.map(([x, y]) => ({ x, y: page.flipY ? -y : y }));
       const [xs, ys] = [points.map((p) => p.x), points.map((p) => p.y)];
-      return { it, kind: kindOf(it), symbol: symbolFor(it), points, box: { x1: Math.min(...xs), y1: Math.min(...ys), x2: Math.max(...xs), y2: Math.max(...ys) }, colour: "" };
+      return { it, kind: kindOf(it), symbol: drawnSymbol(it.class, it.open, it.terminals), points, box: { x1: Math.min(...xs), y1: Math.min(...ys), x2: Math.max(...xs), y2: Math.max(...ys) }, colour: "" };
     });
     this.selected.clear();
     this.hits = undefined;
@@ -185,7 +189,7 @@ export class PageView {
     this.settle(true);
   }
 
-  private bounds(of: Drawn[]): Drawn["box"] {
+  private bounds(of: Drawn[]): Box {
     const b = { x1: Infinity, y1: Infinity, x2: -Infinity, y2: -Infinity };
     for (const { box } of of) {
       b.x1 = Math.min(b.x1, box.x1);
@@ -196,7 +200,7 @@ export class PageView {
     return b;
   }
 
-  private to(b: Drawn["box"], most: number): void {
+  private to(b: Box, most: number): void {
     const [w, h] = [this.host.clientWidth, this.host.clientHeight];
     const zoom = Math.min(most, Math.max(1, w - 60) / Math.max(b.x2 - b.x1, 1e-9), Math.max(1, h - 60) / Math.max(b.y2 - b.y1, 1e-9));
     this.view = { zoom, x: w / 2 - ((b.x1 + b.x2) / 2) * zoom, y: h / 2 - ((b.y1 + b.y2) / 2) * zoom };
@@ -301,7 +305,7 @@ export class PageView {
   }
 
   /** Whether `box`, `by` wider on each side, is in view. */
-  private inView(box: Drawn["box"], by: number): boolean {
+  private inView(box: Box, by: number): boolean {
     const { zoom, x, y } = this.view;
     return (box.x2 + by) * zoom + x >= 0 && (box.x1 - by) * zoom + x <= this.host.clientWidth && (box.y2 + by) * zoom + y >= 0 && (box.y1 - by) * zoom + y <= this.host.clientHeight;
   }
@@ -415,8 +419,7 @@ export class PageView {
   /** How far below its point, in pixels, an item's label has its first line. */
   private offset(d: Drawn): number {
     if (d.kind === "bar" || d.kind === "frame") return -5;
-    if (this.beside(d)) return FONT / 3;
-    if (d.kind === "line" || d.kind === "text") return FONT / 3;
+    if (this.beside(d) || d.kind === "line" || d.kind === "text") return FONT / 3;
     return (this.across(d) * this.view.zoom) / 2 + FONT + 1;
   }
 
@@ -467,10 +470,11 @@ export class PageView {
     const found: PageView["labels"] = [];
     const named: string[] = [];
     this.drawn.forEach((d, i) => {
+      const priority = KIND_RANK[d.kind] * 10 + this.hooks.rank(d.it);
       // Symbols are in the way of the names that matter less.
       if (d.points.length === 1 && (d.kind === "substation" || (px >= 9 && (d.kind === "equipment" || d.kind === "switch"))) && this.inView(d.box, 0)) {
         const [r, cx, cy] = [(this.across(d) * zoom) / 2, d.points[0].x * zoom + x, d.points[0].y * zoom + y];
-        boxes.push({ id: `${i}#shape`, priority: KIND_RANK[d.kind] * 10 + this.hooks.rank(d.it), box: { x1: cx - r, y1: cy - r, x2: cx + r, y2: cy + r }, kept: true, owner: String(i), shape: true });
+        boxes.push({ id: `${i}#shape`, priority, box: { x1: cx - r, y1: cy - r, x2: cx + r, y2: cy + r }, kept: true, owner: String(i), shape: true });
       }
       const chosen = this.selected.has(d.it);
       const value = d.it.id ? this.hooks.value(d.it) : null;
@@ -487,16 +491,16 @@ export class PageView {
         align = "left";
       } else if (d.kind === "bar" || d.kind === "frame") {
         // Above it, from its left end; an upright one's upper end.
-        at = { x: d.box.x1, y: d.box.y1 };
+        at = { x: d.box.x1, y: d.box.y1 - ((lines.length - 1) * (FONT + 1)) / zoom };
         align = "left";
       }
-      const [sx, sy] = [at.x * zoom + x, at.y * zoom + y + this.offset(d) - (d.kind === "bar" || d.kind === "frame" ? (lines.length - 1) * (FONT + 1) : 0)];
+      const [sx, sy] = [at.x * zoom + x, at.y * zoom + y + this.offset(d)];
       const left = align === "left" ? sx : sx - width / 2;
       const box = { x1: left, y1: sy - FONT, x2: left + width, y2: sy + (lines.length - 1) * (FONT + 1) + 2 };
       if (box.x2 < 0 || box.x1 > this.host.clientWidth || box.y2 < 0 || box.y1 > this.host.clientHeight) return;
-      boxes.push({ id: String(i), priority: KIND_RANK[d.kind] * 10 + this.hooks.rank(d.it), box, kept: chosen, owner: String(i) });
+      boxes.push({ id: String(i), priority, box, kept: chosen, owner: String(i) });
       named.push(String(i));
-      found.push({ d, lines, x: at.x, y: at.y - (d.kind === "bar" || d.kind === "frame" ? ((lines.length - 1) * (FONT + 1)) / zoom : 0), align });
+      found.push({ d, lines, x: at.x, y: at.y, align });
     });
     const hidden = crowded(boxes);
     this.labels = found.filter((_, i) => !hidden.has(named[i]));
@@ -511,19 +515,14 @@ export class PageView {
       if (!d.it.id) continue;
       const reach = d.points.length > 1 ? 5 / zoom : Math.max(this.across(d) / 2, 4 / zoom);
       if (p.x < d.box.x1 - reach || p.x > d.box.x2 + reach || p.y < d.box.y1 - reach || p.y > d.box.y2 + reach) continue;
-      let off = Infinity;
+      let off = Math.hypot(p.x - d.points[0].x, p.y - d.points[0].y);
       if (d.points.length > 1) {
-        for (let i = 1; i < d.points.length; i++) {
-          const [a, b] = [d.points[i - 1], d.points[i]];
-          const [dx, dy] = [b.x - a.x, b.y - a.y];
-          const t = dx || dy ? Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / (dx * dx + dy * dy))) : 0;
-          off = Math.min(off, Math.hypot(p.x - a.x - t * dx, p.y - a.y - t * dy));
-        }
+        off = offLine(d.points, p);
         // Behind the symbols, and wires behind what they join; a frame holds all of it.
         if (d.kind === "frame") off = reach * 1000;
         else if (off <= reach) off += reach * (d.kind === "wire" ? 200 : 100);
         else off = Infinity;
-      } else off = Math.hypot(p.x - d.points[0].x, p.y - d.points[0].y);
+      }
       if (off < (best?.off ?? Infinity)) best = { d, off };
     }
     return best?.d.it;

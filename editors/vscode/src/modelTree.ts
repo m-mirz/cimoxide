@@ -28,8 +28,9 @@ import { LanguageClient, WorkspaceEdit as LspWorkspaceEdit } from "vscode-langua
 import { applyEdit, SYNC_LIMIT } from "./applyEdit";
 import { ChosenSet } from "./modelSet";
 import { Reveal, revealInGrid } from "./gridView";
-import { activeFile, isXmlLanguage, openAt, openEdited, validateSet } from "./open";
+import { activeFile, isXmlLanguage, Location, openAt, openEdited, validateSet } from "./open";
 import { symbolOf } from "./symbols";
+import { messageOf, plural } from "./text";
 
 const TREE_REQUEST = "cimoxide/tree";
 const PATH_REQUEST = "cimoxide/treePath";
@@ -41,7 +42,6 @@ const ADDABLE_REQUEST = "cimoxide/addable";
 const ADD_REQUEST = "cimoxide/add";
 const FIXES_REQUEST = "cimoxide/fixes";
 const RENAME_REQUEST = "cimoxide/rename";
-/** What VS Code hands an extension at most of a file. */
 const VIEW = "cimoxide.model";
 /** The scheme of the tree items' `resourceUri`, which carries their findings to the badge. */
 const SCHEME = "cimoxide-tree";
@@ -50,11 +50,6 @@ interface Findings {
   violation: number;
   warning: number;
   info: number;
-}
-
-interface Location {
-  uri: string;
-  range: { start: { line: number; character: number }; end: { line: number; character: number } };
 }
 
 /** A node as the server sends it. */
@@ -125,8 +120,8 @@ function total(f: Findings): number {
 
 function counts(f: Findings): string {
   const parts: string[] = [];
-  if (f.violation) parts.push(`${f.violation} error${f.violation === 1 ? "" : "s"}`);
-  if (f.warning) parts.push(`${f.warning} warning${f.warning === 1 ? "" : "s"}`);
+  if (f.violation) parts.push(plural(f.violation, "error"));
+  if (f.warning) parts.push(plural(f.warning, "warning"));
   if (f.info) parts.push(`${f.info} info`);
   return parts.join(", ");
 }
@@ -278,8 +273,7 @@ function isCim(uri: Uri, languageId: string): boolean {
 
 /** What the tree calls the set of `uri`: the files chosen, or its folder. */
 function setName(chosen: ChosenSet, uri: Uri): string {
-  const n = chosen.files.length;
-  return chosen.has(uri) ? `chosen, ${n} file${n === 1 ? "" : "s"}` : path.basename(path.dirname(uri.fsPath));
+  return chosen.has(uri) ? `chosen, ${plural(chosen.files.length, "file")}` : path.basename(path.dirname(uri.fsPath));
 }
 
 export function registerModelTree(context: ExtensionContext, client: () => LanguageClient | undefined, chosen: ChosenSet): ModelTree {
@@ -288,14 +282,17 @@ export function registerModelTree(context: ExtensionContext, client: () => Langu
   const view: TreeView<Entry> = window.createTreeView(VIEW, { treeDataProvider: tree, showCollapseAll: true });
   let refresh: NodeJS.Timeout | undefined;
 
-  const follow = (uri: Uri | undefined, languageId: string | undefined): void => {
-    // A tab with no text editor (a file over 50 MB): an XML file by its name.
-    if (!uri || !(languageId ? isCim(uri, languageId) : activeFile()?.toString() === uri.toString())) return;
-    if (tree.uri && chosen.keyOf(tree.uri) === chosen.keyOf(uri)) return;
+  const showSet = (uri: Uri): void => {
     tree.uri = uri;
     view.description = setName(chosen, uri);
     commands.executeCommand("setContext", "cimoxide.model.active", true);
     tree.refresh();
+  };
+  const follow = (uri: Uri | undefined, languageId: string | undefined): void => {
+    // A tab with no text editor (a file over 50 MB): an XML file by its name.
+    if (!uri || !(languageId ? isCim(uri, languageId) : activeFile()?.toString() === uri.toString())) return;
+    if (tree.uri && chosen.keyOf(tree.uri) === chosen.keyOf(uri)) return;
+    showSet(uri);
   };
   // A file VS Code keeps from extensions: say so once, and where its model is.
   const noticed = new Set<string>();
@@ -454,19 +451,14 @@ export function registerModelTree(context: ExtensionContext, client: () => Langu
     try {
       added = await c.sendRequest(ADD_REQUEST, { uri, parent: arg.id, class: pick.label, name });
     } catch (e) {
-      window.showErrorMessage(`cimoxide: ${e instanceof Error ? e.message : e}`);
+      window.showErrorMessage(`cimoxide: ${messageOf(e)}`);
       return;
     }
     if (!(await applyEdit(c, added.edit as LspWorkspaceEdit))) return;
     await openAt(added.uri, added.select);
   };
-  // Renaming is the editor's: put the cursor on the object's start tag and ask for it.
   // The tree's edits are the server's, from the files as they are: so they
   // work where the editor's do not, in a file over 50 MB (made on disk).
-  const apply = async (edit: LspWorkspaceEdit, refactoring = false): Promise<Uri[]> => {
-    const c = client();
-    return (c && (await applyEdit(c, edit, refactoring))) ?? [];
-  };
   const rename = async (e: Entry | undefined): Promise<void> => {
     const c = client();
     if (!c || !tree.uri || !e?.id) return;
@@ -474,9 +466,9 @@ export function registerModelTree(context: ExtensionContext, client: () => Langu
     if (!newName || newName === e.id) return;
     try {
       const edit = await c.sendRequest<LspWorkspaceEdit>(RENAME_REQUEST, { uri: tree.uri.toString(), id: e.id, newName });
-      await openEdited(await apply(edit, true));
+      await openEdited((await applyEdit(c, edit, true)) ?? []);
     } catch (err) {
-      window.showErrorMessage(`cimoxide: ${err instanceof Error ? err.message : err}`);
+      window.showErrorMessage(`cimoxide: ${messageOf(err)}`);
     }
   };
   // The quick fixes of an object's findings, as the editor offers them.
@@ -492,7 +484,7 @@ export function registerModelTree(context: ExtensionContext, client: () => Langu
     }
     const pick = await window.showQuickPick(found.map((f) => ({ label: f.title, detail: f.detail, f })), { placeHolder: `Fix ${e.class} ${e.label}` });
     if (!pick) return;
-    const changed = await apply(pick.f.edit);
+    const changed = (await applyEdit(c, pick.f.edit)) ?? [];
     if (pick.f.select) await openAt(pick.f.uri, pick.f.select);
     else await openEdited(changed);
   };
@@ -514,13 +506,8 @@ export function registerModelTree(context: ExtensionContext, client: () => Langu
     chosen.onDidChange(() => {
       tree.asked.clear();
       tree.uri = undefined;
-      const active = activeFile();
-      const shown = chosen.files[0] ?? active;
-      if (!shown) return;
-      tree.uri = shown;
-      view.description = setName(chosen, shown);
-      commands.executeCommand("setContext", "cimoxide.model.active", true);
-      tree.refresh();
+      const uri = chosen.files[0] ?? activeFile();
+      if (uri) showSet(uri);
     }),
     // With `cimoxide.model.followCursor`, the tree follows the cursor while it is visible.
     window.onDidChangeTextEditorSelection((e) => {
