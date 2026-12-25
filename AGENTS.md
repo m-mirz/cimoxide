@@ -308,6 +308,13 @@ non-SSH file whose profile carries the class (the parent's own first), after the
 there of an object the parent holds, plus an empty `rdf:about` in the SSH file when the class is
 in SSH. No mandatory fields: the findings ask for them, and the quick fixes add them.
 
+Converting (`cimoxide/convert`, `src/convert.rs`; the extension's `src/convert.ts`) runs `cimimport` on a
+file, or on the CGMES 2.4.15 set a file is of, into the directory the client names, on a thread of its own as
+a large grid takes seconds. Files already there come back as `exist` with nothing written, for the client to
+ask and send again with `overwrite`; a set is never written over itself. The 2.4.15 warning's `code`
+(`validate::CGMES_2_4`) is what its quick fix, and the extension, know it by. The extensions of the formats are
+in `src/convert.ts` and in `package.json`'s menu besides `cimimport::Format`.
+
 The grid and the tree are in `cimoxide-view`, which `cimlsp` serves, and which runs on wasm as well (gridox-web
 draws them in a browser), so threads stay out of it. Where an object is written is not in the data: a view asks its
 caller, through `cimview::Locations`, which `ModelSet` answers with a document and range.

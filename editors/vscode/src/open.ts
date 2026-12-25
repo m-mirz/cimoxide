@@ -26,16 +26,22 @@ export async function openAt(uri: string, span: Span, preserveFocus = false): Pr
 }
 
 /**
- * The XML file of the active editor tab: its text editor's, else the tab's
+ * The file of the active editor tab: its text editor's, else the tab's
  * own, as VS Code gives an extension no text editor of a file over 50 MB.
  */
-export function activeFile(): Uri | undefined {
+export function activeTabFile(): Uri | undefined {
   const editor = window.activeTextEditor;
   const uri = editor ? editor.document.uri : (() => {
     const input = window.tabGroups.activeTabGroup.activeTab?.input;
     return input instanceof TabInputText ? input.uri : undefined;
   })();
-  return uri?.scheme === "file" && uri.path.toLowerCase().endsWith(".xml") ? uri : undefined;
+  return uri?.scheme === "file" ? uri : undefined;
+}
+
+/** That file if it is XML. */
+export function activeFile(): Uri | undefined {
+  const uri = activeTabFile();
+  return uri?.path.toLowerCase().endsWith(".xml") ? uri : undefined;
 }
 
 /** Ask the server to validate `uri`'s model set, though it may not have the file open. */

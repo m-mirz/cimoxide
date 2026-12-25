@@ -19,6 +19,9 @@ use lsp_types::{Diagnostic, DiagnosticSeverity, NumberOrString, Position, Range,
 
 use crate::index::{IdKind, Index};
 
+/// The code of the warning that a file is CGMES 2.4.15.
+pub const CGMES_2_4: &str = "cgmes-2.4.15";
+
 /// What `cimox validate` takes as flags.
 #[derive(Debug, Default, Clone, serde::Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -196,6 +199,7 @@ pub fn validate(
                     diags.push(Diagnostic {
                         range: Range::default(),
                         severity: Some(DiagnosticSeverity::WARNING),
+                        code: Some(NumberOrString::String(CGMES_2_4.into())),
                         source: Some("cimoxide".into()),
                         message: "CGMES 2.4.15, read and checked as CGMES 3.0: what 3.0 renamed \
                                   or dropped is not understood, and what it added is reported \

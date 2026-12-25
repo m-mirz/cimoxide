@@ -6,7 +6,7 @@
 // the first workspace folder, draws a model set's grid ([`gridView`]) and
 // lists its objects in a tree ([`modelTree`]). A model set is a folder's CIM
 // files, or the files the user chose ([`modelSet`]), for the server and chat
-// alike.
+// alike. Other formats are converted to one ([`convert`]).
 
 import * as fs from "fs";
 import * as path from "path";
@@ -24,6 +24,7 @@ import {
 } from "vscode";
 import { LanguageClient, LanguageClientOptions, ServerOptions, WorkspaceEdit as LspWorkspaceEdit } from "vscode-languageclient/node";
 import { registerClaim } from "./claim";
+import { registerConvert } from "./convert";
 import { showGrid } from "./gridView";
 import { ChosenSet, registerModelSet } from "./modelSet";
 import { ModelTree, registerModelTree } from "./modelTree";
@@ -143,6 +144,7 @@ export async function activate(context: ExtensionContext): Promise<Api> {
   chosen = set;
   registerMcp(context);
   registerClaim(context);
+  registerConvert(context, () => client);
   const modelTree = registerModelTree(context, () => client, set);
   context.subscriptions.push(
     commands.registerCommand("cimoxide.showGrid", (uri?: Uri) => showGrid(context, client, uri)),

@@ -102,13 +102,21 @@ Language support for ENTSO-E **CGMES** and **Network Code (NC)** RDF/XML, powere
 
   ![Inside MicroGrid's PP_Brussels: its single-line diagram, voltage levels stacked from 380 kV down, with the SV's voltages and loadings beside each item](https://github.com/user-attachments/assets/0c4ec6d8-de9f-4459-9d50-b364f3b61152)
 
+- **Converting to CGMES 3.0** — *Convert to CGMES* on a MATPOWER case (`.m`), UCTE-DEF file (`.uct`),
+  PSS/E file (`.raw`, `.rawx`) or PowerFactory DGS file (`.dgs`) in the Explorer, or from the command
+  palette, writes it as a model set into a folder beside it, named after it. For a CGMES 2.4.15 set,
+  the quick fix on the warning at the top of its files does the same for the whole set, into a folder
+  whose name ends in `-cgmes3` (`cgmes3` inside it, if the set is the workspace's own folder). Existing
+  files are replaced only after asking. What the conversion assumed or left out is listed in the output
+  channel *cimoxide conversions* (*Show notes*).
 - **Chat** — an MCP server, `cimmcp`, offered to chat (Copilot agent mode): ask about the
   model sets of the workspace. Its tools list the model sets, summarise one (headers, object
   counts), find objects by class, name or attribute value, show an object with its references
   resolved, validate, list objects that several files define or type differently, run SPARQL
   and describe a CIM class. Three write: *export* a profile or the whole set as RDF/XML (or
   JSON), *edit* (update, copy, create and delete objects, written as export writes), and
-  *convert* a MATPOWER case (`.m`), UCTE-DEF file (`.uct`), PSS/E file (`.raw`) or PowerFactory DGS file (`.dgs`) to CGMES, into a directory of its
+  *convert* a MATPOWER case (`.m`), UCTE-DEF file (`.uct`), PSS/E file
+  (`.raw`, `.rawx`), PowerFactory DGS file (`.dgs`) or CGMES 2.4.15 set to CGMES 3.0, into a directory of its
   own that the other tools then read as a model set. They write inside the workspace, over an
   existing file only when told to, and never into a model set's own files. Asked about no set
   in particular, the tools read the model set chosen, if any. Turn it off with

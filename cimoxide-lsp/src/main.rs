@@ -13,12 +13,15 @@
 //!   substations holds, for the view's drill-down; `cimoxide/tree`: its
 //!   objects by container, area and class ([`tree`]), a level at a time;
 //!   `cimoxide/treePath`: the keys to expand to reach the object at a position.
+//! - `cimoxide/convert`: a grid of another format, or a CGMES 2.4.15 set, written as a CGMES 3.0
+//!   model set ([`convert`]).
 //!
 //! Initialization options (the VS Code extension sends its settings):
 //! `{ "common": bool, "quality": bool, "silence": [rule ids], "onType": bool }`.
 //! Profile files come from `CIMOXIDE_PROFILES` in the server's environment,
 //! as for `cimox`.
 
+mod convert;
 mod edit;
 mod features;
 mod index;
@@ -136,6 +139,12 @@ const TOPOLOGY: &str = "cimoxide/topology";
 /// user chose form one model set, taking them out of their directories' sets;
 /// none, every directory's set holds all its files again.
 const SET_FILES: &str = "cimoxide/setFiles";
+
+/// `cimoxide/convert` `{ "uri", "out", "overwrite"? }`: converts a file or the CGMES 2.4.15 set
+/// it is of into directory `out` ([`convert::Done`]).
+const CONVERT: &str = "cimoxide/convert";
+/// The extension's command that asks for it, with the file's URI.
+const CONVERT_COMMAND: &str = "cimoxide.convert";
 
 /// How long a burst of triggers is gathered before a set is validated.
 const DEBOUNCE: Duration = Duration::from_millis(300);
@@ -266,6 +275,12 @@ fn run(connection: Connection) -> Result<(), Box<dyn std::error::Error + Send + 
                 if connection.handle_shutdown(&req)? {
                     break;
                 }
+                // A large grid takes seconds, in which the editor asks for more.
+                if req.method == CONVERT {
+                    let (state, sender) = (state.clone(), connection.sender.clone());
+                    std::thread::spawn(move || sender.send(convert_request(&state, req).into()));
+                    continue;
+                }
                 let resp = handle_request(&state, &jobs, req);
                 connection.sender.send(Message::Response(resp))?;
             }
@@ -276,6 +291,14 @@ fn run(connection: Connection) -> Result<(), Box<dyn std::error::Error + Send + 
     drop(jobs);
     worker.join().ok();
     Ok(())
+}
+
+/// The open documents that are files, as they are in the editor.
+fn open_files(st: &State) -> HashMap<PathBuf, Arc<str>> {
+    st.docs
+        .iter()
+        .filter_map(|(u, d)| Some((u.to_file_path().ok()?, d.text.clone())))
+        .collect()
 }
 
 /// The set of a `file:` document, if it is a CIM document.
@@ -411,6 +434,25 @@ fn apply_change(text: &mut String, change: TextDocumentContentChangeEvent) {
     }
 }
 
+fn convert_request(state: &Shared, req: Request) -> Response {
+    let p: convert::Params = match serde_json::from_value(req.params) {
+        Ok(p) => p,
+        Err(e) => return error(req.id, ErrorCode::InvalidParams, e.to_string()),
+    };
+    let set = || {
+        let (key, chosen, open) = {
+            let st = state.lock().unwrap();
+            let key = p.uri.to_file_path().ok().and_then(|f| st.key_of(&f));
+            (key, st.chosen.clone(), open_files(&st))
+        };
+        key.map_or(Vec::new(), |k| validate::collect(&k, &chosen, &open))
+    };
+    match convert::convert(&p, set) {
+        Ok(done) => Response::new_ok(req.id, done),
+        Err(e) => error(req.id, ErrorCode::RequestFailed, e),
+    }
+}
+
 fn handle_request(state: &Shared, jobs: &Sender<SetKey>, req: Request) -> Response {
     let id = req.id.clone();
     let result = match req.method.as_str() {
@@ -532,6 +574,7 @@ fn handle_request(state: &Shared, jobs: &Sender<SetKey>, req: Request) -> Respon
             let uri = p.text_document.uri;
             let actions = with_set_files(state, &uri, |set, files| {
                 let mut out = quick_fixes(set, files, &uri, &p.context.diagnostics);
+                out.extend(conversion(&uri, &p.context.diagnostics));
                 let Some(el) = files
                     .iter()
                     .find(|f| f.name == uri.as_str())
@@ -1227,6 +1270,25 @@ fn quick_fixes(
         .collect()
 }
 
+/// For the warning that a file is CGMES 2.4.15, the action converting its set.
+fn conversion(uri: &Url, diagnostics: &[lsp_types::Diagnostic]) -> Option<CodeActionOrCommand> {
+    let old = lsp_types::NumberOrString::String(validate::CGMES_2_4.into());
+    let said = diagnostics.iter().find(|d| d.code.as_ref() == Some(&old))?;
+    let title = "Convert the model set to CGMES 3.0".to_string();
+    Some(CodeActionOrCommand::CodeAction(CodeAction {
+        title: title.clone(),
+        kind: Some(CodeActionKind::QUICKFIX),
+        diagnostics: Some(vec![said.clone()]),
+        command: Some(lsp_types::Command {
+            title,
+            command: CONVERT_COMMAND.into(),
+            arguments: Some(vec![serde_json::json!(uri)]),
+        }),
+        is_preferred: Some(true),
+        ..Default::default()
+    }))
+}
+
 #[derive(serde::Deserialize)]
 struct DeleteParams {
     uri: Url,
@@ -1346,12 +1408,7 @@ fn validate_loop(
         for key in keys {
             let (open, chosen) = {
                 let st = state.lock().unwrap();
-                let open: HashMap<PathBuf, Arc<str>> = st
-                    .docs
-                    .iter()
-                    .filter_map(|(u, d)| Some((u.to_file_path().ok()?, d.text.clone())))
-                    .collect();
-                (open, st.chosen.clone())
+                (open_files(&st), st.chosen.clone())
             };
             let started = Instant::now();
             let files = validate::collect(&key, &chosen, &open);
