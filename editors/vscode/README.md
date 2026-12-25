@@ -72,10 +72,10 @@ Language support for ENTSO-E **CGMES** and **Network Code (NC)** RDF/XML, powere
   draws them, on its Geographical Locations, or laid out automatically as a schematic, every line
   horizontal, vertical or at 45°, routed round other substations, with lines that share a stretch
   (double circuits among them) drawn side by side. Substations are boxes in their highest voltage's
-  colour; lines are wider the higher their voltage (legend in the side panel). Labels that would
+  colour; lines are wider the higher their voltage (key below the drawing). Labels that would
   crowd a more important one are hidden until you zoom in (Shift with the wheel zooms faster, Ctrl and
   Shift slower); hover anything for its name and values.
-  Select one for its voltage levels, equipment and findings; double-click a line to open where it
+  Select one for its voltage levels, equipment and findings, in a box over the drawing; double-click a line to open where it
   is written. Drag to pan, or pan with the middle or right button over anything. Findings are the
   *CIM Model* view's to show, not the drawing's.
 - **Detailed view** — the whole grid on one page with its substations drawn out (busbars, breakers,

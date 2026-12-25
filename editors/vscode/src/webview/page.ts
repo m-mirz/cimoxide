@@ -164,6 +164,11 @@ export class PageView {
     return true;
   }
 
+  /** Selects nothing. */
+  clear(): void {
+    if (this.selected.size) this.pick(undefined);
+  }
+
   /** Fades all but the objects whose name has `q`, and brings those into view. */
   search(q: string): void {
     const found = q ? this.drawn.filter((d) => d.it.id && d.kind !== "wire" && d.it.label.toLowerCase().includes(q)) : [];

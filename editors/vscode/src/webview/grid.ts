@@ -165,26 +165,39 @@ style.textContent = `
   html, body { height: 100%; margin: 0; padding: 0; overflow: hidden; }
   body { display: flex; flex-direction: column; color: var(--vscode-foreground); background: var(--vscode-editor-background);
          font-family: var(--vscode-font-family); font-size: var(--vscode-font-size); }
-  #bar { display: flex; gap: 12px; align-items: center; padding: 6px 10px; border-bottom: 1px solid var(--vscode-panel-border); }
+  #bar { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; padding: 6px 10px; border-bottom: 1px solid var(--vscode-panel-border); }
   #hover { position: fixed; z-index: 5; max-width: 280px; padding: 4px 8px; pointer-events: none; display: none;
            color: var(--vscode-editorHoverWidget-foreground); background: var(--vscode-editorHoverWidget-background);
            border: 1px solid var(--vscode-editorHoverWidget-border); }
   #hover div { color: var(--vscode-descriptionForeground); }
   #layout, #colour, #values { color: var(--vscode-dropdown-foreground); background: var(--vscode-dropdown-background);
             border: 1px solid var(--vscode-dropdown-border, transparent); padding: 2px 4px; }
-  #search { width: 220px; color: var(--vscode-input-foreground); background: var(--vscode-input-background);
+  #search { flex: 0 1 220px; min-width: 80px; box-sizing: border-box; color: var(--vscode-input-foreground); background: var(--vscode-input-background);
             border: 1px solid var(--vscode-input-border, transparent); padding: 3px 6px; }
   #back { display: none; color: var(--vscode-button-secondaryForeground); background: var(--vscode-button-secondaryBackground);
           border: none; padding: 3px 10px; cursor: pointer; }
   #back:hover { background: var(--vscode-button-secondaryHoverBackground); }
-  #summary { color: var(--vscode-descriptionForeground); }
+  /* One line, however narrow: the key first, the summary cut short. */
+  #foot { display: flex; gap: 16px; align-items: center; padding: 3px 10px; white-space: nowrap; overflow: hidden;
+          border-top: 1px solid var(--vscode-panel-border); color: var(--vscode-descriptionForeground); font-size: 0.9em; }
+  #legend { display: flex; gap: 12px; flex: 0 1 auto; min-width: 0; overflow: hidden; }
+  #legend span { flex: none; }
+  #legend i { display: inline-block; width: 14px; height: 3px; margin: 0 5px 3px 0; }
+  #legend i.dot { width: 9px; height: 9px; border-radius: 5px; margin-bottom: -1px; }
+  #summary { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; text-align: right; }
+  #summary button { padding: 0; border: none; background: none; font: inherit; cursor: pointer; color: var(--vscode-textLink-foreground); }
+  #help { flex: none; cursor: help; }
   #main { flex: 1; display: flex; min-height: 0; }
   #stage { flex: 1; min-width: 0; position: relative; }
   #graph, #page { position: absolute; inset: 0; }
   #page { display: none; background: var(--vscode-editor-background); }
   #drawn { white-space: nowrap; }
-  #info { width: 280px; overflow: auto; padding: 8px 12px; border-left: 1px solid var(--vscode-panel-border); }
-  #info h3 { margin: 4px 0 2px; font-size: 1.1em; }
+  /* Over the drawing, and only for what is selected. */
+  #info { display: none; position: absolute; z-index: 4; top: 8px; right: 8px; box-sizing: border-box; width: 260px;
+          max-width: calc(100% - 16px); max-height: calc(100% - 16px); overflow: auto; padding: 6px 10px 10px;
+          color: var(--vscode-editorWidget-foreground); background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
+          border: 1px solid var(--vscode-editorWidget-border, var(--vscode-panel-border)); }
+  #info h3 { margin: 2px 20px 2px 0; overflow-wrap: anywhere; font-size: 1.1em; }
   #info .sub { color: var(--vscode-descriptionForeground); margin-bottom: 8px; }
   #info table { border-collapse: collapse; width: 100%; }
   #info td { padding: 1px 4px 1px 0; vertical-align: top; }
@@ -192,6 +205,8 @@ style.textContent = `
   #info button { margin: 10px 6px 0 0; color: var(--vscode-button-foreground); background: var(--vscode-button-background);
                  border: none; padding: 4px 10px; cursor: pointer; }
   #info button:hover { background: var(--vscode-button-hoverBackground); }
+  #info button.close { position: absolute; top: 4px; right: 4px; margin: 0; padding: 2px 7px; color: inherit; background: none; }
+  #info button.close:hover { background: var(--vscode-toolbar-hoverBackground); }
   #edit, #palette { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
   #palette { padding: 4px 10px; border-bottom: 1px solid var(--vscode-panel-border); overflow-x: auto; flex-wrap: nowrap; }
   #edit button, #palette button { color: var(--vscode-button-secondaryForeground); background: var(--vscode-button-secondaryBackground);
@@ -294,7 +309,7 @@ function stateOf(id: string, kind: string | undefined, o: Overlay): { band: stri
   return null;
 }
 
-/** An element's state, for the side panel. */
+/** An element's state, for the details. */
 function stateHtml(id: string): string {
   const lines = stateLines(id);
   return lines.length ? `<div class="sub" style="margin-top:8px">From the SV:</div>${lines.map((l) => `<div>${escape(l)}</div>`).join("")}` : "";
@@ -315,16 +330,6 @@ function stateLines(id: string): string[] {
     lines.push(`End ${i + 1}: ${e.p.toFixed(1)} MW, ${e.q.toFixed(1)} Mvar into it${amps}${loading}`);
   }
   return lines;
-}
-
-/** The legend of the state's colours, for the side panel. */
-function stateLegend(): string {
-  const swatch = (b: string) => `<span style="display:inline-block;width:10px;height:10px;border-radius:5px;margin:0 6px -1px 0;background:${colour(...STATE_COLOURS[b])}"></span>`;
-  return `<div class="sub" style="margin-top:12px">Coloured by the SV's state:` +
-    `<div>${swatch("ok")}within 5 % of nominal, loaded below 80 %</div>` +
-    `<div>${swatch("warn")}within 10 %, up to its PATL</div>` +
-    `<div>${swatch("bad")}beyond</div>` +
-    `<div>Grey: not in the SV, or no limit</div></div>`;
 }
 
 /** The state shown: the SV's, if the set has one and it is chosen. */
@@ -364,6 +369,7 @@ function paintState(): void {
   // Data removed does not restyle what was matched on it (`edge[flowLabel]`, `[pf]`).
   cy.style().update();
   pageView.repaint();
+  paintLegend();
   const pick = document.getElementById("colour") as HTMLSelectElement;
   pick.style.display = grid?.state ? "" : "none";
   pick.value = colourBy;
@@ -372,12 +378,23 @@ function paintState(): void {
   shown.value = valuesShown;
 }
 
-/** The legend of the bands, for the side panel. */
-function legend(): string {
-  const swatch = (c: string) => `<span style="display:inline-block;width:14px;height:3px;margin:0 6px 3px 0;background:${c}"></span>`;
-  const rows = BANDS.map(([, min, v, fb], i) => `<div>${swatch(colour(v, fb))}${i ? `${min}–${BANDS[i - 1][1]}` : `≥ ${min}`} kV</div>`);
-  if (shownState()) return stateLegend();
-  return `<div class="sub" style="margin-top:12px">${rows.join("")}<div>${swatch(colour("--vscode-descriptionForeground", "#888"))}lower, or unknown</div></div>`;
+/** The key to the colours, below the drawing: the voltage bands, or the state's. */
+function paintLegend(): void {
+  const entry = (c: string, text: string, title = "", dot = "") => `<span title="${title}"><i${dot} style="background:${c}"></i>${text}</span>`;
+  const grey = colour("--vscode-descriptionForeground", "#8b8b8b");
+  const state = (b: string, text: string, title: string) => entry(colour(...STATE_COLOURS[b]), text, title, ' class="dot"');
+  (document.getElementById("legend") as HTMLElement).innerHTML = (shownState()
+    ? [
+        state("ok", "normal", "Voltage within 5 % of nominal, loaded below 80 % of its PATL"),
+        state("warn", "near a limit", "Voltage within 10 % of nominal, loaded up to its PATL"),
+        state("bad", "beyond", "Voltage more than 10 % off nominal, loaded above its PATL"),
+        entry(grey, "unknown", "Not in the SV, or no limit", ' class="dot"'),
+      ]
+    : [
+        ...BANDS.map(([, min, v, fb], i) => entry(colour(v, fb), `${i ? `${min}–${BANDS[i - 1][1]}` : `≥ ${min}`} kV`)),
+        entry(grey, "other", "Lower, or unknown"),
+      ]
+  ).join("");
 }
 
 /** A line's width by its voltage band: the backbone stands out, the distribution recedes. */
@@ -587,7 +604,12 @@ function stylesheet(): cytoscape.StylesheetJson {
 }
 
 function counts(f: Findings): string {
-  return `${f.violation} violation(s), ${f.warning} warning(s), ${f.info} info`;
+  const found = [f.violation && many(f.violation, "violation"), f.warning && many(f.warning, "warning"), f.info && `${f.info} info`];
+  return found.filter((x) => x).join(", ") || "no findings";
+}
+
+function many(n: number, one: string, more = `${one}s`): string {
+  return `${n} ${n === 1 ? one : more}`;
 }
 
 function sum(fs: Findings[], start: Findings): Findings {
@@ -599,8 +621,10 @@ const NONE: Findings = { violation: 0, warning: 0, info: 0 };
 function gridSummary(g: Grid): string {
   const subs = g.nodes.filter((n) => n.kind === "Substation").length;
   const all = sum([...g.nodes, ...g.edges].map((x) => x.findings), g.elsewhere);
-  return `${subs} substation(s), ${g.nodes.length - subs} boundary point(s), ${g.edges.length} connection(s) · ` +
-    `${counts(all)} · ${total(g.elsewhere)} not on the grid`;
+  const points = g.nodes.length - subs;
+  const elsewhere = total(g.elsewhere);
+  return `${many(subs, "substation")}, ${points ? `${many(points, "boundary point")}, ` : ""}${many(g.edges.length, "connection")} · ` +
+    `${counts(all)}${elsewhere ? ` (${elsewhere} not on the grid)` : ""}`;
 }
 
 function insideSummary(s: Inside): string {
@@ -608,8 +632,32 @@ function insideSummary(s: Inside): string {
   const switches = equipment.filter((it) => it.open !== null);
   const open = switches.filter((it) => it.open).length;
   const all = sum(s.items.map((it) => it.findings), s.findings);
-  return `${s.label}: ${equipment.length} equipment, ${s.items.length - equipment.length} node(s), ` +
-    `${switches.length} switch(es)${open ? ` (${open} open)` : ""} · ${counts(all)}`;
+  return `${equipment.length} equipment, ${many(s.items.length - equipment.length, "node")}, ` +
+    `${many(switches.length, "switch", "switches")}${open ? ` (${open} open)` : ""} · ${counts(all)}`;
+}
+
+/** The line below the drawing: what is drawn, and on hover how to use it. */
+function paintSummary(): void {
+  const box = document.getElementById("summary") as HTMLElement;
+  const s = inside;
+  const text = s ? insideSummary(s) : gridSummary(grid as Grid);
+  box.title = s ? `${s.label}: ${text}` : text;
+  box.textContent = text;
+  if (s) {
+    const name = document.createElement("button");
+    name.textContent = s.label || s.id;
+    name.title = "The substation's own details";
+    name.addEventListener("click", () => {
+      deselect();
+      // After the selection's own change has closed the details.
+      setTimeout(() => showSubstation(s));
+    });
+    box.prepend(name, ": ");
+  }
+  (document.getElementById("help") as HTMLElement).title = s
+    ? "Select equipment or a node for its details. Double-click it to open where it is written, a line to go to its other end.\n" +
+      "An open switch is drawn open (a hollow breaker, a raised blade). Faded: out of service. Dashed: a disconnected terminal."
+    : "Select anything for its details. Double-click a substation to see inside it, anything else to open where it is written.";
 }
 
 function escape(s: string): string {
@@ -624,22 +672,43 @@ function findingsHtml(f: Findings): string {
     `<span class="info">${f.info} info</span></div>`;
 }
 
-/** Fill the side panel, with an *Open definition* button for `location` and then `buttons`. */
+/** The details of what is selected, over the drawing, with an *Open definition* button for `location` and then `buttons`. */
 function panel(html: string, location: Location | null | undefined, buttons: [string, () => void][] = []): void {
   const info = document.getElementById("info") as HTMLElement;
   if (location) {
     buttons = [["Open definition", () => vscode.postMessage({ type: "open", location })], ...buttons];
   }
-  info.innerHTML = html + buttons.map(() => "<button></button>").join("");
-  info.querySelectorAll("button").forEach((b, i) => {
-    b.textContent = buttons[i][0];
-    b.addEventListener("click", buttons[i][1]);
+  info.innerHTML = html;
+  const add = (label: string, run: () => void) => {
+    const b = document.createElement("button");
+    b.textContent = label;
+    b.addEventListener("click", run);
+    info.append(b);
+    return b;
+  };
+  for (const [label, run] of buttons) add(label, run);
+  const close = add("×", () => {
+    deselect();
+    closePanel();
   });
+  close.className = "close";
+  close.title = "Close";
+  close.setAttribute("aria-label", "Close");
+  info.style.display = "block";
+}
+
+function closePanel(): void {
+  (document.getElementById("info") as HTMLElement).style.display = "none";
+}
+
+function deselect(): void {
+  cy?.$(":selected").unselect();
+  pageView.clear();
 }
 
 function showGrid(g: Grid, target: NodeSingular | EdgeSingular | undefined): void {
   if (!target) {
-    panel(`<div class="sub">Select a substation or a line. Double-click a substation to see inside it, a line to open where it is written.</div>` + legend(), null);
+    closePanel();
     return;
   }
   if (target.isNode()) {
@@ -668,6 +737,16 @@ function showGrid(g: Grid, target: NodeSingular | EdgeSingular | undefined): voi
   }
 }
 
+/** A substation's own details: what no equipment in it has. */
+function showSubstation(s: Inside): void {
+  const kv = s.kV.length ? ` · ${s.kV.join(" / ")} kV` : "";
+  panel(
+    `<h3>${escape(s.label)}</h3><div class="sub">Substation${s.region ? ` · ${escape(s.region)}` : ""}${kv}</div>` +
+      `<div class="sub">On the substation, its voltage levels and bays:</div>` + findingsHtml(s.findings),
+    s.location,
+  );
+}
+
 function showInside(s: Inside, target: NodeSingular | EdgeSingular | undefined): void {
   const id = target?.isNode() ? target.id() : undefined;
   const group = s.groups.find((g) => `g:${g.id}` === id);
@@ -683,15 +762,7 @@ function showInside(s: Inside, target: NodeSingular | EdgeSingular | undefined):
   }
   const it = s.items.find((x) => x.id === id);
   if (!it) {
-    const kv = s.kV.length ? ` · ${s.kV.join(" / ")} kV` : "";
-    panel(
-      `<h3>${escape(s.label)}</h3><div class="sub">Substation${s.region ? ` · ${escape(s.region)}` : ""}${kv}</div>` +
-        `<div class="sub">On the substation, its voltage levels and bays:</div>` + findingsHtml(s.findings) +
-        `<div class="sub" style="margin-top:8px">Select equipment or a node; double-click to open where it is written, ` +
-        `a line to go to its other end. An open switch is drawn open (a hollow breaker, a raised blade); faded: out of service; dashed: a disconnected terminal.</div>` + legend(),
-      s.location,
-      [["Back to the grid", leave]],
-    );
+    closePanel();
     return;
   }
   const state = [it.open === true ? "open" : it.open === false ? "closed" : "", it.inService === false ? "out of service" : ""]
@@ -977,7 +1048,7 @@ function shown(): Shown {
 /** Draw the substation shown, else the grid. A refresh of what `previous` drew keeps its layout. */
 function draw(previous?: Shown): void {
   const els = inside ? insideElements(inside) : gridElements(grid as Grid);
-  (document.getElementById("summary") as HTMLElement).textContent = inside ? insideSummary(inside) : gridSummary(grid as Grid);
+  paintSummary();
   (document.getElementById("back") as HTMLElement).style.display = inside ? "inline-block" : "none";
   (document.getElementById("search") as HTMLInputElement).placeholder = inside ? "Find equipment" : "Find a substation";
   const now = shown();
@@ -1189,7 +1260,7 @@ function selectOnPage(id: string): void {
 
 function showPageItem(it: PageItem | undefined): void {
   if (!it) {
-    panel(`<div class="sub">Select anything drawn. Double-click a substation's symbol to see inside it, anything else to open where it is written.</div>` + legend(), null);
+    closePanel();
     return;
   }
   const sub = it.substation ? grid?.nodes.find((n) => n.id === it.substation) : undefined;
@@ -1212,6 +1283,7 @@ drawnBox.addEventListener("change", () => {
 new MutationObserver(() => {
   cy?.style(stylesheet());
   pageView.repaint();
+  paintLegend();
 }).observe(document.body, { attributes: true, attributeFilter: ["class"] });
 
 (document.getElementById("layout") as HTMLSelectElement).addEventListener("change", (e) => {
