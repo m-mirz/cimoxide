@@ -35,6 +35,8 @@ export interface Page {
   flipY: boolean;
   /** The room a symbol has, in the diagram's units. */
   symbol: number;
+  /** Names go beside symbols, not below. */
+  beside?: boolean;
   items: PageItem[];
 }
 
@@ -54,7 +56,7 @@ export interface Hooks {
   hover(it: PageItem | undefined, x: number, y: number): void;
 }
 
-type Kind = "substation" | "line" | "wire" | "bar" | "node" | "switch" | "equipment" | "text";
+type Kind = "frame" | "substation" | "line" | "wire" | "bar" | "node" | "switch" | "equipment" | "text";
 
 interface Drawn {
   it: PageItem;
@@ -71,7 +73,7 @@ function kindOf(it: PageItem): Kind {
   const line = it.points.length > 1;
   if (!it.id) return line ? "wire" : "text";
   if (/Terminal$/.test(it.class)) return "wire";
-  if (it.class === "Substation") return "substation";
+  if (it.class === "Substation") return line ? "frame" : "substation";
   if (/Node$/.test(it.class) || it.class === "BusbarSection") return line ? "bar" : "node";
   if (line) return "line";
   return it.open !== undefined ? "switch" : "equipment";
@@ -88,8 +90,8 @@ function symbolFor(it: PageItem): Symbol {
 /** Symbols that look the same whichever way their terminals are: drawn upright. */
 const UPRIGHT = new Set<Symbol>(["machine", "network", "converter", "breaker", "breakerOpen", "other", "transformer3"]);
 /** How wide a symbol must be on the screen for an item of the kind to be named. */
-const NAMED_AT: Record<Kind, number> = { substation: 0, bar: 0, text: 5, line: 9, equipment: 13, switch: 26, node: 36, wire: Infinity };
-const KIND_RANK: Record<Kind, number> = { substation: 6, bar: 5, line: 4, equipment: 3, text: 2, switch: 1, node: 0, wire: 0 };
+const NAMED_AT: Record<Kind, number> = { frame: 0, substation: 0, bar: 0, text: 5, line: 9, equipment: 13, switch: 26, node: 36, wire: Infinity };
+const KIND_RANK: Record<Kind, number> = { frame: 7, substation: 6, bar: 5, line: 4, equipment: 3, text: 2, switch: 1, node: 0, wire: 0 };
 const FONT = 10;
 
 export class PageView {
@@ -252,7 +254,13 @@ export class PageView {
 
   private alpha(d: Drawn): number {
     if (this.hits && !this.hits.has(d.it)) return 0.15;
+    if (d.kind === "frame") return 0.35;
     return d.it.inService === false ? 0.45 : d.faint ? 0.5 : 1;
+  }
+
+  /** A line's width: on a page laid out here, so thin that those side by side stay apart. */
+  private thickness(width: number, zoom: number): number {
+    return this.page?.beside ? Math.max(width / 2, Math.min(width, 5 * zoom)) : width;
   }
 
   private makeStrokes(): NonNullable<PageView["strokes"]> {
@@ -267,7 +275,7 @@ export class PageView {
       const key = [d.kind === "bar", colour, alpha, dash, thick].join();
       let s = by.get(key);
       if (!s) {
-        s = { path: new Path2D(), colour, alpha, dash, width: d.kind === "bar" ? (zoom) => Math.max(2.5, symbol * zoom * 0.3) : () => thick };
+        s = { path: new Path2D(), colour, alpha, dash, width: d.kind === "bar" ? (zoom) => Math.max(2.5, symbol * zoom * 0.3) : (zoom) => this.thickness(thick, zoom) };
         by.set(key, s);
       }
       d.points.forEach((p, i) => (i ? s.path.lineTo(p.x, p.y) : s.path.moveTo(p.x, p.y)));
@@ -381,7 +389,8 @@ export class PageView {
     g.lineJoin = "round";
     g.strokeStyle = theme.background;
     for (const l of this.labels) {
-      g.globalAlpha = this.alpha(l.d);
+      // A frame is faint, its name is not.
+      g.globalAlpha = l.d.kind === "frame" && !this.hits ? 1 : this.alpha(l.d);
       g.fillStyle = theme.text;
       g.textAlign = l.align;
       l.lines.forEach((text, i) => {
@@ -393,9 +402,15 @@ export class PageView {
     g.globalAlpha = 1;
   }
 
+  /** Whether an item is named to the right of its symbol. */
+  private beside(d: Drawn): boolean {
+    return !!this.page?.beside && d.points.length === 1 && d.kind !== "substation" && d.kind !== "text";
+  }
+
   /** How far below its point, in pixels, an item's label has its first line. */
   private offset(d: Drawn): number {
-    if (d.kind === "bar") return -5;
+    if (d.kind === "bar" || d.kind === "frame") return -5;
+    if (this.beside(d)) return FONT / 3;
     if (d.kind === "line" || d.kind === "text") return FONT / 3;
     return (this.across(d) * this.view.zoom) / 2 + FONT + 1;
   }
@@ -454,7 +469,7 @@ export class PageView {
       }
       const chosen = this.selected.has(d.it);
       const value = d.it.id ? this.hooks.value(d.it) : null;
-      const own = !!d.it.label && d.kind !== "wire" && (chosen || (d.points.length > 1 || d.kind === "node" ? px : this.across(d) * zoom) >= NAMED_AT[d.kind]);
+      const own = !!d.it.label && d.kind !== "wire" && (chosen || (d.points.length > 1 || d.kind === "node" ? px : this.across(d) * zoom) >= (d.kind === "bar" && this.page?.beside ? 6 : NAMED_AT[d.kind]));
       if ((!own && !value) || (value && !own && px < 4) || !this.inView(d.box, 60 / zoom)) return;
       const lines = [...(own ? [d.it.label] : []), ...(value ? [value.text] : [])];
       const width = Math.max(...lines.map((l) => g.measureText(l).width));
@@ -462,18 +477,21 @@ export class PageView {
       let align: CanvasTextAlign = d.kind === "text" ? "left" : "center";
       if (d.kind === "line") {
         at = this.middle(d);
-      } else if (d.kind === "bar") {
+      } else if (this.beside(d)) {
+        at = { x: at.x + this.across(d) / 2 + 3 / zoom, y: at.y };
+        align = "left";
+      } else if (d.kind === "bar" || d.kind === "frame") {
         // Above it, from its left end; an upright one's upper end.
         at = { x: d.box.x1, y: d.box.y1 };
         align = "left";
       }
-      const [sx, sy] = [at.x * zoom + x, at.y * zoom + y + this.offset(d) - (d.kind === "bar" ? (lines.length - 1) * (FONT + 1) : 0)];
+      const [sx, sy] = [at.x * zoom + x, at.y * zoom + y + this.offset(d) - (d.kind === "bar" || d.kind === "frame" ? (lines.length - 1) * (FONT + 1) : 0)];
       const left = align === "left" ? sx : sx - width / 2;
       const box = { x1: left, y1: sy - FONT, x2: left + width, y2: sy + (lines.length - 1) * (FONT + 1) + 2 };
       if (box.x2 < 0 || box.x1 > this.host.clientWidth || box.y2 < 0 || box.y1 > this.host.clientHeight) return;
       boxes.push({ id: String(i), priority: KIND_RANK[d.kind] * 10 + this.hooks.rank(d.it), box, kept: chosen, owner: String(i) });
       named.push(String(i));
-      found.push({ d, lines, x: at.x, y: at.y - (d.kind === "bar" ? ((lines.length - 1) * (FONT + 1)) / zoom : 0), align });
+      found.push({ d, lines, x: at.x, y: at.y - (d.kind === "bar" || d.kind === "frame" ? ((lines.length - 1) * (FONT + 1)) / zoom : 0), align });
     });
     const hidden = crowded(boxes);
     this.labels = found.filter((_, i) => !hidden.has(named[i]));
@@ -496,8 +514,9 @@ export class PageView {
           const t = dx || dy ? Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / (dx * dx + dy * dy))) : 0;
           off = Math.min(off, Math.hypot(p.x - a.x - t * dx, p.y - a.y - t * dy));
         }
-        // Behind the symbols, and wires behind what they join.
-        if (off <= reach) off += reach * (d.kind === "wire" ? 200 : 100);
+        // Behind the symbols, and wires behind what they join; a frame holds all of it.
+        if (d.kind === "frame") off = reach * 1000;
+        else if (off <= reach) off += reach * (d.kind === "wire" ? 200 : 100);
         else off = Infinity;
       } else off = Math.hypot(p.x - d.points[0].x, p.y - d.points[0].y);
       if (off < (best?.off ?? Infinity)) best = { d, off };

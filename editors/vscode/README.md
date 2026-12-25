@@ -78,13 +78,15 @@ Language support for ENTSO-E **CGMES** and **Network Code (NC)** RDF/XML, powere
   Select one for its voltage levels, equipment and findings; double-click a line to open where it
   is written. Drag to pan, or pan with the middle or right button over anything. Findings are the
   *CIM Model* view's to show, not the drawing's.
-- **Diagrams as drawn** — a diagram of the set's Diagram Layout that draws substations out (busbars,
-  breakers, transformers, machines), next to others that are a single symbol, is shown as drawn: the
-  whole page at once, as control rooms show a grid, with names and symbols appearing as you zoom in.
-  Of several diagrams, the one with the most substations opens first. *As drawn* switches between that and a box for each substation; it starts on for a diagram that draws
-  out more than one. Colours and values are the grid's (voltage levels, or the SV's state). Search finds
-  anything drawn; select an object for its values and *Show inside*, double-click it to open where it is
-  written.
+- **Detailed view** — the whole grid on one page with its substations drawn out (busbars, breakers,
+  transformers, machines) and the lines between them, as control rooms show a grid; names and symbols
+  appear as you zoom in. *Detailed* switches between that and a box for each substation. A diagram of the
+  set's Diagram Layout is shown exactly as drawn, and starts detailed if it draws out more than one
+  substation; of several diagrams, the one with the most substations opens first. With *Automatic*, which
+  needs no diagram, each substation is its single-line diagram in a frame, and the lines run
+  horizontally and vertically between the frames. Colours and values are the grid's (voltage levels, or
+  the SV's state). Search finds anything drawn; select an object for its values and *Show inside*,
+  double-click it to open where it is written.
 - **Inside a substation** — double-click a substation to see its single-line diagram: equipment in
   single-line symbols (after IEC 60617, as the CIM Model view's icons are), busbars, bays and
   connectivity nodes by voltage level, switches drawn open or closed, out-of-service equipment

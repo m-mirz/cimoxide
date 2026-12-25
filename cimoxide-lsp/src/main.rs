@@ -63,7 +63,8 @@ const REVALIDATE: &str = "cimoxide.revalidate";
 /// diagram that can be asked for with [`PAGE`] draws out; `null` before its first validation.
 const GRID: &str = "cimoxide/grid";
 
-/// `cimoxide/page` `{ "uri", "id" }`: diagram `id` as drawn ([`cimview::page::Page::json`]);
+/// `cimoxide/page` `{ "uri", "id" }`: diagram `id` as drawn ([`cimview::page::Page::json`]), or
+/// for `auto` the grid with its substations drawn out, laid out here ([`cimview::overview`]);
 /// `null` if the set has none such.
 const PAGE: &str = "cimoxide/page";
 
@@ -902,7 +903,11 @@ fn handle_request(state: &Shared, jobs: &Sender<SetKey>, req: Request) -> Respon
                 let mut grid = s.grid.json(&*s);
                 grid["state"] = s.state.clone().unwrap_or_default();
                 grid["pages"] = (s.pages.iter())
-                    .map(|p| (p.id.clone(), serde_json::json!(p.substations)))
+                    .map(|p| (p.id.clone(), p.substations))
+                    // The one laid out here, when asked for.
+                    .chain([("auto".to_string(), cimview::overview::substations(&s.grid))])
+                    .filter(|(id, substations)| id != "auto" || *substations > 1)
+                    .map(|(id, substations)| (id, serde_json::json!(substations)))
                     .collect::<serde_json::Map<_, _>>()
                     .into();
                 grid
@@ -924,6 +929,9 @@ fn handle_request(state: &Shared, jobs: &Sender<SetKey>, req: Request) -> Respon
             });
             Ok(set
                 .and_then(|s| {
+                    if p.id == "auto" {
+                        return Some(cimview::overview::page(&s.grid)?.json(&s.grid, &*s));
+                    }
                     let page = s.pages.iter().find(|page| page.id == p.id)?;
                     Some(page.json(&s.grid, &*s))
                 })

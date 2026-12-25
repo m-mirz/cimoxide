@@ -347,6 +347,9 @@ test("a diagram that draws substations out is served as drawn", async () => {
   const line = page.items.find((it) => it.class === "ACLineSegment");
   assert.ok(line?.location?.uri.includes("_EQ_"), "a line says where it is written");
   assert.strictEqual(await api.request("cimoxide/page", { uri: eq.toString(), id: "dl:none" }), null);
+  // The one no diagram draws: every substation in a frame.
+  const auto = await api.request<{ items: { class: string }[] }>("cimoxide/page", { uri: eq.toString(), id: "auto" });
+  assert.strictEqual(auto.items.filter((it) => it.class === "Substation").length, 3);
 });
 
 /** `f` run with VS Code's messages answered by `answer`, and what they said. */

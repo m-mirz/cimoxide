@@ -1156,7 +1156,7 @@ function wantedPage(): string | undefined {
   if (inside || !grid) return undefined;
   const id = choice(grid.layouts);
   const substations = grid.pages?.[id];
-  return substations && (asDrawn ?? substations > 1) ? id : undefined;
+  return substations && (asDrawn ?? (id !== "auto" && substations > 1)) ? id : undefined;
 }
 
 /** Shows the diagram picked as drawn, or the grid; as it now is, after a validation. */

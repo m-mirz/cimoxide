@@ -24,6 +24,8 @@ pub struct Page {
     pub flip_y: bool,
     /// How wide a symbol may be, in the diagram's units, to stay clear of the next.
     pub symbol: f64,
+    /// Whether names go beside symbols, in columns made for them, rather than below.
+    pub beside: bool,
     /// How many substations have equipment or nodes drawn.
     pub substations: usize,
     pub items: Vec<Item>,
@@ -108,16 +110,17 @@ pub fn build(m: &Model<'_>, grid: &Grid) -> Vec<Page> {
                 it.kv = it.id.as_ref().and_then(|id| joined.get(id)).copied();
             }
             let (flip_y, name) = diagram_flip(m, diagram);
-            let symbol = symbol(&items);
-            orient(m, &mut items, flip_y, symbol);
-            Some(Page {
+            let mut page = Page {
                 id: format!("dl:{diagram}"),
                 name,
                 flip_y,
-                symbol,
                 substations: substations.len(),
                 items,
-            })
+                ..Default::default()
+            };
+            let terminals = |id: &str| m.terminals.get(id).cloned().unwrap_or_default();
+            finish(&mut page, terminals, |t| m.terminal_node(t));
+            Some(page)
         })
         .collect()
 }
@@ -195,10 +198,32 @@ fn distance(a: Point, b: Point) -> f64 {
     (a.0 - b.0).hypot(a.1 - b.1)
 }
 
-/// Turns each symbol to its first terminal's wire, makes it as wide as its wires stop short of it, and finds which terminal each line starts at.
+/// Sizes a page's symbols, if it does not say how wide they are, and turns them, once its items
+/// are placed.
+pub(crate) fn finish<'a>(
+    page: &mut Page,
+    terminals: impl Fn(&str) -> Vec<&'a str>,
+    node: impl Fn(&str) -> Option<&'a str>,
+) {
+    if page.symbol == 0.0 {
+        page.symbol = symbol(&page.items);
+    }
+    orient(&mut page.items, page.flip_y, page.symbol, terminals, node);
+}
+
+/// Turns each symbol to its first terminal's wire, makes it as wide as its wires stop short of it,
+/// and finds which terminal each line starts at.
 /// The wires say it rather than `DiagramObject.rotation`, which exporters often leave at zero, and
 /// which counts from a symbol nobody but the exporter knows.
-fn orient(m: &Model<'_>, items: &mut [Item], flip_y: bool, symbol: f64) {
+///
+/// `terminals`: equipment's, in order; `node`: the one a terminal joins.
+fn orient<'a>(
+    items: &mut [Item],
+    flip_y: bool,
+    symbol: f64,
+    terminals: impl Fn(&str) -> Vec<&'a str>,
+    node: impl Fn(&str) -> Option<&'a str>,
+) {
     // Where each object is drawn: a node, or a terminal's wire.
     let mut at: FastMap<String, Vec<Point>> = FastMap::default();
     for it in items.iter().filter(|it| it.is_node() || it.is_terminal()) {
@@ -207,13 +232,14 @@ fn orient(m: &Model<'_>, items: &mut [Item], flip_y: bool, symbol: f64) {
         }
     }
     for it in items.iter_mut() {
-        let Some(terminals) = it.id.as_deref().and_then(|id| m.terminals.get(id)) else {
+        let terminals = it.id.as_deref().map(&terminals).unwrap_or_default();
+        if terminals.is_empty() {
             continue;
-        };
+        }
         let near = |t: &str, p: Point| {
             let on = at
                 .get(t)
-                .or_else(|| at.get(m.terminal_node(t)?))?
+                .or_else(|| at.get(node(t)?))?
                 .iter()
                 .map(|q| distance(p, *q));
             on.reduce(f64::min)
@@ -343,7 +369,7 @@ impl Page {
                 Value::Object(o)
             })
             .collect();
-        json!({ "id": self.id, "name": self.name, "flipY": self.flip_y, "symbol": self.symbol, "items": items })
+        json!({ "id": self.id, "name": self.name, "flipY": self.flip_y, "symbol": self.symbol, "beside": self.beside, "items": items })
     }
 }
 

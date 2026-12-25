@@ -1,5 +1,6 @@
 //! A model set as views, for whatever draws them: its grid at substation
-//! level ([`grid`], laid out by [`layout`]), its diagrams as drawn ([`page`])
+//! level ([`grid`], laid out by [`layout`]), its diagrams as drawn ([`page`],
+//! or laid out here, [`overview`])
 //! and its objects as a tree
 //! ([`tree`]), with validation's findings counted on each. `cimlsp` serves
 //! them to the VS Code extension. Runs on wasm32-unknown-unknown too.
@@ -17,6 +18,7 @@ pub mod edit;
 pub mod grid;
 pub mod index;
 pub mod layout;
+pub mod overview;
 pub mod page;
 pub mod refresh;
 pub mod schematic;

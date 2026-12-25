@@ -291,7 +291,7 @@ pub fn extend(
 
 /// Each node's lattice point: the nearest free one to its position, the nodes with most edges
 /// placed first.
-fn snap(pos: &[(f64, f64)], edges: &[(usize, usize)]) -> Vec<Point> {
+pub(crate) fn snap(pos: &[(f64, f64)], edges: &[(usize, usize)]) -> Vec<Point> {
     let mut degree = vec![0usize; pos.len()];
     for &(a, b) in edges {
         degree[a] += 1;

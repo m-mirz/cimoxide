@@ -36,7 +36,7 @@ use crate::grid::{Inside, Layout};
 /// Between rows.
 pub(crate) const ROW: f64 = 28.0;
 /// A symbol's width, and its column's least.
-const SYMBOL: f64 = 20.0;
+pub(crate) const SYMBOL: f64 = 20.0;
 /// Between columns, after a label.
 const GAP: f64 = 12.0;
 /// A label's width per character: equipment's, then a junction's (smaller).

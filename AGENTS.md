@@ -316,6 +316,10 @@ end, as `DiagramObject.rotation` is often left at zero. The page is `src/webview
 own: thousands of polylines that join no two nodes are no graph for Cytoscape. They are stroked in one path for
 each style, and labels are chosen when the view comes to rest.
 
+`cimview::overview` lays such a page out itself, for the layout `auto`: single-line diagrams placed as the
+schematic has their substations, on its lattice stretched to a table, lines in channels between rows and
+columns. It is made from the `Grid` alone, when asked for, so validation does not pay for it (RealGrid: 1 s).
+
 Converting (`cimoxide/convert`, `src/convert.rs`; the extension's `src/convert.ts`) runs `cimimport` on a
 file, or on the CGMES 2.4.15 set a file is of, into the directory the client names, on a thread of its own as
 a large grid takes seconds. Files already there come back as `exist` with nothing written, for the client to
