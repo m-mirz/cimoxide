@@ -180,6 +180,7 @@ test("a quick fix adds a missing field and selects its value", async () => {
   await commands.executeCommand(fix.command.command, ...(fix.command.arguments ?? []));
   const editor = window.activeTextEditor;
   assert.strictEqual(editor && editor.document.getText(editor.selection), "0");
+  assert.ok(!doc.isDirty && fs.readFileSync(eq.fsPath, "utf8").includes("<cim:ACLineSegment.r>0</cim:ACLineSegment.r>"), "the fix saved");
 });
 
 test("the tree's fixes and rename come from the server, for files of any size", async () => {
@@ -212,6 +213,15 @@ test("rename changes an mRID in every file that names it", async () => {
   const edit = await commands.executeCommand<WorkspaceEdit>("vscode.executeDocumentRenameProvider", eq, at, "_renamed-line");
   const files = edit.entries().map(([u]) => path.basename(u.fsPath));
   assert.ok(files.length >= 4, files.join(", "));
+  // Made, as VS Code then does, it is saved, and no longer waits for a change like it; and back.
+  const id = doc.lineAt(at.line).text.match(/rdf:ID="([^"]+)"/)?.[1];
+  assert.ok(id);
+  const written = (name: string) => edit.entries().every(([u]) => fs.readFileSync(u.fsPath, "utf8").includes(name));
+  assert.ok(await workspace.applyEdit(edit));
+  await until("the rename on disk", async () => written("_renamed-line"));
+  const back = await commands.executeCommand<WorkspaceEdit>("vscode.executeDocumentRenameProvider", eq, at, id);
+  assert.ok(await workspace.applyEdit(back));
+  await until("the first name on disk again", async () => written(id));
 });
 
 /** A server's workspace edit of plain changes, applied. */
@@ -225,28 +235,31 @@ async function applyChanges(edit: { changes: Record<string, { range: { start: { 
   assert.ok(await workspace.applyEdit(we), "the edit applied");
 }
 
-test("inside a substation, equipment is added and a layout saved as a diagram, through the server", async () => {
+test("a substation's layout is saved as a diagram, through the server", async () => {
   const anvers = (await api.request<Hit[]>("cimoxide/search", { uri: eq.toString(), query: "Anvers" })).find((h) => h.class === "Substation");
   assert.ok(anvers, "no substation Anvers");
-  type Inside = { groups: { id: string }[]; items: { id: string; class: string }[]; auto: unknown };
-  const inside = await api.request<Inside>("cimoxide/substation", { uri: eq.toString(), id: anvers.id });
-  const palette = await api.request<{ classes: { class: string }[]; templates: unknown[] }>("cimoxide/palette", { uri: eq.toString(), level: inside.groups[0].id });
-  assert.ok(palette.classes.some((c) => c.class === "Breaker"), JSON.stringify(palette.classes));
-  assert.strictEqual(palette.templates.length, 4);
-  const added = await api.request<{ edit: Parameters<typeof applyChanges>[0]; select: string }>("cimoxide/topology", {
-    uri: eq.toString(), substation: anvers.id, op: { op: "add", class: "Breaker", level: inside.groups[0].id },
-  });
-  assert.ok(Object.keys(added.edit.changes).some((u) => u.includes("_SSH_")), "its state in SSH");
-  await applyChanges(added.edit);
-  await until("the breaker, in the substation", async () => {
-    const now = await api.request<Inside>("cimoxide/substation", { uri: eq.toString(), id: anvers.id });
-    return now.items.find((it) => it.id === added.select);
-  });
+  const inside = await api.request<{ auto: unknown }>("cimoxide/substation", { uri: eq.toString(), id: anvers.id });
   const saved = await api.request<{ edit: Parameters<typeof applyChanges>[0]; id: string }>("cimoxide/diagram", {
-    uri: eq.toString(), substation: anvers.id, layout: inside.auto, existing: null, name: "Anvers single-line",
+    uri: eq.toString(), substation: anvers.id, layout: inside.auto, name: "Anvers single-line",
   });
   assert.ok(Object.keys(saved.edit.changes).every((u) => u.includes("_DL_")), "into the set's DL file");
   assert.ok(saved.id.startsWith("_"));
+});
+
+test("what is moved on the grid is written into its diagram, or as a new one, through the server", async () => {
+  type Edit = { changes: Record<string, { newText: string }[]> };
+  const uri = eq.toString();
+  const grid = await api.request<{ pages: Record<string, unknown> }>("cimoxide/grid", { uri });
+  const id = Object.keys(grid.pages).find((p) => p.startsWith("dl:"));
+  assert.ok(id, "no diagram drawn as it is");
+  const page = await api.request<{ items: { id?: string; object?: string; points: [number, number][] }[] }>("cimoxide/page", { uri, id });
+  const it = page.items.find((i) => i.object && i.id && i.points.length === 1);
+  assert.ok(it, "nothing to move");
+  const [x, y] = it.points[0];
+  const moved = await api.request<{ edit: Edit }>("cimoxide/changeDiagram", { uri, diagram: id.slice(3), moved: [[it.object, [[x + 5, y]]]], added: [] });
+  assert.deepStrictEqual(Object.values(moved.edit.changes).map((es) => es.length), [1], "its x alone");
+  const made = await api.request<{ edit: Edit; id: string }>("cimoxide/newDiagram", { uri, name: "Mine", objects: [[it.id, "It", it.points]] });
+  assert.ok(Object.values(made.edit.changes)[0][0].newText.includes("Mine") && made.id.startsWith("_"));
 });
 
 test("the grid comes with the state the set's SV publishes", async () => {
@@ -264,7 +277,7 @@ test("Show grid opens its panel", async () => {
     window.tabGroups.all.flatMap((g) => g.tabs).find((t) => t.input instanceof TabInputWebview && t.label.startsWith("Grid:")));
 });
 
-test("a file over 50 MB, which VS Code keeps from the server, takes topology edits one after another", async () => {
+test("a file over 50 MB, which VS Code keeps from the server, takes edits one after another", async () => {
   // NL's EQ file, padded past VS Code's limit for passing documents to extensions.
   await commands.executeCommand("workbench.action.closeAllEditors");
   const nl = file("_NL_EQ_");
@@ -279,18 +292,17 @@ test("a file over 50 MB, which VS Code keeps from the server, takes topology edi
   const inside = await api.request<Inside>("cimoxide/substation", { uri: nl.toString(), id: amsterdam.id });
   const level = inside.groups[0].id;
   const add = async () => {
-    const added = await api.request<{ edit: Parameters<typeof applyChanges>[0]; select: string }>("cimoxide/topology", {
-      uri: nl.toString(), substation: amsterdam.id, op: { op: "add", class: "Breaker", level },
-    });
+    const added = await api.request<{ edit: Parameters<typeof applyChanges>[0]; id: string }>("cimoxide/add", { uri: nl.toString(), parent: level, class: "Breaker" });
     assert.ok(Object.keys(added.edit.changes).some((u) => u.includes("_NL_EQ_")), "into NL's EQ file");
     assert.ok(await api.apply(added.edit), "the edit made");
-    return added.select;
+    return added.id;
   };
-  // Two in a row, as one adds in the grid view, before anything is saved.
+  // Two in a row, as one adds in the tree.
   const first = await add();
   const second = await add();
-  await workspace.saveAll(false);
   const written = fs.readFileSync(nl.fsPath, "utf8");
+  const ssh = fs.readFileSync(file("_NL_SSH_").fsPath, "utf8");
+  assert.ok(ssh.includes(first) && ssh.includes(second), "the SSH file, which VS Code changed, saved too");
   const counts = [first, second].map((id) => written.split(`rdf:ID="${id}"`).length - 1);
   const at = written.indexOf(`rdf:ID="${first}"`);
   assert.deepStrictEqual(counts, [1, 1], `written ${counts} times; first ${first}, second ${second}; around the first: ${JSON.stringify(written.slice(Math.max(0, at - 300), at + 900))}`);
@@ -301,10 +313,6 @@ test("a file over 50 MB, which VS Code keeps from the server, takes topology edi
     const ids = new Set(now?.items.map((it) => it.id));
     return ids.has(first) && ids.has(second) ? true : undefined;
   }, 30000);
-  // VS Code opens NL's SSH file, which the edits also changed, in an editor of its own, up to a
-  // second later on a slow machine: closed here, or the tree follows it in the tests after.
-  const shown = () => window.tabGroups.all.some((g) => g.tabs.some((t) => (t.input as { uri?: Uri })?.uri?.path.includes("_NL_SSH_")));
-  for (const end = Date.now() + 10000; !shown() && Date.now() < end; ) await new Promise((r) => setTimeout(r, 100));
   await commands.executeCommand("workbench.action.closeAllEditors");
 });
 
@@ -331,6 +339,30 @@ test("files chosen form a set of their own, from which their folder's set gives 
   await api.chosen.set([]);
   await until("the folder's set again", async () => ((await finds(be[0], "PP_Amsterdam")) ? true : undefined));
   assert.deepStrictEqual(JSON.parse(fs.readFileSync(api.chosen.setFile, "utf8")).files, []);
+});
+
+test("a diagram that draws substations out is served as drawn", async () => {
+  type Pages = { layouts: { id: string; name: string }[]; pages: Record<string, number> };
+  // Once the folder's set, from which the test before took files, has them all again.
+  const id = await until("the diagram drawing three substations out", async () => {
+    const grid = await api.request<Pages>("cimoxide/grid", { uri: eq.toString() });
+    // By name: the test inside a substation saved another.
+    const found = grid.layouts.find((l) => l.name === "Diagram: Assembled")?.id as string;
+    return grid.pages[found] === 3 ? found : undefined;
+  });
+  const page = await api.request<{ name: string; items: { class: string; location?: { uri: string } }[] }>("cimoxide/page", { uri: eq.toString(), id });
+  assert.strictEqual(page.name, "Diagram: Assembled");
+  const line = page.items.find((it) => it.class === "ACLineSegment");
+  assert.ok(line?.location?.uri.includes("_EQ_"), "a line says where it is written");
+  assert.strictEqual(await api.request("cimoxide/page", { uri: eq.toString(), id: "dl:none" }), null);
+  // The one no diagram draws: every substation in a frame.
+  const auto = await api.request<{ items: { class: string }[] }>("cimoxide/page", { uri: eq.toString(), id: "auto" });
+  assert.strictEqual(auto.items.filter((it) => it.class === "Substation").length, 3);
+  assert.strictEqual(await api.request("cimoxide/page", { uri: eq.toString(), id: "auto:dl:none" }), null);
+  // A diagram laid out anew, a box for each of its substations.
+  const layouts = (await api.request<{ layouts: { id: string; nodes: object }[] }>("cimoxide/grid", { uri: eq.toString() })).layouts;
+  const schematic = await api.request<{ nodes: object }>("cimoxide/schematic", { uri: eq.toString(), id: layouts[0].id });
+  assert.deepStrictEqual(Object.keys(schematic.nodes).sort(), Object.keys(layouts[0].nodes).sort());
 });
 
 /** `f` run with VS Code's messages answered by `answer`, and what they said. */

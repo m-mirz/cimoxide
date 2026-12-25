@@ -8,14 +8,14 @@ Language support for ENTSO-E **CGMES** and **Network Code (NC)** RDF/XML, powere
   usually several files (EQ, SSH, SV, TP, …), so the unit of validation is a *model set*:
   every CIM XML file in the document's directory. Cross-profile findings appear on every
   file that writes the object.
+
+  ![A finding on a MicroGrid file: its squiggle, its message and rule id on hover, and the Problems panel](https://github.com/user-attachments/assets/2b9ca5b0-3331-44a4-95fb-2846f532d841)
 - **Choosing a model set** — *Choose model set files…* (in the *CIM Model* view's title, or
   the command palette), or *Use as CIM model set* on files selected in the Explorer, makes
   those files one model set, from any folders: an IGM with its boundary kept elsewhere, say,
   or some of a folder's files. They leave their folders' sets; the rest of each folder stays
   a set of its own. The status bar shows the set chosen; from there it can be changed, added
   to, or given up for folders again. The workspace remembers it, and chat reads it too.
-
-  ![A finding on a MicroGrid file: its squiggle, its message and rule id on hover, and the Problems panel](https://github.com/user-attachments/assets/2b9ca5b0-3331-44a4-95fb-2846f532d841)
 - **Hover** — a class's definition from the ENTSO-E vocabulary, inheritance chain and
   profiles, an attribute's definition, type, multiplicity and profiles, an enumeration
   value's definition, and the class and name of the object an `rdf:resource` points to.
@@ -41,15 +41,15 @@ Language support for ENTSO-E **CGMES** and **Network Code (NC)** RDF/XML, powere
   ![The CIM Model view of MicroGrid, down through a substation and voltage level to a generator, with findings counts and equipment symbols](https://github.com/user-attachments/assets/f1760cf4-dcb3-45f8-bd86-5211a6c826cd)
 - **Rename and delete** — *Rename Symbol* (F2) on an `rdf:ID`, `rdf:about` or `rdf:resource`, or
   *Rename mRID…* in the *CIM Model* view, renames the mRID in every file of the model set:
-  definitions, descriptions, references and an `IdentifiedObject.mRID` that writes it; the files it
-  changes open for review. *Delete* in the view removes an object from every file with the
-  references to it, or with everything it holds (a voltage level's bays, equipment, terminals, …):
-  once confirmed, it is made and saved in every file at once, so no file is left half-deleted. Both
-  change the files as written and nothing else.
+  definitions, descriptions, references and an `IdentifiedObject.mRID` that writes it. *Delete* in the view removes an object from every file with the
+  references to it and its drawing in diagrams, or with everything it holds (a voltage level's bays, equipment, terminals, …):
+  it asks first. Both change the files as written and nothing else.
 - **Add an object** — *Add…* on an object in the *CIM Model* view: pick a class among those it can hold (equipment, bays and connectivity nodes in a voltage
   level; terminals, ends, limit sets on equipment, …) and a name. The object is written with a new
   UUID, its mRID, name and container, in the file whose profile carries it, after what the
-  container already holds, with an empty element for its SSH part; its name is selected. What else
+  container already holds, with an empty element for its SSH part; its name is selected. Equipment
+  added in a voltage level comes with its terminals, each on a new connectivity node (a transformer with
+  its windings too, the second in the nearest other voltage level), so the drawing shows it. What else
   it needs shows as findings, which the quick fixes below complete.
 - **Quick fixes** — on a finding that a field is missing (*Quick Fix…*, Ctrl+., or *Fix…* in the
   *CIM Model* view): add it, to the
@@ -72,35 +72,48 @@ Language support for ENTSO-E **CGMES** and **Network Code (NC)** RDF/XML, powere
   draws them, on its Geographical Locations, or laid out automatically as a schematic, every line
   horizontal, vertical or at 45°, routed round other substations, with lines that share a stretch
   (double circuits among them) drawn side by side. Substations are boxes in their highest voltage's
-  colour; lines are wider the higher their voltage (legend in the side panel). Labels that would
-  crowd a more important one are hidden until you zoom in; hover anything for its name and values.
-  Select one for its voltage levels, equipment and findings; double-click a line to open where it
-  is written. Drag to pan, or pan with the middle or right button over anything. Findings are the
+  colour; lines are wider the higher their voltage. Labels that would
+  crowd a more important one are hidden until you zoom in (Shift with the wheel zooms faster, Ctrl and
+  Shift slower); hover anything for its name and values. Select a substation for its voltage levels,
+  equipment and findings, in a box over the drawing, and double-click it to see inside; double-click a
+  line to open where it is written. The line below the drawing has the key to the colours, what the grid
+  holds and its findings. Drag to pan, or pan with the middle or right button over anything. Findings are the
   *CIM Model* view's to show, not the drawing's.
+
+  ![RealGrid's 4,875 substations as a schematic: lines along axes and diagonals, wider and brighter the higher their voltage, the 380 kV backbone standing out](https://github.com/user-attachments/assets/77361d59-15b2-4da6-acf3-5608f1413d20)
+- **Detailed view** — the whole grid on one page with its substations drawn out (busbars, breakers,
+  transformers, machines) and the lines between them, as control rooms show a grid; names and symbols
+  appear as you zoom in. *Detailed* switches between that and a box for each substation. A diagram of the
+  set's Diagram Layout is shown exactly as drawn, and starts detailed if it draws out more than one
+  substation; of several diagrams, the one with the most substations opens first. With *Automatic*, which
+  needs no diagram, each substation is its single-line diagram in a frame, and the lines run
+  horizontally and vertically between the frames. Colours and values are the grid's (voltage levels, or
+  the SV's state). Search finds anything drawn; select an object for its values and *Show inside*,
+  double-click it to open where it is written.
+
+  ![MicroGrid's diagram in detail: busbars, transformers, generators and loads of its substations, and the lines between them across the border](https://github.com/user-attachments/assets/979a7dc6-db04-4631-b531-8468b67b5747)
+- **Auto layout** — tidies up the diagram or map picked, detailed or not: only the substations it has,
+  about where it has them, laid out automatically with the lines between them. Inside a substation, its
+  single-line diagram laid out automatically.
 - **Inside a substation** — double-click a substation to see its single-line diagram: equipment in
   single-line symbols (after IEC 60617, as the CIM Model view's icons are), busbars, bays and
   connectivity nodes by voltage level, switches drawn open or closed, out-of-service equipment
   faded; as its Diagram Layout draws it, or laid out automatically. Names appear by importance as
   you zoom in: busbars, lines and transformers first, switches and nodes close up. Double-click a
   line to go to its other end, Escape to go back. The view follows each revalidation.
+
+  ![Inside MicroGrid's PP_Brussels: its single-line diagram, voltage levels stacked from 380 kV down, with the SV's voltages and loadings beside each item](https://github.com/user-attachments/assets/7d35592e-361f-4fa3-992a-1183e3e82039)
 - **State** — where the set has an SV file, *Colour by* switches between voltage levels (the
   default) and the SV's state: voltages within 5 % of nominal and lines loaded below 80 % of their
   PATL in green, then amber, then red. *Values* shows the voltages, loadings and flows beside what
   they describe: only those needing attention (the default), all, or none; arrows show which way
   active power flows.
-- **Edit a substation** — *Edit* inside a substation: drag items to move them (the routes follow)
-  and *Save as diagram* to keep the layout as a DL diagram, into a new DL file if the set has
-  none. Double-click a switch to open or close it; select equipment and press Delete to remove it
-  with its terminals, limits and diagram objects; drop a node onto another or onto a busbar to
-  join them (where it would land is highlighted); *Disconnect* a selected wire. Add from the
-  palette by dragging, or clicking and then clicking where it goes: equipment into a voltage
-  level, a switch into a wire, a bay (single or double feeder, transformer bay, coupler) onto a
-  busbar. What is added opens where it is written, with what it still needs as findings. Edits
-  are left unsaved and undoable, as VS Code's refactorings are.
-
-  ![RealGrid's 4,875 substations as a schematic: lines along axes and diagonals, wider and brighter the higher their voltage, the 380 kV backbone standing out](https://github.com/user-attachments/assets/ea3ae615-2345-4e8f-a1d4-6b8fe4be2816)
-
-  ![Inside MicroGrid's PP_Brussels: its single-line diagram, voltage levels stacked from 380 kV down, with the SV's voltages and loadings beside each item](https://github.com/user-attachments/assets/0c4ec6d8-de9f-4459-9d50-b364f3b61152)
+- **Arrange a drawing** — *Edit layout*, on the grid and inside a substation: drag what is drawn, and
+  its wires and lines follow. In the detailed view, dragging a frame moves the whole substation, and
+  Shift with a drag or click selects several items to move together. *Save* writes what was moved into the
+  diagram shown and leaves the rest of it as it was; an automatic layout or a map is saved with *Save as
+  diagram*, as a new one, into a new DL file if the set has none. What the grid holds is edited in the *CIM Model* view: what is added or
+  deleted there shows in the drawing after the next validation.
 
 - **Converting to CGMES 3.0** — *Convert to CGMES* on a MATPOWER case (`.m`), UCTE-DEF file (`.uct`),
   PSS/E file (`.raw`, `.rawx`) or PowerFactory DGS file (`.dgs`) in the Explorer, or from the command
@@ -125,8 +138,13 @@ Language support for ENTSO-E **CGMES** and **Network Code (NC)** RDF/XML, powere
 **Files over 50 MB** (a large EQ file): VS Code does not pass them to extensions, so their editor
 has no hover, completion, quick fixes or rename; a notice says so when one opens. Their model set is
 still validated, and the *CIM Model* view browses, fixes (*Fix…*), renames, deletes and adds in
-them as in any other, as does the grid view's *Edit*: their edits are computed from the files on
-disk and written straight to them, which VS Code cannot undo (the status bar says so).
+them as in any other, as does saving a layout in the grid view: their edits are computed from the files on
+disk and written straight to them, which VS Code cannot undo.
+
+**Edits are saved**: whatever the extension changes (a rename, a quick fix, an addition or deletion, a
+layout) is written to disk at once, in every file it touches, together with any changes of yours not yet
+saved there. Files of up to 50 MB can still be undone in their editor; otherwise, go back with your
+version control.
 
 **CIM XML**: CGMES and NC files open as their own language, *CIM XML*, highlighted as XML, so
 extensions for XML in general (schema validation, formatting, …) leave them alone. They are `.xml`

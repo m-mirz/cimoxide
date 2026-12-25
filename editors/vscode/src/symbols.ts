@@ -45,6 +45,15 @@ export function symbolOf(cls: string): Symbol | undefined {
   return undefined;
 }
 
+/** The symbol equipment of a class is drawn with: a switch by its state, a transformer by its terminals. */
+export function drawnSymbol(cls: string, open: boolean | null | undefined, terminals: number): Symbol {
+  const s = symbolOf(cls) ?? (open == null ? "other" : "breaker");
+  if (s === "breaker") return open ? "breakerOpen" : "breaker";
+  if (s === "disconnector") return open ? "disconnectorOpen" : "disconnector";
+  if (s === "transformer" && terminals >= 3) return "transformer3";
+  return s;
+}
+
 /** A symbol as an SVG document in `colour`, `px` wide. */
 export function symbolSvg(symbol: Symbol, colour: string, px = 16): string {
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${px}" height="${px}" viewBox="0 0 16 16" fill="none" ` +

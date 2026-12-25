@@ -239,7 +239,7 @@ impl Gather {
 
 /// Each object's points by class, `(owner, sequence, x, y)`, sorted, and the
 /// owner of each point list: a DiagramObject's or a Location's.
-fn points<'a>(
+pub(crate) fn points<'a>(
     m: &Model<'a>,
     class: &str,
     owner_key: &str,
@@ -271,7 +271,7 @@ fn points<'a>(
 }
 
 /// Whether a diagram's y grows upwards, and its layout's name.
-fn diagram_flip(m: &Model, diagram: &str) -> (bool, String) {
+pub(crate) fn diagram_flip(m: &Model, diagram: &str) -> (bool, String) {
     let flip_y = m
         .objects
         .get(diagram)
@@ -606,7 +606,7 @@ impl<'a> Model<'a> {
         self.text(mrid, key)?.trim().parse().ok()
     }
 
-    fn flag(&self, mrid: &str, key: &str) -> Option<bool> {
+    pub(crate) fn flag(&self, mrid: &str, key: &str) -> Option<bool> {
         self.text(mrid, key).map(|t| t.trim() == "true")
     }
 
@@ -620,7 +620,7 @@ impl<'a> Model<'a> {
     }
 
     /// A terminal's connectivity node, else its topological node.
-    fn terminal_node(&self, terminal: &str) -> Option<&'a str> {
+    pub(crate) fn terminal_node(&self, terminal: &str) -> Option<&'a str> {
         self.reference(terminal, "Terminal.ConnectivityNode")
             .or_else(|| self.reference(terminal, "Terminal.TopologicalNode"))
     }
@@ -644,7 +644,7 @@ impl<'a> Model<'a> {
         self.objects.get_key_value(mrid_of(target)).map(|(k, _)| *k)
     }
 
-    fn name(&self, mrid: &str) -> String {
+    pub(crate) fn name(&self, mrid: &str) -> String {
         self.text(mrid, "IdentifiedObject.name")
             .filter(|n| !n.is_empty())
             .unwrap_or(mrid)
@@ -828,7 +828,7 @@ pub fn build_like(m: &Model<'_>, previous: Option<Grid>) -> Grid {
 }
 
 /// The automatic layout of schematic `s`.
-fn automatic(s: crate::schematic::Schematic) -> Layout {
+pub(crate) fn automatic(s: crate::schematic::Schematic) -> Layout {
     Layout {
         id: "auto".into(),
         name: "Automatic".into(),
@@ -1417,6 +1417,11 @@ impl Grid {
         }
     }
 
+    /// The node or edge object `id` is on.
+    pub(crate) fn place(&self, id: &str) -> Option<Place> {
+        self.placed.get(id).copied()
+    }
+
     /// Where the view shows object `id`: `select`, the node or edge it is
     /// on, else the item it stands for inside `enter`, its substation; and
     /// `inside`, a substation's own id. `None` if it is on neither.
@@ -1436,6 +1441,35 @@ impl Grid {
                 Some(json!({ "enter": node.id, "select": item }))
             }
         }
+    }
+
+    /// A layout of its nodes, as the view takes it: positions by node, routes by edge.
+    pub fn layout_json(&self, l: &Layout) -> Value {
+        let nodes: serde_json::Map<String, Value> = l
+            .nodes
+            .iter()
+            .map(|(&n, &(x, y))| (self.nodes[n].id.clone(), json!([x, y])))
+            .collect();
+        let edges: serde_json::Map<String, Value> = l
+            .edges
+            .iter()
+            .map(|(&e, ps)| {
+                (
+                    self.edges[e].id.clone(),
+                    json!(ps.iter().map(|&(x, y)| [x, y]).collect::<Vec<_>>()),
+                )
+            })
+            .collect();
+        let mut out = json!({ "id": l.id, "name": l.name, "kind": l.kind, "flipY": l.flip_y, "unit": l.unit, "nodes": nodes, "edges": edges });
+        if !l.tracks.is_empty() {
+            out["tracks"] = l
+                .tracks
+                .iter()
+                .map(|(&e, &t)| (self.edges[e].id.clone(), json!(t)))
+                .collect::<serde_json::Map<_, _>>()
+                .into();
+        }
+        out
     }
 
     /// The view's data: nodes and edges, each with where it is written.
@@ -1461,37 +1495,10 @@ impl Grid {
                 })
             })
             .collect();
-        let layout = |l: &Layout| {
-            let nodes: serde_json::Map<String, Value> = l
-                .nodes
-                .iter()
-                .map(|(&n, &(x, y))| (self.nodes[n].id.clone(), json!([x, y])))
-                .collect();
-            let edges: serde_json::Map<String, Value> = l
-                .edges
-                .iter()
-                .map(|(&e, ps)| {
-                    (
-                        self.edges[e].id.clone(),
-                        json!(ps.iter().map(|&(x, y)| [x, y]).collect::<Vec<_>>()),
-                    )
-                })
-                .collect();
-            let mut out = json!({ "id": l.id, "name": l.name, "kind": l.kind, "flipY": l.flip_y, "unit": l.unit, "nodes": nodes, "edges": edges });
-            if !l.tracks.is_empty() {
-                out["tracks"] = l
-                    .tracks
-                    .iter()
-                    .map(|(&e, &t)| (self.edges[e].id.clone(), json!(t)))
-                    .collect::<serde_json::Map<_, _>>()
-                    .into();
-            }
-            out
-        };
         json!({
             "files": set.files(),
             "nodes": nodes, "edges": edges, "elsewhere": self.elsewhere.json(),
-            "layouts": self.layouts.iter().map(layout).collect::<Vec<_>>(), "auto": self.auto.as_ref().map(layout),
+            "layouts": self.layouts.iter().map(|l| self.layout_json(l)).collect::<Vec<_>>(), "auto": self.auto.as_ref().map(|l| self.layout_json(l)),
         })
     }
 

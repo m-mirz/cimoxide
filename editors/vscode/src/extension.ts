@@ -28,8 +28,8 @@ import { registerConvert } from "./convert";
 import { showGrid } from "./gridView";
 import { ChosenSet, registerModelSet } from "./modelSet";
 import { ModelTree, registerModelTree } from "./modelTree";
-import { applyEdit } from "./applyEdit";
-import { CIM_XML, openAt, openEdited } from "./open";
+import { applyEdit, registerSaving, saving } from "./applyEdit";
+import { CIM_XML, openAt } from "./open";
 
 let client: LanguageClient | undefined;
 let chosen: ChosenSet | undefined;
@@ -75,6 +75,7 @@ async function start(context: ExtensionContext): Promise<void> {
     // Changes on disk, which the server revalidates on: also of files VS Code
     // never hands it (over 50 MB) and of files an edit changed unopened.
     synchronize: { fileEvents: watcher },
+    middleware: saving,
     initializationOptions: {
       common: cfg.get<boolean>("validation.common"),
       quality: cfg.get<boolean>("validation.quality"),
@@ -145,11 +146,10 @@ export async function activate(context: ExtensionContext): Promise<Api> {
   registerMcp(context);
   registerClaim(context);
   registerConvert(context, () => client);
+  registerSaving(context);
   const modelTree = registerModelTree(context, () => client, set);
   context.subscriptions.push(
     commands.registerCommand("cimoxide.showGrid", (uri?: Uri) => showGrid(context, client, uri)),
-    // After an edit across files (a rename): the files it changed, open for review.
-    commands.registerCommand("cimoxide.openEdited", (uris: string[]) => openEdited(uris.map((u) => Uri.parse(u)))),
     // After a quick fix adds a field: select its value, to type over; for a
     // reference, list what it can name.
     commands.registerCommand("cimoxide.select", async (uri: string, range: { start: Position; end: Position }, suggest?: boolean) => {

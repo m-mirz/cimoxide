@@ -1,6 +1,6 @@
 // Fewer labels where they would crowd: each label shown only if it overlaps none shown before it,
 // taken by priority (voltage, then findings, then size). Labels too small to read at the zoom are
-// left to Cytoscape, which hides them itself. As cimlens has it (web/src/grid/declutter.ts).
+// left to Cytoscape, which hides them itself.
 
 import type { Core, SingularElementArgument } from "cytoscape";
 
@@ -67,9 +67,9 @@ const KIND_RANK: Record<string, number> = { substation: 3, busbar: 3, symbol: 2,
 const ROLE_RANK: Record<string, number> = { main: 3, equipment: 2, switch: 1, node: 0 };
 
 /** How much a label matters: its voltage, its findings, a state's warning, its kind, its size. */
-export function priority(el: SingularElementArgument): number {
+function priority(el: SingularElementArgument): number {
   const d = el.data();
-  const pf = d.pf === 'bad' ? 2 : d.pf === 'warn' ? 1 : 0;
+  const pf = d.pf === "bad" ? 2 : d.pf === "warn" ? 1 : 0;
   // Inside a substation, what an item is weighs more than its voltage: a switch's name never
   // displaces a line's.
   const role = d.role === undefined ? 0 : (ROLE_RANK[d.role] ?? 0) * 10000;
@@ -80,7 +80,7 @@ export function priority(el: SingularElementArgument): number {
  * Hides, by the class `crowded`, the labels of `cy` in view that overlap ones that matter more;
  * shows the rest. A voltage level's name and what is selected are always shown.
  */
-export function declutter(cy: Core): void {
+function declutter(cy: Core): void {
   const zoom = cy.zoom();
   const view = cy.extent();
   const labels: Label[] = [];
@@ -88,14 +88,14 @@ export function declutter(cy: Core): void {
   // What is drawn is in the way of the labels that matter less than it: each node's shape but a
   // bar's (a name across a thin bar still reads), and never its own label's.
   cy.nodes().forEach((n) => {
-    if (n.data('kind') === 'group' || n.data('kind') === 'busbar' || n.hasClass('onbar') || n.width() > 4 * n.height() || n.height() > 4 * n.width()) return;
+    if (n.data("kind") === "group" || n.data("kind") === "busbar" || n.hasClass("onbar") || n.width() > 4 * n.height() || n.height() > 4 * n.width()) return;
     const box = n.boundingBox({ includeLabels: false, includeOverlays: false } as never);
     if (box.x2 < view.x1 || box.x1 > view.x2 || box.y2 < view.y1 || box.y1 > view.y2) return;
     labels.push({ id: `${n.id()}#shape`, priority: priority(n), box: onScreen(box), kept: true, owner: n.id(), shape: true });
   });
   cy.elements().forEach((found) => {
     const el = found as unknown as SingularElementArgument & { pstyle(name: string): { pfValue: number } };
-    const text = el.isEdge() ? el.data('flowLabel') : el.data('label');
+    const text = el.isEdge() ? el.data("flowLabel") : el.data("label");
     if (!text) return;
     // Far out of view: not measured, which is the costly part on a large grid.
     if (el.isNode()) {
@@ -104,20 +104,20 @@ export function declutter(cy: Core): void {
       if (p.x < view.x1 - margin || p.x > view.x2 + margin || p.y < view.y1 - margin || p.y > view.y2 + margin) return;
     }
     // Too small to read here: Cytoscape does not draw it, and it is in no one's way.
-    const font = el.pstyle('font-size').pfValue;
-    const least = el.pstyle('min-zoomed-font-size').pfValue;
+    const font = el.pstyle("font-size").pfValue;
+    const least = el.pstyle("min-zoomed-font-size").pfValue;
     if (font * zoom < least) return;
     const box = el.boundingBox({ includeNodes: false, includeEdges: false, includeLabels: true, includeOverlays: false } as never);
     if (!(box.w > 0) || box.x2 < view.x1 || box.x1 > view.x2 || box.y2 < view.y1 || box.y1 > view.y2) return;
     // On the screen, so the gap between labels is the same at every zoom.
-    labels.push({ id: el.id(), priority: priority(el), box: onScreen(box), kept: el.data('kind') === 'group' || el.selected(), owner: el.id() });
+    labels.push({ id: el.id(), priority: priority(el), box: onScreen(box), kept: el.data("kind") === "group" || el.selected(), owner: el.id() });
   });
   const hidden = crowded(labels);
   cy.batch(() => {
-    cy.elements('.crowded').forEach((el) => {
-      if (!hidden.has(el.id())) el.removeClass('crowded');
+    cy.elements(".crowded").forEach((el) => {
+      if (!hidden.has(el.id())) el.removeClass("crowded");
     });
-    for (const id of hidden) cy.getElementById(id).addClass('crowded');
+    for (const id of hidden) cy.getElementById(id).addClass("crowded");
   });
 }
 
@@ -125,7 +125,7 @@ export function declutter(cy: Core): void {
  * Declutters `cy` now, after each change at most once a frame, and once a pan or zoom has come to
  * rest: a pass on a large grid takes longer than a frame, which would make zooming stutter.
  */
-export function keepDecluttered(cy: Core, rest = 120): () => void {
+export function keepDecluttered(cy: Core): void {
   let frame = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const run = () => {
@@ -140,15 +140,9 @@ export function keepDecluttered(cy: Core, rest = 120): () => void {
   };
   const settled = () => {
     clearTimeout(timer);
-    timer = setTimeout(run, rest);
+    timer = setTimeout(run, 120);
   };
-  cy.on('viewport', settled);
-  cy.on('add remove data select unselect position', soon);
+  cy.on("viewport", settled);
+  cy.on("add remove data select unselect position", soon);
   soon();
-  return () => {
-    cancelAnimationFrame(frame);
-    clearTimeout(timer);
-    cy.off('viewport', settled);
-    cy.off('add remove data select unselect position', soon);
-  };
 }

@@ -1,7 +1,7 @@
 {
   "name": "cimoxide",
   "displayName": "cimoxide — CGMES & NC",
-  "description": "SHACL validation, hover, go to definition and completion for ENTSO-E CGMES and Network Code RDF/XML; a grid view with single-line diagrams to edit substations and see the SV's state; and an MCP server to ask a chat about your model, edit it, or convert MATPOWER and UCTE-DEF files to CGMES",
+  "description": "SHACL validation, hover, go to definition and completion for ENTSO-E CGMES and Network Code RDF/XML; a grid view with single-line diagrams, of one substation or the whole grid, to see the SV's state and rearrange diagrams; conversion of MATPOWER, UCTE-DEF, PSS/E, PowerFactory DGS and CGMES 2.4.15 to CGMES 3.0; and an MCP server to ask a chat about your model",
   "version": "0.8.2",
   "publisher": "m-mirz",
   "icon": "icon.png",
@@ -147,11 +147,6 @@
         "title": "Add…",
         "category": "cimoxide",
         "icon": "$(add)"
-      },
-      {
-        "command": "cimoxide.openEdited",
-        "title": "Open edited files",
-        "category": "cimoxide"
       },
       {
         "command": "cimoxide.model.fix",
@@ -329,10 +324,6 @@
         },
         {
           "command": "cimoxide.model.add",
-          "when": "false"
-        },
-        {
-          "command": "cimoxide.openEdited",
           "when": "false"
         },
         {

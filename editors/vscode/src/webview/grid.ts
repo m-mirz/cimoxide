@@ -1,11 +1,16 @@
 // The grid view's page: draws `cimoxide/grid` with Cytoscape.js, coloured by
-// each substation's and line's worst finding, in VS Code's theme colours; and,
-// double-clicking a substation, what it holds (`cimoxide/substation`).
+// voltage or by the SV's state, in VS Code's theme colours; and,
+// double-clicking a substation, what it holds (`cimoxide/substation`). A
+// diagram that draws substations out is shown as drawn (`cimoxide/page`, page.ts).
 
 import cytoscape, { Core, ElementDefinition, NodeSingular, EdgeSingular } from "cytoscape";
-import { Symbol, symbolOf, symbolSvg } from "../symbols";
+import { drawnSymbol, Symbol, symbolSvg } from "../symbols";
+import { messageOf, plural } from "../text";
 import { keepDecluttered } from "./declutter";
+import { follow, Piece, together } from "./move";
+import { Page, PageItem, PageView, pieces, slack } from "./page";
 import { panFromNodes, panWithOtherButtons } from "./pan";
+import { cytoscapeWheel, zoomOf, zoomSpeeds } from "./wheel";
 
 type ValuesShown = "all" | "exceptions" | "off";
 declare function acquireVsCodeApi(): { postMessage(msg: unknown): void; getState(): { valuesShown?: ValuesShown } | undefined; setState(state: { valuesShown?: ValuesShown }): void };
@@ -93,6 +98,8 @@ interface Grid {
   auto: Layout | null;
   /** The state the set's SV publishes, over the grid; `null` without one. */
   state?: Overlay | null;
+  /** The diagrams that can be shown as drawn, by layout id: how many substations each draws out. */
+  pages?: Record<string, number>;
 }
 
 /** A state of the grid, by what the grid draws: as a power flow overlays it. */
@@ -142,6 +149,10 @@ type Point = { x: number; y: number };
 
 /** The layout picked in this panel for the grid, and for substations: a layout id, or "auto". */
 const chosen: { grid?: string; inside?: string } = {};
+/** Whether what the diagram picked draws is laid out automatically, not as it has it. */
+const relaid = { grid: false, inside: false };
+/** The grid's diagrams so laid out, by layout id, once asked for. */
+const schematics = new Map<string, Layout>();
 
 let cy: Core | undefined;
 let grid: Grid | undefined;
@@ -149,7 +160,6 @@ let grid: Grid | undefined;
 let inside: Inside | undefined;
 /** What the scene is coloured by: voltage levels, or the SV's state where the set has one. */
 let colourBy: "voltage" | "state" = "voltage";
-/** The SV's values beside what they describe, on or off apart from the colouring. */
 /** The SV's values beside what they describe: all, only those that need attention (loaded from 80 %, 5 % off nominal), or none. */
 let valuesShown: ValuesShown = vscode.getState()?.valuesShown ?? "exceptions";
 /** The grid's viewport when a substation was opened, to return to. */
@@ -160,23 +170,38 @@ style.textContent = `
   html, body { height: 100%; margin: 0; padding: 0; overflow: hidden; }
   body { display: flex; flex-direction: column; color: var(--vscode-foreground); background: var(--vscode-editor-background);
          font-family: var(--vscode-font-family); font-size: var(--vscode-font-size); }
-  #bar { display: flex; gap: 12px; align-items: center; padding: 6px 10px; border-bottom: 1px solid var(--vscode-panel-border); }
+  #bar { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; padding: 6px 10px; border-bottom: 1px solid var(--vscode-panel-border); }
   #hover { position: fixed; z-index: 5; max-width: 280px; padding: 4px 8px; pointer-events: none; display: none;
            color: var(--vscode-editorHoverWidget-foreground); background: var(--vscode-editorHoverWidget-background);
            border: 1px solid var(--vscode-editorHoverWidget-border); }
   #hover div { color: var(--vscode-descriptionForeground); }
   #layout, #colour, #values { color: var(--vscode-dropdown-foreground); background: var(--vscode-dropdown-background);
             border: 1px solid var(--vscode-dropdown-border, transparent); padding: 2px 4px; }
-  #search { width: 220px; color: var(--vscode-input-foreground); background: var(--vscode-input-background);
+  #search { flex: 0 1 220px; min-width: 80px; box-sizing: border-box; color: var(--vscode-input-foreground); background: var(--vscode-input-background);
             border: 1px solid var(--vscode-input-border, transparent); padding: 3px 6px; }
   #back { display: none; color: var(--vscode-button-secondaryForeground); background: var(--vscode-button-secondaryBackground);
           border: none; padding: 3px 10px; cursor: pointer; }
   #back:hover { background: var(--vscode-button-secondaryHoverBackground); }
-  #summary { color: var(--vscode-descriptionForeground); }
-  #main { flex: 1; display: flex; min-height: 0; }
-  #graph { flex: 1; min-width: 0; }
-  #info { width: 280px; overflow: auto; padding: 8px 12px; border-left: 1px solid var(--vscode-panel-border); }
-  #info h3 { margin: 4px 0 2px; font-size: 1.1em; }
+  /* One line, however narrow: the key first, the summary cut short. */
+  #foot { display: flex; gap: 16px; align-items: center; padding: 3px 10px; white-space: nowrap; overflow: hidden;
+          border-top: 1px solid var(--vscode-panel-border); color: var(--vscode-descriptionForeground); font-size: 0.9em; }
+  #legend { display: flex; gap: 12px; flex: 0 1 auto; min-width: 0; overflow: hidden; }
+  #legend span { flex: none; }
+  #legend i { display: inline-block; width: 14px; height: 3px; margin: 0 5px 3px 0; }
+  #legend i.dot { width: 9px; height: 9px; border-radius: 5px; margin-bottom: -1px; }
+  #summary { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; text-align: right; }
+  #summary button { padding: 0; border: none; background: none; font: inherit; cursor: pointer; color: var(--vscode-textLink-foreground); }
+  #help { flex: none; cursor: help; }
+  #stage { flex: 1; min-height: 0; position: relative; }
+  #graph, #page { position: absolute; inset: 0; }
+  #page { display: none; background: var(--vscode-editor-background); }
+  #drawn, #relaid { white-space: nowrap; }
+  /* Over the drawing, and only for what is selected. */
+  #info { display: none; position: absolute; z-index: 4; top: 8px; right: 8px; box-sizing: border-box; width: 260px;
+          max-width: calc(100% - 16px); max-height: calc(100% - 16px); overflow: auto; padding: 6px 10px 10px;
+          color: var(--vscode-editorWidget-foreground); background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
+          border: 1px solid var(--vscode-editorWidget-border, var(--vscode-panel-border)); }
+  #info h3 { margin: 2px 20px 2px 0; overflow-wrap: anywhere; font-size: 1.1em; }
   #info .sub { color: var(--vscode-descriptionForeground); margin-bottom: 8px; }
   #info table { border-collapse: collapse; width: 100%; }
   #info td { padding: 1px 4px 1px 0; vertical-align: top; }
@@ -184,13 +209,12 @@ style.textContent = `
   #info button { margin: 10px 6px 0 0; color: var(--vscode-button-foreground); background: var(--vscode-button-background);
                  border: none; padding: 4px 10px; cursor: pointer; }
   #info button:hover { background: var(--vscode-button-hoverBackground); }
-  #edit, #palette { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
-  #palette { padding: 4px 10px; border-bottom: 1px solid var(--vscode-panel-border); overflow-x: auto; flex-wrap: nowrap; }
-  #edit button, #palette button { color: var(--vscode-button-secondaryForeground); background: var(--vscode-button-secondaryBackground);
+  #info button.close { position: absolute; top: 4px; right: 4px; margin: 0; padding: 2px 7px; color: inherit; background: none; }
+  #info button.close:hover { background: var(--vscode-toolbar-hoverBackground); }
+  #edit { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+  #edit button { color: var(--vscode-button-secondaryForeground); background: var(--vscode-button-secondaryBackground);
           border: none; padding: 3px 10px; cursor: pointer; flex: none; }
-  #edit button:hover, #palette button:hover { background: var(--vscode-button-secondaryHoverBackground); }
-  #palette button[aria-pressed="true"] { outline: 1px solid var(--vscode-focusBorder); }
-  #palette select { color: var(--vscode-dropdown-foreground); background: var(--vscode-dropdown-background); flex: none; }
+  #edit button:hover { background: var(--vscode-button-secondaryHoverBackground); }
   #edit .hint { color: var(--vscode-descriptionForeground); }
   #edit .failed { color: var(--vscode-errorForeground); }
   .violation { color: var(--vscode-errorForeground); }
@@ -212,6 +236,15 @@ function total(f: Findings): number {
   return f.violation + f.warning + f.info;
 }
 
+/** The theme's colours the drawing uses. */
+const theme = () => ({
+  text: colour("--vscode-foreground", "#cccccc"),
+  background: colour("--vscode-editor-background", "#1e1e1e"),
+  focus: colour("--vscode-focusBorder", "#007fd4"),
+  /** What has no voltage or state to colour it by. */
+  grey: colour("--vscode-descriptionForeground", "#8b8b8b"),
+});
+
 /** Voltage bands, coloured as grid maps colour them (in the theme's chart colours). */
 const BANDS: [string, number, string, string][] = [
   ["v300", 300, "--vscode-charts-red", "#e5534b"],
@@ -222,6 +255,12 @@ const BANDS: [string, number, string, string][] = [
 
 function band(kV: number | null | undefined): string {
   return kV == null ? "none" : BANDS.find(([, min]) => kV >= min)?.[0] ?? "none";
+}
+
+/** The colour of a band; grey for `none`. */
+function bandColour(name: string): string {
+  const b = BANDS.find(([n]) => n === name);
+  return b ? colour(b[2], b[3]) : theme().grey;
 }
 
 /** A voltage's band: within 5 % of nominal, within 10 %, or beyond. */
@@ -243,7 +282,7 @@ const STATE_COLOURS: Record<string, [string, string]> = {
 
 /** How the state colours the scene: by `pf`, which only a state sets. */
 function stateBands(): cytoscape.StylesheetJson {
-  const fill = colour("--vscode-descriptionForeground", "#8b8b8b");
+  const { text, background, grey } = theme();
   return [
     ...Object.entries(STATE_COLOURS).flatMap(([b, [v, fb]]) => {
       const c = colour(v, fb);
@@ -253,13 +292,13 @@ function stateBands(): cytoscape.StylesheetJson {
         { selector: `edge[pf = "${b}"]`, style: { "line-color": c, "mid-target-arrow-color": c, "mid-source-arrow-color": c } },
       ];
     }),
-    { selector: '[pf = "none"], [pf = "unknown"]', style: { "background-color": fill, "line-color": fill } },
+    { selector: '[pf = "none"], [pf = "unknown"]', style: { "background-color": grey, "line-color": grey } },
     { selector: '[pf = "none"]', style: { opacity: 0.5 } },
     {
       selector: "edge[flowLabel]",
       style: {
-        label: "data(flowLabel)", "font-size": 7, color: colour("--vscode-foreground", "#cccccc"), "text-rotation": "autorotate",
-        "text-outline-color": colour("--vscode-editor-background", "#1e1e1e"), "text-outline-width": 2, "min-zoomed-font-size": 6,
+        label: "data(flowLabel)", "font-size": 7, color: text, "text-rotation": "autorotate",
+        "text-outline-color": background, "text-outline-width": 2, "min-zoomed-font-size": 6,
       },
     },
   ] as cytoscape.StylesheetJson;
@@ -273,7 +312,7 @@ function stateOf(id: string, kind: string | undefined, o: Overlay): { band: stri
     const p = Math.max(...f.ends.map((e) => Math.abs(e.p)));
     return { band: loadingBand(f.loading), text: f.loading === null ? `${p.toFixed(0)} MW` : `${f.loading.toFixed(0)} %` };
   };
-  if (id.startsWith("e:")) return flow(o.flows[id.slice(2).split("#")[0]]);
+  if (id.startsWith("e:")) return flow(o.flows[objectOf(id)]);
   if (kind === "substation" || kind === "boundary") {
     const v = o.nodes[id];
     return v ? { band: voltageBand(v.min, v.max), text: v.min === v.max ? `${pu(v.min)} pu` : `${pu(v.min)}–${pu(v.max)} pu` } : null;
@@ -286,7 +325,10 @@ function stateOf(id: string, kind: string | undefined, o: Overlay): { band: stri
   return null;
 }
 
-/** An element's state, for the side panel. */
+/** The object an element of the scene stands for: an edge's id is marked, and numbered past two ends. */
+const objectOf = (id: string) => id.replace(/^e:/, "").split("#")[0];
+
+/** An element's state, for the details. */
 function stateHtml(id: string): string {
   const lines = stateLines(id);
   return lines.length ? `<div class="sub" style="margin-top:8px">From the SV:</div>${lines.map((l) => `<div>${escape(l)}</div>`).join("")}` : "";
@@ -309,19 +351,15 @@ function stateLines(id: string): string[] {
   return lines;
 }
 
-/** The legend of the state's colours, for the side panel. */
-function stateLegend(): string {
-  const swatch = (b: string) => `<span style="display:inline-block;width:10px;height:10px;border-radius:5px;margin:0 6px -1px 0;background:${colour(...STATE_COLOURS[b])}"></span>`;
-  return `<div class="sub" style="margin-top:12px">Coloured by the SV's state:` +
-    `<div>${swatch("ok")}within 5 % of nominal, loaded below 80 %</div>` +
-    `<div>${swatch("warn")}within 10 %, up to its PATL</div>` +
-    `<div>${swatch("bad")}beyond</div>` +
-    `<div>Grey: not in the SV, or no limit</div></div>`;
-}
-
 /** The state shown: the SV's, if the set has one and it is chosen. */
 function shownState(): Overlay | null {
   return colourBy === "state" ? grid?.state ?? null : null;
+}
+
+/** The value to write beside something, by what is asked for: all, or only what needs attention. */
+function shownValue(of: (o: Overlay) => { band: string; text: string } | null): string | null {
+  const v = grid?.state && valuesShown !== "off" ? of(grid.state) : null;
+  return v && (valuesShown === "all" || v.band === "warn" || v.band === "bad") ? v.text : null;
 }
 
 /**
@@ -332,7 +370,6 @@ function shownState(): Overlay | null {
 function paintState(): void {
   if (!cy) return;
   const on = shownState();
-  const values = valuesShown === "off" ? null : grid?.state ?? null;
   cy.batch(() => {
     cy?.elements().forEach((el) => {
       if (el.data("base") === undefined) el.data("base", el.data("label") ?? "");
@@ -341,20 +378,21 @@ function paintState(): void {
       const band = on ? stateOf(el.id(), kind, on) : null;
       if (on && kind !== "group" && !el.id().startsWith("t:")) el.data("pf", band?.band ?? "none");
       else el.removeData("pf");
-      const value = values ? stateOf(el.id(), kind, values) : null;
-      const found = value && (valuesShown === "all" || value.band === "warn" || value.band === "bad") ? value : null;
+      const value = shownValue((o) => stateOf(el.id(), kind, o));
       if (el.group() === "edges") {
-        if (found) el.data("flowLabel", found.text);
+        if (value) el.data("flowLabel", value);
         else el.removeData("flowLabel");
         // With its value, which way its power flows.
-        const arrow = found && values && el.id().startsWith("e:") ? arrowOf(el.id(), el.data("source"), el.data("target"), values) : null;
+        const arrow = value && grid?.state && el.id().startsWith("e:") ? arrowOf(el.id(), el.data("source"), el.data("target"), grid.state) : null;
         if (arrow) el.data("arrow", arrow);
         else el.removeData("arrow");
-      } else el.data("label", found ? (base ? `${base}\n${found.text}` : found.text) : base);
+      } else el.data("label", value ? (base ? `${base}\n${value}` : value) : base);
     });
   });
   // Data removed does not restyle what was matched on it (`edge[flowLabel]`, `[pf]`).
   cy.style().update();
+  pageView.repaint();
+  paintLegend();
   const pick = document.getElementById("colour") as HTMLSelectElement;
   pick.style.display = grid?.state ? "" : "none";
   pick.value = colourBy;
@@ -363,12 +401,23 @@ function paintState(): void {
   shown.value = valuesShown;
 }
 
-/** The legend of the bands, for the side panel. */
-function legend(): string {
-  const swatch = (c: string) => `<span style="display:inline-block;width:14px;height:3px;margin:0 6px 3px 0;background:${c}"></span>`;
-  const rows = BANDS.map(([, min, v, fb], i) => `<div>${swatch(colour(v, fb))}${i ? `${min}–${BANDS[i - 1][1]}` : `≥ ${min}`} kV</div>`);
-  if (shownState()) return stateLegend();
-  return `<div class="sub" style="margin-top:12px">${rows.join("")}<div>${swatch(colour("--vscode-descriptionForeground", "#888"))}lower, or unknown</div></div>`;
+/** The key to the colours, below the drawing: the voltage bands, or the state's. */
+function paintLegend(): void {
+  const entry = (c: string, text: string, title = "", dot = "") => `<span title="${title}"><i${dot} style="background:${c}"></i>${text}</span>`;
+  const { grey } = theme();
+  const state = (b: string, text: string, title: string) => entry(colour(...STATE_COLOURS[b]), text, title, ' class="dot"');
+  (document.getElementById("legend") as HTMLElement).innerHTML = (shownState()
+    ? [
+        state("ok", "normal", "Voltage within 5 % of nominal, loaded below 80 % of its PATL"),
+        state("warn", "near a limit", "Voltage within 10 % of nominal, loaded up to its PATL"),
+        state("bad", "beyond", "Voltage more than 10 % off nominal, loaded above its PATL"),
+        entry(grey, "unknown", "Not in the SV, or no limit", ' class="dot"'),
+      ]
+    : [
+        ...BANDS.map(([b, min], i) => entry(bandColour(b), `${i ? `${min}–${BANDS[i - 1][1]}` : `≥ ${min}`} kV`)),
+        entry(grey, "other", "Lower, or unknown"),
+      ]
+  ).join("");
 }
 
 /** A line's width by its voltage band: the backbone stands out, the distribution recedes. */
@@ -376,7 +425,7 @@ const LINE_WIDTH: Record<string, number> = { v300: 3.2, v200: 2.2, v100: 1.4, v3
 
 /** Where a state's arrow on grid edge `id` (`e:…`) points: to its `target`, its `source`, or nowhere. */
 function arrowOf(id: string, source: string, target: string, o: Overlay): "source" | "target" | null {
-  const towards = o.flows[id.slice(2).split("#")[0]]?.towards;
+  const towards = o.flows[objectOf(id)]?.towards;
   return towards === target ? "target" : towards === source ? "source" : null;
 }
 
@@ -403,7 +452,6 @@ function gridElements(g: Grid): ElementDefinition[] {
   return [...nodes, ...edges];
 }
 
-/** How an item is drawn: a connectivity node as a dot, a busbar as a bar, the rest as a symbol. */
 /**
  * How much an item's name matters inside its substation, so that the more it does, the sooner it
  * is named as one zooms in: a busbar, a line or a transformer (`main`), other equipment, a switch,
@@ -415,6 +463,7 @@ function roleOf(it: Item, symbol: string): "main" | "equipment" | "switch" | "no
   return it.open !== null ? "switch" : "equipment";
 }
 
+/** How an item is drawn: a connectivity node as a dot, a busbar as a bar, the rest as a symbol. */
 function kindOf(it: Item): string {
   if (it.junction) return "junction";
   if (!it.far.length && it.class === "BusbarSection") return "busbar";
@@ -422,15 +471,6 @@ function kindOf(it: Item): string {
 }
 
 /** An item's symbol: by its class, and a switch by its state; equipment reaching another node, a line. */
-function symbolFor(it: Item, terminals: number): Symbol {
-  if (it.far.length) return "line";
-  const s = symbolOf(it.class) ?? (it.open !== null ? "breaker" : "other");
-  if (s === "breaker") return it.open ? "breakerOpen" : "breaker";
-  if (s === "disconnector") return it.open ? "disconnectorOpen" : "disconnector";
-  if (s === "transformer" && terminals >= 3) return "transformer3";
-  return s;
-}
-
 function insideElements(s: Inside): ElementDefinition[] {
   const kV = new Map(s.groups.map((g) => [g.id, g.kV]));
   const bandOf = new Map(s.items.map((it) => [it.id, it.group ? band(kV.get(it.group)) : "none"]));
@@ -443,22 +483,25 @@ function insideElements(s: Inside): ElementDefinition[] {
   const groups = s.groups.map((g) => ({
     group: "nodes" as const,
     data: {
-      id: `g:${g.id}`, kind: "group", sev: "none", ring: 0, band: band(g.kV),
+      id: `g:${g.id}`, kind: "group", sev: "none", band: band(g.kV),
       // A level is often named by its voltage: "400.0".
       label: g.kV === null ? g.label : Number(g.label) === g.kV ? `${g.kV} kV` : `${g.label} · ${g.kV} kV`,
     },
   }));
-  const items = s.items.map((it) => ({
-    group: "nodes" as const,
-    data: {
-      id: it.id, label: it.label, kind: kindOf(it), symbol: symbolFor(it, terminals.get(it.id) ?? 0),
-      sev: worst(it.findings), parent: it.group ? `g:${it.group}` : undefined,
-      // A transformer joins levels: no one level's colour.
-      band: /^transformer/.test(symbolFor(it, terminals.get(it.id) ?? 0)) ? "none" : bandOf.get(it.id),
-      role: roleOf(it, symbolFor(it, terminals.get(it.id) ?? 0)),
-    },
-    classes: [it.open ? "open" : "", it.inService === false ? "out" : ""].join(" ").trim(),
-  }));
+  const items = s.items.map((it) => {
+    // Equipment reaching another node: a line.
+    const symbol = it.far.length ? "line" : drawnSymbol(it.class, it.open, terminals.get(it.id) ?? 0);
+    return {
+      group: "nodes" as const,
+      data: {
+        id: it.id, label: it.label, kind: kindOf(it), symbol, role: roleOf(it, symbol),
+        sev: worst(it.findings), parent: it.group ? `g:${it.group}` : undefined,
+        // A transformer joins levels: no one level's colour.
+        band: /^transformer/.test(symbol) ? "none" : bandOf.get(it.id),
+      },
+      classes: it.inService === false ? "out" : "",
+    };
+  });
   const links = s.links.map((l) => ({
     group: "edges" as const,
     data: { id: `t:${l.id}`, source: l.source, target: l.target, sev: "none", width: 1, band: bandOf.get(l.target) },
@@ -468,15 +511,12 @@ function insideElements(s: Inside): ElementDefinition[] {
 }
 
 function stylesheet(): cytoscape.StylesheetJson {
-  const fg = colour("--vscode-foreground", "#cccccc");
-  const bg = colour("--vscode-editor-background", "#1e1e1e");
-  const fill = colour("--vscode-descriptionForeground", "#8b8b8b");
-  const focus = colour("--vscode-focusBorder", "#007fd4");
+  const { text: fg, background: bg, grey: fill, focus } = theme();
   // Each voltage band's colour, on what `prop` paints of `selector`.
   const byBand = (selector: string, ...props: string[]) =>
-    BANDS.map(([b, , v, fb]) => ({
+    BANDS.map(([b]) => ({
       selector: `${selector}[band = "${b}"]`,
-      style: Object.fromEntries(props.map((p) => [p, colour(v, fb)])),
+      style: Object.fromEntries(props.map((p) => [p, bandColour(b)])),
     }));
   const shape = (kind: string, shape: string, width: number, height = width) =>
     ({ selector: `node[kind = "${kind}"]`, style: { shape, width, height, "font-size": 7 } });
@@ -522,17 +562,14 @@ function stylesheet(): cytoscape.StylesheetJson {
     ...byBand('node[kind = "junction"]', "background-color"),
     ...byBand('node[kind = "busbar"]', "background-color"),
     // Equipment: its symbol, in its voltage's colour, on a transparent disc
-    // (which carries the findings' ring, and the selection).
+    // (which carries the selection).
     {
       selector: 'node[kind = "symbol"]',
       style: {
         shape: "ellipse", width: 16, height: 16, "font-size": 7, "background-opacity": 0, "background-fit": "contain",
         "background-clip": "none",
-        "background-image": (ele: cytoscape.NodeSingular) => {
-          const b = BANDS.find(([name]) => name === ele.data("band"));
-          const c = b ? colour(b[2], b[3]) : fill;
-          return `data:image/svg+xml;utf8,${encodeURIComponent(symbolSvg(ele.data("symbol") as Symbol, c, 32))}`;
-        },
+        "background-image": (ele: cytoscape.NodeSingular) =>
+          `data:image/svg+xml;utf8,${encodeURIComponent(symbolSvg(ele.data("symbol") as Symbol, bandColour(ele.data("band")), 32))}`,
       },
     },
     { selector: 'node[symbol ^= "transformer"]', style: { width: 18, height: 18 } },
@@ -568,17 +605,17 @@ function stylesheet(): cytoscape.StylesheetJson {
     { selector: 'node[kind = "symbol"]:selected', style: { "background-opacity": 0.3 } },
     { selector: "edge:selected", style: { "line-color": focus, opacity: 1 } },
     ...stateBands(),
-    // Where what is dragged would land, while editing: over a state's halos.
-    { selector: ".target", style: { "overlay-color": focus, "overlay-opacity": 0.3, "overlay-padding": 6, "overlay-shape": "round-rectangle" } },
-    { selector: 'node[kind = "group"].target', style: { "border-color": focus, "border-width": 2, "overlay-opacity": 0 } },
     // A label that would crowd one that matters more (declutter.ts).
     { selector: ".crowded", style: { "text-opacity": 0 } },
     { selector: ".dim", style: { opacity: 0.15 } },
+    { selector: ".away", style: { display: "none" } },
   ] as cytoscape.StylesheetJson;
 }
 
-function counts(f: Findings): string {
-  return `${f.violation} violation(s), ${f.warning} warning(s), ${f.info} info`;
+/** The findings there are, by severity, each count as `write` has it. */
+function counts(f: Findings, write = (text: string, _severity: string) => text): string {
+  const texts = { violation: plural(f.violation, "violation"), warning: plural(f.warning, "warning"), info: `${f.info} info` };
+  return (["violation", "warning", "info"] as const).filter((s) => f[s]).map((s) => write(texts[s], s)).join(", ") || "no findings";
 }
 
 function sum(fs: Findings[], start: Findings): Findings {
@@ -590,8 +627,10 @@ const NONE: Findings = { violation: 0, warning: 0, info: 0 };
 function gridSummary(g: Grid): string {
   const subs = g.nodes.filter((n) => n.kind === "Substation").length;
   const all = sum([...g.nodes, ...g.edges].map((x) => x.findings), g.elsewhere);
-  return `${subs} substation(s), ${g.nodes.length - subs} boundary point(s), ${g.edges.length} connection(s) · ` +
-    `${counts(all)} · ${total(g.elsewhere)} not on the grid`;
+  const points = g.nodes.length - subs;
+  const elsewhere = total(g.elsewhere);
+  return `${plural(subs, "substation")}, ${points ? `${plural(points, "boundary point")}, ` : ""}${plural(g.edges.length, "connection")} · ` +
+    `${counts(all)}${elsewhere ? ` (${elsewhere} not on the grid)` : ""}`;
 }
 
 function insideSummary(s: Inside): string {
@@ -599,8 +638,32 @@ function insideSummary(s: Inside): string {
   const switches = equipment.filter((it) => it.open !== null);
   const open = switches.filter((it) => it.open).length;
   const all = sum(s.items.map((it) => it.findings), s.findings);
-  return `${s.label}: ${equipment.length} equipment, ${s.items.length - equipment.length} node(s), ` +
-    `${switches.length} switch(es)${open ? ` (${open} open)` : ""} · ${counts(all)}`;
+  return `${equipment.length} equipment, ${plural(s.items.length - equipment.length, "node")}, ` +
+    `${plural(switches.length, "switch", "switches")}${open ? ` (${open} open)` : ""} · ${counts(all)}`;
+}
+
+/** The line below the drawing: what is drawn, and on hover how to use it. */
+function paintSummary(): void {
+  const box = document.getElementById("summary") as HTMLElement;
+  const s = inside;
+  const text = s ? insideSummary(s) : gridSummary(grid as Grid);
+  box.title = s ? `${s.label}: ${text}` : text;
+  box.textContent = text;
+  if (s) {
+    const name = document.createElement("button");
+    name.textContent = s.label || s.id;
+    name.title = "The substation's own details";
+    name.addEventListener("click", () => {
+      deselect();
+      // After the selection's own change has closed the details.
+      setTimeout(() => showSubstation(s));
+    });
+    box.prepend(name, ": ");
+  }
+  (document.getElementById("help") as HTMLElement).title = s
+    ? "Select equipment or a node for its details. Double-click it to open where it is written, a line to go to its other end.\n" +
+      "An open switch is drawn open (a hollow breaker, a raised blade). Faded: out of service. Dashed: a disconnected terminal."
+    : "Select anything for its details. Double-click a substation to see inside it, anything else to open where it is written.";
 }
 
 function escape(s: string): string {
@@ -608,41 +671,68 @@ function escape(s: string): string {
 }
 
 function findingsHtml(f: Findings): string {
-  if (!total(f)) {
-    return "<div>No findings</div>";
-  }
-  return `<div><span class="violation">${f.violation} violation(s)</span>, <span class="warning">${f.warning} warning(s)</span>, ` +
-    `<span class="info">${f.info} info</span></div>`;
+  return total(f) ? `<div>${counts(f, (text, severity) => `<span class="${severity}">${text}</span>`)}</div>` : "<div>No findings</div>";
 }
 
-/** Fill the side panel, with an *Open definition* button for `location` and then `buttons`. */
+/** The top of an object's details: its name, and what is known `about` it, without what is not. */
+function heading(label: string, ...about: (string | null | undefined | false)[]): string {
+  return `<h3>${escape(label)}</h3><div class="sub">${about.filter((x): x is string => !!x).map(escape).join(" · ")}</div>`;
+}
+
+/** Voltages, for a heading. */
+const inKV = (kV: number[]) => kV.length > 0 && `${kV.join(" / ")} kV`;
+/** Whether a switch is open, and equipment out of service, for a heading. */
+const stateNames = (it: { open?: boolean | null; inService?: boolean | null }) =>
+  [it.open === true ? "open" : it.open === false && "closed", it.inService === false && "out of service"];
+
+/** The details of what is selected, over the drawing, with an *Open definition* button for `location` and then `buttons`. */
 function panel(html: string, location: Location | null | undefined, buttons: [string, () => void][] = []): void {
   const info = document.getElementById("info") as HTMLElement;
   if (location) {
     buttons = [["Open definition", () => vscode.postMessage({ type: "open", location })], ...buttons];
   }
-  info.innerHTML = html + buttons.map(() => "<button></button>").join("");
-  info.querySelectorAll("button").forEach((b, i) => {
-    b.textContent = buttons[i][0];
-    b.addEventListener("click", buttons[i][1]);
+  info.innerHTML = html;
+  const add = (label: string, run: () => void) => {
+    const b = document.createElement("button");
+    b.textContent = label;
+    b.addEventListener("click", run);
+    info.append(b);
+    return b;
+  };
+  for (const [label, run] of buttons) add(label, run);
+  const close = add("×", () => {
+    deselect();
+    closePanel();
   });
+  close.className = "close";
+  close.title = "Close";
+  close.setAttribute("aria-label", "Close");
+  info.style.display = "block";
+}
+
+function closePanel(): void {
+  (document.getElementById("info") as HTMLElement).style.display = "none";
+}
+
+function deselect(): void {
+  cy?.$(":selected").unselect();
+  pageView.clear();
 }
 
 function showGrid(g: Grid, target: NodeSingular | EdgeSingular | undefined): void {
   if (!target) {
-    panel(`<div class="sub">Select a substation or a line. Double-click a substation to see inside it, a line to open where it is written.</div>` + legend(), null);
+    closePanel();
     return;
   }
   if (target.isNode()) {
     const n = g.nodes.find((x) => x.id === target.id());
     if (!n) return;
-    const kv = n.kV.length ? `${n.kV.join(" / ")} kV` : "";
     const equipment = Object.entries(n.equipment)
       .sort((a, b) => b[1] - a[1])
       .map(([k, v]) => `<tr><td>${escape(k)}</td><td class="n">${v}</td></tr>`)
       .join("");
     panel(
-      `<h3>${escape(n.label || n.id)}</h3><div class="sub">${escape(n.kind)}${n.region ? ` · ${escape(n.region)}` : ""}${kv ? ` · ${kv}` : ""}</div>` +
+      heading(n.label || n.id, n.kind, n.region, inKV(n.kV)) +
         findingsHtml(n.findings) + stateHtml(n.id) + (equipment ? `<table>${equipment}</table>` : ""),
       n.location,
       n.kind === "Substation" ? [["Show inside", () => enter(n.id)]] : [],
@@ -652,11 +742,20 @@ function showGrid(g: Grid, target: NodeSingular | EdgeSingular | undefined): voi
     if (!e) return;
     const end = (id: string) => escape(g.nodes.find((x) => x.id === id)?.label || id);
     panel(
-      `<h3>${escape(e.label)}</h3><div class="sub">${escape(e.class)}${e.kV !== null ? ` · ${e.kV} kV` : ""}</div>` +
-        `<div>${end(e.source)} — ${end(e.target)}</div>` + findingsHtml(e.findings) + stateHtml(e.id.split("#")[0]),
+      heading(e.label, e.class, e.kV !== null && `${e.kV} kV`) +
+        `<div>${end(e.source)} — ${end(e.target)}</div>` + findingsHtml(e.findings) + stateHtml(objectOf(e.id)),
       e.location,
     );
   }
+}
+
+/** A substation's own details: what no equipment in it has. */
+function showSubstation(s: Inside): void {
+  panel(
+    heading(s.label, "Substation", s.region, inKV(s.kV)) +
+      `<div class="sub">On the substation, its voltage levels and bays:</div>` + findingsHtml(s.findings),
+    s.location,
+  );
 }
 
 function showInside(s: Inside, target: NodeSingular | EdgeSingular | undefined): void {
@@ -665,41 +764,37 @@ function showInside(s: Inside, target: NodeSingular | EdgeSingular | undefined):
   if (group) {
     const held = s.items.filter((x) => x.group === group.id);
     panel(
-      `<h3>${escape(group.label)}</h3><div class="sub">VoltageLevel${group.kV !== null ? ` · ${group.kV} kV` : ""}</div>` +
+      heading(group.label, "VoltageLevel", group.kV !== null && `${group.kV} kV`) +
         findingsHtml(sum(held.map((x) => x.findings), NONE)) +
-        `<div>${held.filter((x) => !x.junction).length} equipment, ${held.filter((x) => x.junction).length} node(s)</div>`,
+        `<div>${held.filter((x) => !x.junction).length} equipment, ${plural(held.filter((x) => x.junction).length, "node")}</div>`,
       null,
     );
     return;
   }
   const it = s.items.find((x) => x.id === id);
   if (!it) {
-    const kv = s.kV.length ? ` · ${s.kV.join(" / ")} kV` : "";
-    panel(
-      `<h3>${escape(s.label)}</h3><div class="sub">Substation${s.region ? ` · ${escape(s.region)}` : ""}${kv}</div>` +
-        `<div class="sub">On the substation, its voltage levels and bays:</div>` + findingsHtml(s.findings) +
-        `<div class="sub" style="margin-top:8px">Select equipment or a node; double-click to open where it is written, ` +
-        `a line to go to its other end. An open switch is drawn open (a hollow breaker, a raised blade); faded: out of service; dashed: a disconnected terminal.</div>` + legend(),
-      s.location,
-      [["Back to the grid", leave]],
-    );
+    closePanel();
     return;
   }
-  const state = [it.open === true ? "open" : it.open === false ? "closed" : "", it.inService === false ? "out of service" : ""]
-    .filter((x) => x)
-    .join(", ");
   const level = s.groups.find((g) => g.id === it.group)?.label;
   const far = it.far.length ? `<div>To ${it.far.map((f) => escape(f.label || f.id)).join(", ")}</div>` : "";
   panel(
-    `<h3>${escape(it.label)}</h3><div class="sub">${escape(it.class)}${level ? ` · ${escape(level)}` : ""}${state ? ` · ${state}` : ""}</div>` +
+    heading(it.label, it.class, level, ...stateNames(it)) +
       far + findingsHtml(it.findings) + stateHtml(it.id),
     it.location,
     it.far.filter((f) => f.kind === "Substation").map((f): [string, () => void] => [`Show ${f.label || f.id}`, () => enter(f.id)]),
   );
 }
 
+/** The details of what is selected, as it now is. */
+function showSelected(): void {
+  const selected = cy?.$(":selected").first();
+  show(selected?.nonempty() ? (selected as NodeSingular | EdgeSingular) : undefined);
+}
+
 function show(target: NodeSingular | EdgeSingular | undefined): void {
   if (inside) showInside(inside, target);
+  else if (shownPage) showPageItem(pageView.current);
   else if (grid) showGrid(grid, target);
 }
 
@@ -728,6 +823,7 @@ function open(target: NodeSingular | EdgeSingular): void {
 
 /** Show what substation `id` holds; the extension answers with an `inside` message. */
 function enter(id: string): void {
+  if (unsaved()) return;
   if (!inside && cy) {
     gridView = { zoom: cy.zoom(), pan: { ...cy.pan() }, selected: id };
   }
@@ -735,10 +831,15 @@ function enter(id: string): void {
 }
 
 function leave(): void {
-  if (!inside) return;
-  stopEditing(false);
+  if (!inside || unsaved()) return;
   vscode.postMessage({ type: "leave" });
+  left();
+}
+
+/** Back to the grid from the substation shown. */
+function left(): void {
   inside = undefined;
+  stopEditing(false);
   if (grid) draw();
 }
 
@@ -763,13 +864,24 @@ function scene(): { layouts: Layout[]; auto?: Layout; ids: string[]; pairs: [str
   };
 }
 
-/** The layout to draw: the one picked, else the TSO's diagram, else the map, else automatic. */
+/** Diagrams, then maps, each by name, numbers in it as numbers: a set may have hundreds. */
+function byName(layouts: Layout[]): Layout[] {
+  return [...layouts].sort((a, b) => a.kind.localeCompare(b.kind) || a.name.localeCompare(b.name, undefined, { numeric: true }));
+}
+
+/** What is picked for the grid and for substations apart: the one of the scene drawn. */
+const sceneKey = () => (inside ? "inside" : "grid");
+
+/** The layout to draw: the one picked, else the TSO's diagram that places the most, else the map, else automatic. */
 function choice(layouts: Layout[]): string {
-  const picked = inside ? chosen.inside : chosen.grid;
+  const picked = chosen[sceneKey()];
   if (picked && (picked === "auto" || layouts.some((l) => l.id === picked))) {
     return picked;
   }
-  return (layouts.find((l) => l.kind === "diagram") ?? layouts[0])?.id ?? "auto";
+  const placed = (l: Layout) => Object.keys(l.nodes).length;
+  const diagrams = byName(layouts.filter((l) => l.kind === "diagram"));
+  const most = diagrams.length ? diagrams.reduce((a, b) => (placed(b) > placed(a) ? b : a)) : layouts[0];
+  return most?.id ?? "auto";
 }
 
 /** Screen coordinates of a layout's positions and routes, scaled to the scene's size. */
@@ -777,7 +889,7 @@ function place(
   ids: string[],
   pairs: [string, string][],
   l: Layout,
-): { nodes: Map<string, Point>; routes: Map<string, Point[]>; scale: number; back: (p: Point) => [number, number] } {
+): { nodes: Map<string, Point>; routes: Map<string, Point[]>; scale: number; back: (p: Point) => [number, number]; to: (p: [number, number]) => Point } {
   const raw = Object.values(l.nodes);
   let project = (p: [number, number]): Point => ({ x: p[0], y: l.flipY ? -p[1] : p[1] });
   if (l.kind === "geographic") {
@@ -821,11 +933,9 @@ function place(
   }
   const bottom = Math.max(0, ...[...nodes.values()].map((p) => p.y)) + 80;
   missing.forEach((id, i) => nodes.set(id, { x: (i % 20) * 50, y: bottom + Math.floor(i / 20) * 50 }));
-  const back = (p: Point): [number, number] => {
-    const y = p.y / scale + minY;
-    return [p.x / scale + minX, l.flipY ? -y : y];
-  };
-  return { nodes, routes, scale, back };
+  const [east, down] = [project([1, 0]).x, project([0, 1]).y];
+  const back = (p: Point): [number, number] => [(p.x / scale + minX) / east, (p.y / scale + minY) / down];
+  return { nodes, routes, scale, back, to: screen };
 }
 
 /**
@@ -875,7 +985,22 @@ function arrange(): void {
   const picked = choice(layouts);
   // Automatic: the server's layout, for the grid and inside a substation (a single-line diagram);
   // Cytoscape's where it has none.
-  const layout = layouts.find((l) => l.id === picked) ?? (picked === "auto" ? auto : undefined);
+  let layout = picked === "auto" || (inside && relaid.inside) ? auto : layouts.find((l) => l.id === picked);
+  cy.nodes().removeClass("away");
+  if (picked !== "auto" && !inside && relaid.grid) {
+    const schematic = schematics.get(picked);
+    if (schematic) {
+      layout = schematic;
+      // Only what the diagram draws, as with its substations drawn out.
+      cy.nodes().filter((n) => !schematic.nodes[n.id()]).addClass("away");
+    } else {
+      void ask<Layout | null>("cimoxide/schematic", { id: picked }).then((l) => {
+        if (!l) return;
+        schematics.set(picked, l);
+        if (!inside && relaid.grid && choice(scene().layouts) === picked) arrange();
+      });
+    }
+  }
   cy.elements().removeStyle();
   cy.nodes().removeClass("drawn onbar across");
   if (!layout) {
@@ -886,7 +1011,7 @@ function arrange(): void {
     }).run();
     return;
   }
-  const { nodes, routes, scale, back } = place(ids, pairs, layout);
+  const { nodes, routes, scale, back, to } = place(ids, pairs, layout);
   cy.layout({ name: "preset", positions: Object.fromEntries(nodes), fit: true, padding: 30 }).run();
   const pair = (p: Point): [number, number] => [p.x, p.y];
   const screen: Layout = {
@@ -896,7 +1021,8 @@ function arrange(): void {
     edges: Object.fromEntries([...routes].map(([id, ps]) => [id, ps.map(pair)])),
     sizes: Object.fromEntries(Object.entries(layout.sizes ?? {}).map(([id, [w, h]]) => [id, [w * scale, h * scale]])),
   };
-  current = inside && layout.kind === "diagram" ? { screen, from: layout, back, scale } : undefined;
+  current = inside && layout.kind !== "diagram" ? undefined : { screen, from: layout, back, to, scale };
+  base = screen;
   // Drawn as laid out: busbars as long as the layout makes them, labels beside the bays' columns.
   paint(screen, routed, !!layout.unit);
   if (layout.unit) cy.fit(undefined, 30);
@@ -941,7 +1067,7 @@ function paint(l: Layout, routed: { id: string; key: string }[], drawn: boolean,
 /** The layout picker: shown when the scene has a diagram or locations. */
 function picker(layouts: Layout[]): void {
   const select = document.getElementById("layout") as HTMLSelectElement;
-  const options = [...layouts.map((l) => [l.id, l.name]), ["auto", "Automatic"]];
+  const options = [...byName(layouts).map((l) => [l.id, l.name]), ["auto", "Automatic"]];
   select.innerHTML = options.map(([v, n]) => `<option value="${escape(v)}">${escape(n)}</option>`).join("");
   select.value = choice(layouts);
   select.style.display = layouts.length ? "" : "none";
@@ -959,7 +1085,7 @@ function shown(): Shown {
 /** Draw the substation shown, else the grid. A refresh of what `previous` drew keeps its layout. */
 function draw(previous?: Shown): void {
   const els = inside ? insideElements(inside) : gridElements(grid as Grid);
-  (document.getElementById("summary") as HTMLElement).textContent = inside ? insideSummary(inside) : gridSummary(grid as Grid);
+  paintSummary();
   (document.getElementById("back") as HTMLElement).style.display = inside ? "inline-block" : "none";
   (document.getElementById("search") as HTMLInputElement).placeholder = inside ? "Find equipment" : "Find a substation";
   const now = shown();
@@ -975,8 +1101,8 @@ function draw(previous?: Shown): void {
       at.removeData("base");
     }
     paintState();
-    const selected = cy.$(":selected").first();
-    show(selected.nonempty() ? (selected as NodeSingular | EdgeSingular) : undefined);
+    showSelected();
+    void showPage();
     return;
   }
   cy?.destroy();
@@ -1018,69 +1144,171 @@ function draw(previous?: Shown): void {
   }
   cy.on("select", "node, edge", (e) => {
     const t = e.target as NodeSingular | EdgeSingular;
-    picked = !inside ? undefined : t.isEdge() ? { kind: "link", id: t.id().slice(2) } : t.data("kind") === "group" ? undefined : { kind: "item", id: t.id() };
     show(t);
-    toolbar();
   });
   cy.on("unselect", () => {
     queueMicrotask(() => {
-      if (cy?.$(":selected").empty()) {
-        picked = undefined;
-        show(undefined);
-        toolbar();
-      }
+      if (cy?.$(":selected").empty()) show(undefined);
     });
   });
-  cy.on("dbltap", "node, edge", (e) => {
-    const it = editing ? inside?.items.find((x) => x.id === (e.target as NodeSingular).id()) : undefined;
-    // Editing, a switch double-clicked opens or closes.
-    if (it && it.open !== null && !it.junction) void topology({ op: "switch", id: it.id, open: !it.open });
-    else open(e.target);
-  });
-  // A junction dragged: the busbar or node it would join, if let go there.
-  cy.on("drag", "node", (e) => {
-    const node = e.target as NodeSingular;
-    if (!editing || node.data("kind") !== "junction") return;
-    const onto = hit(node.position(), node).node;
-    target(onto && isBus(onto) ? onto : undefined);
-  });
-  // Armed from the palette: where a click would put it.
-  cy.on("mousemove", (e) => {
-    if (editing && armed) target(targetOf(armed, e.position));
-  });
+  cy.on("dbltap", "node, edge", (e) => open(e.target));
   cy.on("dragfree", "node", (e) => {
-    if (editing) released(e.target as NodeSingular);
-  });
-  cy.on("tap", (e) => {
-    if (editing && armed) {
-      const entry = armed;
-      armed = undefined;
-      target();
-      toolbar();
-      drop(entry, e.position);
-    }
+    if (editing) void moved(e.target as NodeSingular);
   });
   toolbar();
   paintState();
-  const selected = cy.$(":selected").first();
-  show(selected.nonempty() ? (selected as NodeSingular | EdgeSingular) : undefined);
+  showSelected();
+  void showPage();
 }
 
+// A diagram as drawn: over the grid, which stays as it is underneath.
+
+/** Whether the user wants diagrams as drawn; until they say, those that draw out several substations. */
+let asDrawn: boolean | undefined;
+/** The page shown, and what to select on it once it is there. */
+let shownPage: string | undefined;
+let pageSelect: string | undefined;
+
+const pageBox = document.getElementById("page") as HTMLElement;
+const drawnBox = document.getElementById("drawn") as HTMLElement;
+const relaidBox = document.getElementById("relaid") as HTMLElement;
+const pageView = new PageView(pageBox, {
+  colour(it) {
+    const o = shownState();
+    if (o) {
+      const own = pageState(it, o)?.band;
+      // A switch has no flow of its own, a load no limit: their node's voltage.
+      const b = it.node && it.points.length === 1 && (!own || own === "unknown") ? stateOf(it.node, "junction", o)?.band : own;
+      return b && STATE_COLOURS[b] ? { colour: colour(...STATE_COLOURS[b]) } : { colour: theme().grey, faint: true };
+    }
+    return { colour: bandColour(band(it.kV)) };
+  },
+  width: (it) => LINE_WIDTH[band(it.kV)],
+  value(it) {
+    // A wire's are its node's.
+    const text = /Terminal$/.test(it.class) ? null : shownValue((o) => pageState(it, o));
+    if (!text) return null;
+    const p = it.start ? grid?.state?.flows[it.id as string]?.ends.find((e) => e.terminal === it.start)?.p : undefined;
+    return { text, along: p === undefined || Math.abs(p) < 1e-3 ? null : p > 0 };
+  },
+  rank: (it) => Math.min(9, (it.kV ?? 0) / 100),
+  theme: () => ({ ...theme(), font: colour("--vscode-font-family", "sans-serif") }),
+  select: showPageItem,
+  open(it) {
+    if (it.class === "Substation" && it.substation) enter(it.substation);
+    else if (it.location) vscode.postMessage({ type: "open", location: it.location });
+  },
+  moved() {
+    changed = true;
+    failed = "";
+    toolbar();
+  },
+  hover(it, x, y) {
+    if (!it?.label) {
+      hoverBox.style.display = "none";
+      return;
+    }
+    fillHover(it.label, it.id as string, `${it.class}${it.kV === undefined ? "" : ` · ${it.kV} kV`}`);
+    placeHover(x, y);
+  },
+});
+
+/** What a page's item shows of a state. */
+function pageState(it: PageItem, o: Overlay): { band: string; text: string } | null {
+  if (it.node && /Terminal$/.test(it.class)) return stateOf(it.node, "junction", o);
+  if (!it.id) return null;
+  if (/Node$/.test(it.class) || it.class === "BusbarSection") return stateOf(it.id, "junction", o);
+  return stateOf(it.id, it.class === "Substation" ? "substation" : "symbol", o);
+}
+
+/** The diagram to show as drawn, if any. */
+function wantedPage(): string | undefined {
+  if (inside || !grid) return undefined;
+  const id = choice(grid.layouts);
+  const substations = grid.pages?.[id];
+  if (!substations || !(asDrawn ?? (id !== "auto" && substations > 1))) return undefined;
+  return relaid.grid && id !== "auto" ? `auto:${id}` : id;
+}
+
+/** Shows the diagram picked as drawn, or the grid; as it now is, after a validation. */
+async function showPage(): Promise<void> {
+  const id = wantedPage();
+  drawnBox.style.display = !inside && grid?.pages?.[choice(grid.layouts)] ? "" : "none";
+  (drawnBox.firstElementChild as HTMLInputElement).checked = !!id;
+  // Nothing to lay out anew without a diagram; "Automatic" is so already.
+  const { layouts } = scene();
+  const automatic = choice(layouts) === "auto";
+  const relay = relaidBox.firstElementChild as HTMLInputElement;
+  relaidBox.style.display = layouts.length ? "" : "none";
+  relay.checked = automatic || relaid[sceneKey()];
+  relay.disabled = automatic || editing;
+  pageBox.style.display = id ? "block" : "none";
+  shownPage = id;
+  toolbar();
+  if (!inside) (document.getElementById("search") as HTMLInputElement).placeholder = id ? "Find anything drawn" : "Find a substation";
+  if (!id) return;
+  const page = await ask<Page | null>("cimoxide/page", { id });
+  // Another picked meanwhile.
+  if (!page || shownPage !== id) return;
+  pageView.show(page);
+  if (pageSelect) {
+    const select = pageSelect;
+    pageSelect = undefined;
+    selectOnPage(select);
+  } else showPageItem(pageView.current);
+}
+
+/** Selects `id` on the page; on the grid instead if the page does not draw it. */
+function selectOnPage(id: string): void {
+  if (pageView.select(objectOf(id))) return;
+  asDrawn = false;
+  void showPage();
+  select(id);
+}
+
+function showPageItem(it: PageItem | undefined): void {
+  if (!it) {
+    closePanel();
+    return;
+  }
+  const sub = it.substation ? grid?.nodes.find((n) => n.id === it.substation) : undefined;
+  panel(
+    heading(it.label, it.class, it.kV !== undefined && `${it.kV} kV`, it.class !== "Substation" && sub?.label, ...stateNames(it), it.connected === false && "disconnected") +
+      stateHtml(/Terminal$/.test(it.class) && it.node ? it.node : (it.id as string)),
+    it.location,
+    sub ? [[`Show inside ${sub.label}`, () => enter(sub.id)]] : [],
+  );
+}
+
+drawnBox.addEventListener("change", () => {
+  asDrawn = (drawnBox.firstElementChild as HTMLInputElement).checked;
+  void showPage();
+  if (!shownPage) show(undefined);
+});
+
+relaidBox.addEventListener("change", () => {
+  relaid[sceneKey()] = (relaidBox.firstElementChild as HTMLInputElement).checked;
+  arrange();
+  void showPage();
+});
+
 // Restyle when the colour theme changes.
-new MutationObserver(() => cy?.style(stylesheet())).observe(document.body, { attributes: true, attributeFilter: ["class"] });
+new MutationObserver(() => {
+  cy?.style(stylesheet());
+  pageView.repaint();
+  paintLegend();
+}).observe(document.body, { attributes: true, attributeFilter: ["class"] });
 
 (document.getElementById("layout") as HTMLSelectElement).addEventListener("change", (e) => {
-  const value = (e.target as HTMLSelectElement).value;
-  if (inside) chosen.inside = value;
-  else chosen.grid = value;
+  chosen[sceneKey()] = (e.target as HTMLSelectElement).value;
   arrange();
+  void showPage();
 });
 
 (document.getElementById("colour") as HTMLSelectElement).addEventListener("change", (e) => {
   colourBy = (e.target as HTMLSelectElement).value as typeof colourBy;
   paintState();
-  const selected = cy?.$(":selected").first();
-  show(selected?.nonempty() ? (selected as NodeSingular | EdgeSingular) : undefined);
+  showSelected();
 });
 
 (document.getElementById("values") as HTMLSelectElement).addEventListener("change", (e) => {
@@ -1096,46 +1324,59 @@ hoverBox.setAttribute("role", "tooltip");
 document.body.append(hoverBox);
 let hovered: string | undefined;
 
+/** Shows the name of object `id`, what else is known `about` it, and its state. */
+function fillHover(name: string, id: string, ...about: string[]): void {
+  const lines = [...about, ...stateLines(id).slice(0, 4)];
+  hoverBox.innerHTML = `<strong>${escape(name)}</strong>` + lines.map((l) => `<div>${escape(l)}</div>`).join("");
+  hoverBox.style.display = "block";
+}
+
+/** Beside a point of the window. */
+function placeHover(x: number, y: number): void {
+  hoverBox.style.left = `${x + 14}px`;
+  hoverBox.style.top = `${y + 14}px`;
+}
+
 function hoverAt(el: NodeSingular | EdgeSingular): void {
   const box = (document.getElementById("graph") as HTMLElement).getBoundingClientRect();
   const p = el.isNode() ? el.renderedPosition() : el.renderedMidpoint();
-  hoverBox.style.left = `${box.left + p.x + 14}px`;
-  hoverBox.style.top = `${box.top + p.y + 14}px`;
+  placeHover(box.left + p.x, box.top + p.y);
 }
 
 function hover(el: NodeSingular | EdgeSingular | undefined): void {
-  const id = el?.id().replace(/^e:/, "").split("#")[0];
-  const heading = el ? String(el.data("base") ?? el.data("label") ?? "") : "";
-  if (!el || !id || !heading || el.data("kind") === "group" || el.id().startsWith("t:")) {
+  const id = el && objectOf(el.id());
+  const name = el ? String(el.data("base") ?? el.data("label") ?? "") : "";
+  if (!el || !id || !name || el.data("kind") === "group" || el.id().startsWith("t:")) {
     hovered = undefined;
     hoverBox.style.display = "none";
     return;
   }
   hovered = el.id();
-  hoverBox.innerHTML = `<strong>${escape(heading)}</strong>` + stateLines(id).slice(0, 4).map((l) => `<div>${escape(l)}</div>`).join("");
+  fillHover(name, id);
   hoverAt(el);
-  hoverBox.style.display = "block";
 }
 
 (document.getElementById("back") as HTMLButtonElement).addEventListener("click", leave);
 window.addEventListener("keydown", (e) => {
   const typing = document.activeElement instanceof HTMLElement && document.activeElement.closest("input, select, textarea");
   if (e.key === "Escape" && !typing) {
-    if (armed) {
-      armed = undefined;
-      toolbar();
-    } else if (editing) stopEditing(true);
+    if (editing) {
+      if (!unsaved()) stopEditing(true);
+    }
     else leave();
   }
-  if (editing && !typing && (e.key === "Delete" || e.key === "Backspace")) deletePicked();
 });
 
 (document.getElementById("search") as HTMLInputElement).addEventListener("input", (e) => {
   if (!cy) return;
   const q = (e.target as HTMLInputElement).value.trim().toLowerCase();
+  if (shownPage) {
+    pageView.search(q);
+    return;
+  }
   cy.elements().removeClass("dim");
   if (!q) return;
-  const hits = cy.nodes().filter((n) => String(n.data("label")).toLowerCase().includes(q));
+  const hits = cy.nodes().filter((n) => !n.hasClass("away") && String(n.data("label")).toLowerCase().includes(q));
   cy.elements().not(hits).not(hits.ancestors()).addClass("dim");
   if (hits.nonempty()) {
     cy.animate({ fit: { eles: hits, padding: 80 } }, { duration: 200 });
@@ -1154,25 +1395,35 @@ window.addEventListener("message", (e) => {
   if (e.data?.type === "grid") {
     grid = e.data.grid as Grid;
     // Behind a substation, the grid is drawn on the way back.
-    if (!inside) draw(previous);
+    if (!inside) {
+      // Saved as a new diagram, which the set now has: that one.
+      const saved = redraw && grid.layouts.some((l) => l.id === chosen.grid);
+      if (saved) redraw = false;
+      const kept = changed && !shownPage && current ? placed() : undefined;
+      if (!kept) schematics.clear();
+      const before = cy;
+      draw(saved ? undefined : previous);
+      if (kept && cy !== before) void keep(kept);
+    } else schematics.clear();
   } else if (e.data?.type === "inside") {
     // `null`: the substation is gone from the set.
     inside = (e.data.inside as Inside | null) ?? undefined;
-    if (!inside) stopEditing(false);
-    // After an edit here, drawn anew: on the diagram it saved, its moves gone.
-    const anew = redraw;
+    if (previous?.kind !== "inside" || previous.id !== inside?.id) stopEditing(false);
+    // Saved, drawn anew: on the diagram it was saved as.
+    const saved = redraw;
     redraw = false;
-    changed = false;
-    if (inside || grid) draw(anew ? undefined : previous);
-    // After a topology edit, the view where it was.
-    if (anew && keepView && inside && cy) restore(keepView);
-    keepView = undefined;
+    const kept = inside && changed ? placed() : undefined;
+    const before = cy;
+    if (inside || grid) draw(saved ? undefined : previous);
+    // Something added or deleted while items are moved, and not saved yet: what was moved stays so.
+    if (kept && cy !== before) void keep(kept);
   } else if (e.data?.type === "leave" && inside) {
-    inside = undefined;
-    stopEditing(false);
-    if (grid) draw();
+    left();
   } else if (e.data?.type === "select") {
-    select(String(e.data.id));
+    if (shownPage) {
+      pageSelect = String(e.data.id);
+      void showPage();
+    } else select(String(e.data.id));
   }
 });
 
@@ -1180,38 +1431,39 @@ window.addEventListener("message", (e) => {
 function select(id: string): void {
   const el = cy?.getElementById(id);
   if (!cy || !el || el.empty()) return;
+  // Not on the diagram laid out: the diagram itself has every object of the grid.
+  if (el.hasClass("away") || (el.isEdge() && el.connectedNodes(".away").nonempty())) {
+    relaid.grid = false;
+    arrange();
+    void showPage();
+  }
   cy.$(":selected").unselect();
   el.select();
-  // Editing, the view stays where it is: what was added only brought into it.
-  if (inside && editing) {
-    if (!inView(el)) cy.animate({ center: { eles: el } }, { duration: 200 });
-    return;
-  }
   const near = el.isEdge() ? el.union(el.connectedNodes()) : (el as NodeSingular).closedNeighborhood();
   cy.animate({ fit: { eles: near, padding: 80 } }, { duration: 200 });
 }
-// Editing inside a substation: moving items (the routes follow, the layout saved as a DL
-// diagram) and its topology (switches, deleting, joining nodes, adding from the palette), each
-// asked of the language server through the extension, which applies the edit it answers.
+// Editing the layout: items moved, the wires and lines following, and saved as a DL diagram. Inside
+// a substation laid out automatically the language server routes the wires anew; elsewhere they only
+// follow what was moved (move.ts), so that a diagram stays as drawn but for that.
+// What the grid holds is edited in the CIM Model view.
 
-/** The layout shown inside a substation, on the screen; the one it came from; and the way back. */
-let current: { screen: Layout; from: Layout; back: (p: Point) => [number, number]; scale: number } | undefined;
+/** The layout shown, on the screen; the one it came from; and the way there and back. */
+let current: { screen: Layout; from: Layout; back: (p: Point) => [number, number]; to: (p: [number, number]) => Point; scale: number } | undefined;
+/** The same as it was before anything was moved. */
+let base: Layout | undefined;
 let editing = false;
 /** An item moved since editing began. */
 let changed = false;
-/** Draw anew with the next substation the extension sends. */
+/** Draw anew with the next substation, or grid, the extension sends. */
 let redraw = false;
 let busy = false;
-let palette: { classes: { group: string; class: string }[]; templates: { id: string; label: string }[] } | undefined;
-let armed: { class?: string; template?: string; label: string } | undefined;
-let picked: { kind: "item" | "link"; id: string } | undefined;
 let failed = "";
 
 /** Requests to the extension waiting for its reply, by number. */
 const asked = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
 let asking = 0;
 
-/** Ask the language server `method` (one of the editing requests) with `params`, through the extension. */
+/** Ask the language server `method` with `params`, through the extension. */
 function ask<T>(method: string, params: Record<string, unknown>): Promise<T> {
   const n = ++asking;
   return new Promise<T>((resolve, reject) => {
@@ -1220,22 +1472,7 @@ function ask<T>(method: string, params: Record<string, unknown>): Promise<T> {
   });
 }
 
-type TopologyOp =
-  | { op: "switch"; id: string; open: boolean }
-  | { op: "delete"; ids: string[] }
-  | { op: "merge"; from: string; into: string }
-  | { op: "disconnect"; terminal: string }
-  | { op: "add"; class: string; level: string }
-  | { op: "insert"; class: string; terminal: string }
-  | { op: "bay"; template: string; bus: string };
-
-const MIME = "application/x-cimoxide-add";
-const COMMON = ["BusbarSection", "Breaker", "Disconnector", "LoadBreakSwitch", "ConformLoad", "EnergyConsumer", "SynchronousMachine", "LinearShuntCompensator", "PowerTransformer"];
-
 const links = () => inside?.links.map((l) => ({ id: `t:${l.id}`, key: l.id })) ?? [];
-const itemOf = (id: string) => inside?.items.find((x) => x.id === id);
-const isBus = (n: NodeSingular) => n.data("kind") === "junction" || n.data("kind") === "busbar";
-
 function button(label: string, run: () => void, title = ""): HTMLButtonElement {
   const b = document.createElement("button");
   b.textContent = label;
@@ -1245,107 +1482,192 @@ function button(label: string, run: () => void, title = ""): HTMLButtonElement {
   return b;
 }
 
-/** The editing controls in the bar, and the palette, as things are now. */
+/** Whether saving changes the diagram shown, or makes a new one. */
+const savesInto = () => (shownPage ? shownPage.startsWith("dl:") : !!diagramOf(current?.from));
+
+/** The editing controls in the bar, as things are now; what is drawn is not switched while editing. */
 function toolbar(): void {
-  if (!armed) target();
   const bar = document.getElementById("edit") as HTMLElement;
-  const pal = document.getElementById("palette") as HTMLElement;
   bar.replaceChildren();
-  pal.replaceChildren();
-  pal.style.display = "none";
-  if (!inside) return;
+  (document.getElementById("layout") as HTMLSelectElement).disabled = editing;
+  (drawnBox.firstElementChild as HTMLInputElement).disabled = editing;
+  if (!inside && !grid) return;
+  (relaidBox.firstElementChild as HTMLInputElement).disabled = editing || choice(scene().layouts) === "auto";
   if (!editing) {
-    const edit = button("Edit", () => void startEditing(), "Move, wire, add and delete equipment");
-    edit.disabled = !current;
+    const edit = button("Edit layout", () => void startEditing(), "Move items, and save the layout as a diagram");
+    edit.disabled = !current && !shownPage;
     bar.append(edit);
     return;
   }
-  bar.append(button("Save as diagram", () => void saveDiagram()), button(changed ? "Discard" : "Done", () => stopEditing(true)));
-  const it = picked?.kind === "item" ? itemOf(picked.id) : undefined;
-  if (it && !it.junction && it.open !== null) bar.append(button(`${it.open ? "Close" : "Open"} ${it.label || "switch"}`, () => void topology({ op: "switch", id: it.id, open: !it.open })));
-  if (it && !it.junction) bar.append(button(`Delete ${it.label || it.class}`, deletePicked));
-  if (picked?.kind === "link") {
-    const terminal = picked.id;
-    bar.append(button("Disconnect", () => void topology({ op: "disconnect", terminal })));
-  }
+  const into = savesInto();
+  const save = button(into ? "Save" : "Save as diagram", () => void saveLayout(), into ? "Write what was moved into this diagram" : "Write the layout as a new diagram");
+  save.disabled = busy || (into && !changed && !(inside && undrawn(inside).length));
+  bar.append(save, button(changed ? "Discard" : "Done", () => stopEditing(true)));
   const hint = document.createElement("span");
   hint.className = failed ? "failed" : "hint";
-  hint.textContent = failed
-    ? `Not edited: ${failed}`
-    : armed
-      ? `Click where ${armed.label} goes: a voltage level, a wire for a switch, a busbar for a bay.`
-      : changed
-        ? "Save or discard the moves before changing the topology."
-        : "Drag to move; drop a node onto another to join them; add from below.";
+  hint.textContent = failed || (shownPage ? "Drag to move; Shift and drag to select several." : "Drag to move.");
   bar.append(hint);
-  if (!palette) return;
-  pal.style.display = "";
-  const entries = [
-    ...COMMON.filter((c) => palette?.classes.some((x) => x.class === c)).map((c) => ({ label: c, add: { class: c } })),
-    ...palette.templates.map((t) => ({ label: t.label, add: { template: t.id } })),
-  ];
-  for (const entry of entries) {
-    const b = button(entry.label, () => {
-      armed = armed?.label === entry.label ? undefined : { ...entry.add, label: entry.label };
-      toolbar();
-    });
-    b.draggable = true;
-    b.disabled = busy || changed;
-    b.setAttribute("aria-pressed", String(armed?.label === entry.label));
-    b.addEventListener("dragstart", (e) => {
-      e.dataTransfer?.setData(MIME, JSON.stringify(entry.add));
-      carried = entry.add;
-    });
-    b.addEventListener("dragend", () => {
-      carried = undefined;
-      target();
-    });
-    pal.append(b);
-  }
-  const more = document.createElement("select");
-  more.title = "More equipment";
-  more.disabled = busy || changed;
-  more.innerHTML = `<option value="">More…</option>` +
-    [...new Set(palette.classes.map((c) => c.group))]
-      .map((g) => `<optgroup label="${escape(g)}">${palette?.classes.filter((c) => c.group === g).map((c) => `<option>${escape(c.class)}</option>`).join("")}</optgroup>`)
-      .join("");
-  more.addEventListener("change", () => {
-    if (more.value) armed = { class: more.value, label: more.value };
-    toolbar();
-  });
-  pal.append(more);
 }
 
 async function startEditing(): Promise<void> {
   editing = true;
-  cy?.autoungrabify(false);
   failed = "";
   toolbar();
-  const level = inside?.groups[0]?.id;
-  palette = level ? await ask<typeof palette>("cimoxide/palette", { level }).catch(() => undefined) : undefined;
-  toolbar();
+  if (shownPage) {
+    pageView.edit(true);
+    return;
+  }
+  const core = cy;
+  // Only what the diagram draws can be moved in it; a line, only on the page that has all of it.
+  const page = savesInto() ? await ask<Page | null>("cimoxide/page", { id: current?.from.id }).catch(() => null) : null;
+  if (cy !== core || !editing) return;
+  const drawn = page && new Set(page.items.flatMap((it) => [it.substation, it.id]));
+  const still = new Set(inside?.items.filter((it) => it.far.length).map((it) => it.id));
+  core?.nodes().forEach((n) => void (!drawn || inside || drawn.has(n.id()) ? n.grabify() : n.ungrabify()));
+  if (drawn) core?.nodes().filter((n) => still.has(n.id())).ungrabify();
+  core?.autoungrabify(false);
 }
 
 function stopEditing(rearrange: boolean): void {
   const moved = changed;
+  done();
+  if (moved) pageView.settled(true);
+  if (rearrange && moved) {
+    if (shownPage) void showPage();
+    else arrange();
+  }
+}
+
+/** Editing is over: saved, or given up. */
+function done(): void {
   editing = false;
-  cy?.autoungrabify(true);
   changed = false;
-  armed = undefined;
   failed = "";
-  if (rearrange && moved) arrange();
+  cy?.autoungrabify(true);
+  pageView.edit(false);
   toolbar();
 }
 
-/** An item moved: snapped to the grid, and the routes follow. */
+/** Whether something is moved and not saved, which leaving what is drawn would lose; says so. */
+function unsaved(): boolean {
+  if (!editing || !changed) return false;
+  failed = "Save or discard the moves first.";
+  toolbar();
+  return true;
+}
+
+/** The scene as pieces to move, by the layout as it was: its items, then its wires or lines. */
+function scenePieces(was: Layout): { ids: string[]; pieces: Piece[] } {
+  const point = ([x, y]: [number, number]): Point => ({ x, y });
+  const { ids, pairs, routed } = scene();
+  const placed = ids.filter((id) => was.nodes[id]);
+  const at = new Map(placed.map((id, i) => [id, i]));
+  const bus = new Map(inside?.links.map((l) => [l.source, l.target]));
+  const items = new Map(inside?.items.map((it) => [it.id, it]));
+  const out = placed.map((id): Piece => {
+    const [x, y] = was.nodes[id];
+    const [w, h] = was.sizes?.[id] ?? [0, 0];
+    const it = items.get(id);
+    const points = !w && !h ? [{ x, y }] : h > w ? [{ x, y: y - h / 2 }, { x, y: y + h / 2 }] : [{ x: x - w / 2, y }, { x: x + w / 2, y }];
+    const section = it?.class === "BusbarSection";
+    return { points, bar: section || !!it?.junction, wire: false, node: section ? bus.get(id) : undefined };
+  });
+  const lines: string[] = [];
+  routed.forEach(({ key }, k) => {
+    const points = was.edges[key]?.map(point) ?? [];
+    const ends = pairs[k].map((id) => at.get(id));
+    if (points.length < 2 || ends[0] === undefined || ends[1] === undefined) return;
+    // The route may run from the target's end.
+    const far = (p: Point, i: number) => Math.min(...out[i].points.map((q) => Math.hypot(p.x - q.x, p.y - q.y)));
+    const [first, last] = [points[0], points[points.length - 1]];
+    const along = far(first, ends[0]) + far(last, ends[1]) <= far(last, ends[0]) + far(first, ends[1]);
+    lines.push(key);
+    out.push({ points, bar: false, wire: !!inside, ends: along ? [ends[0], ends[1]] : [ends[1], ends[0]] });
+  });
+  return { ids: [...placed, ...lines], pieces: out };
+}
+
+/** How far each item is from where the layout had it. */
+function shifts(was: Layout): Map<string, Point> {
+  const out = new Map<string, Point>();
+  const core = cy as Core;
+  for (const [id, [x, y]] of Object.entries(was.nodes)) {
+    const n = core.getElementById(id);
+    if (n.empty()) continue;
+    const p = n.position();
+    // A little aside is not: what is in a row stays in it.
+    const d = [p.x - x, p.y - y].map((v) => (Math.abs(v) * core.zoom() < 6 ? 0 : v));
+    if (d[0] || d[1]) out.set(id, { x: d[0], y: d[1] });
+  }
+  return out;
+}
+
+/** Items moved: what ends at them follows, from where it was. */
+function followed(): void {
+  if (!cy || !current || !base) return;
+  const was = base;
+  const { ids, pieces: all } = scenePieces(was);
+  const moved = shifts(was);
+  const by = new Map<number, Point>();
+  ids.forEach((id, i) => {
+    const d = moved.get(id);
+    // A busbar and its node are one.
+    if (d) for (const k of inside ? together(all, ids, [i], Infinity) : [i]) by.set(k, d);
+  });
+  const nodes = { ...was.nodes };
+  for (const [i, d] of by) nodes[ids[i]] = [was.nodes[ids[i]][0] + d.x, was.nodes[ids[i]][1] + d.y];
+  const edges = { ...was.edges };
+  for (const [i, points] of follow(all, by, 0.5, { slide: !!inside, bend: !!inside || !savesInto() })) {
+    if (all[i].ends) edges[ids[i]] = points.map((p) => [p.x, p.y]);
+  }
+  current = { ...current, screen: { ...was, nodes, edges } };
+  changed = by.size > 0;
+  failed = "";
+  paint(current.screen, scene().routed, !!was.unit, true);
+  toolbar();
+}
+
+/** The equipment of a substation that the diagram shown does not draw yet: added since. */
+function undrawn(s: Inside): Inside["items"] {
+  const { from } = current ?? {};
+  return from ? s.items.filter((it) => !from.nodes[it.id] && !it.junction && !it.far.length && it.class !== "BusbarSection") : [];
+}
+
+/** An item moved: the wires and lines follow; in an automatic layout, snapped to its grid. */
 async function moved(node: NodeSingular): Promise<void> {
-  if (!cy || !inside || !current) return;
+  if (!inside || savesInto()) {
+    followed();
+    return;
+  }
   const snap = (v: number, step: number) => Math.round(v / step) * step;
   node.union(node.descendants()).forEach((n) => {
     if (n.data("kind") === "group") return;
     const p = n.position();
     n.position({ x: snap(p.x, 4), y: snap(p.y, 14) });
   });
+  await reroute();
+}
+
+/** Where everything is, in the layout's own coordinates. */
+function placed(): Map<string, [number, number]> {
+  const { screen, back } = current as NonNullable<typeof current>;
+  return new Map(Object.entries(screen.nodes).map(([id, [x, y]]) => [id, back({ x, y })]));
+}
+
+/** Puts the items still there back where they were, after the scene was drawn anew. */
+async function keep(was: Map<string, [number, number]>): Promise<void> {
+  if (!cy || !current) return;
+  for (const [id, p] of was) {
+    const n = cy.getElementById(id);
+    if (n.nonempty()) n.position(current.to(p));
+  }
+  if (inside && !savesInto()) await reroute();
+  else followed();
+}
+
+/** The routes anew, for where the items are now. */
+async function reroute(): Promise<void> {
+  if (!cy || !inside || !current) return;
   const core = cy;
   const nodes = Object.fromEntries(inside.items.map((it) => {
     const p = core.getElementById(it.id).position();
@@ -1353,231 +1675,148 @@ async function moved(node: NodeSingular): Promise<void> {
   }));
   try {
     const again = await ask<Layout | null>("cimoxide/reroute", { id: inside.id, layout: { ...current.screen, nodes, edges: {} } });
-    if (!again || !current) return;
+    // Drawn anew meanwhile: these are for what is gone.
+    if (!again || !current || cy !== core) return;
     current = { ...current, screen: { ...again, flipY: false } };
     changed = true;
     paint(current.screen, links(), true, true);
     toolbar();
   } catch (e) {
-    failed = String(e instanceof Error ? e.message : e);
+    failed = `Not moved: ${messageOf(e)}`;
     toolbar();
   }
 }
 
-/** The layout edited, saved as a DL diagram: into the diagram shown, else as a new one. */
-async function saveDiagram(): Promise<void> {
+/** The DL diagram a layout is, by its mRID. */
+const diagramOf = (l: Layout | undefined) => (l?.id.startsWith("dl:") ? l.id.slice(3) : null);
+
+/** Saves the layout edited. */
+async function saveLayout(): Promise<void> {
+  busy = true;
+  failed = "";
+  toolbar();
+  try {
+    if (inside) await saveInside();
+    else if (shownPage) await savePage();
+    else await saveBoxes();
+    busy = false;
+    done();
+  } catch (e) {
+    failed = `Not saved: ${messageOf(e)}`;
+  } finally {
+    busy = false;
+    toolbar();
+  }
+}
+
+/** A substation's layout: into the diagram shown, else as a new one. */
+async function saveInside(): Promise<void> {
   if (!inside || !current) return;
   const { screen, from, back, scale } = current;
-  const at = ([x, y]: [number, number]) => back({ x, y });
-  const layout = {
-    ...from,
-    nodes: Object.fromEntries(Object.entries(screen.nodes).map(([id, p]) => [id, at(p)])),
-    edges: Object.fromEntries(Object.entries(screen.edges).map(([id, ps]) => [id, ps.map(at)])),
-    sizes: Object.fromEntries(Object.entries(screen.sizes ?? {}).map(([id, [w, h]]) => [id, [w / scale, h / scale]])),
-  };
-  const existing = from.id.startsWith("dl:") ? from.id.slice(3) : null;
-  busy = true;
-  failed = "";
-  toolbar();
-  try {
-    const done = await ask<{ id: string }>("cimoxide/diagram", { substation: inside.id, layout, existing, name: `${inside.label} single-line` });
-    chosen.inside = `dl:${done.id}`;
-    editing = false;
-    redraw = true;
-  } catch (e) {
-    failed = String(e instanceof Error ? e.message : e);
-  } finally {
-    busy = false;
-    toolbar();
-  }
-}
-
-/** A topology edit inside the substation shown; in a DL diagram, drawn there too, what is new `at`. */
-async function topology(op: TopologyOp, at: Point | null = null): Promise<void> {
-  if (!inside || busy) return;
-  if (changed) {
-    failed = "save or discard the moves first";
-    toolbar();
-    return;
-  }
-  const diagram = current?.from.id.startsWith("dl:") ? current.from.id.slice(3) : null;
-  busy = true;
-  failed = "";
-  toolbar();
-  keepView = anchor();
-  try {
-    await ask("cimoxide/topology", { substation: inside.id, op, diagram, at: at && current ? current.back(at) : null });
-    redraw = true;
-  } catch (e) {
-    failed = String(e instanceof Error ? e.message : e);
-    keepView = undefined;
-  } finally {
-    busy = false;
-    toolbar();
-  }
-}
-
-function deletePicked(): void {
-  const it = picked?.kind === "item" ? itemOf(picked.id) : undefined;
-  if (it && !it.junction) void topology({ op: "delete", ids: [it.id] });
-}
-
-/** How far `p` is from wire `e`, as drawn. */
-function distance(e: EdgeSingular, p: Point): number {
-  const points = [e.sourceEndpoint(), ...(e.segmentPoints() ?? []), e.targetEndpoint()];
-  let best = Infinity;
-  for (let k = 1; k < points.length; k++) {
-    const [a, b] = [points[k - 1], points[k]];
-    const [dx, dy] = [b.x - a.x, b.y - a.y];
-    const t = dx || dy ? Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / (dx * dx + dy * dy))) : 0;
-    best = Math.min(best, Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy)));
-  }
-  return best;
-}
-
-/** What is at `p` (in the scene's coordinates): an item, a wire, the voltage level around it. */
-function hit(p: Point, except?: NodeSingular): { node?: NodeSingular; edge?: EdgeSingular; group?: string } {
-  const core = cy as Core;
-  const pad = 4 / core.zoom();
-  const within = (n: NodeSingular, by = pad) => {
-    const bb = n.boundingBox({ includeLabels: false });
-    return p.x >= bb.x1 - by && p.x <= bb.x2 + by && p.y >= bb.y1 - by && p.y <= bb.y2 + by;
-  };
-  const node = core.nodes().filter((n) => n.data("kind") !== "group" && (!except || n.id() !== except.id()) && within(n));
-  const edge = node.empty() ? core.edges().filter((e) => distance(e, p) < 6 / core.zoom()) : core.collection();
-  const group = core.nodes('[kind = "group"]').filter((g) => within(g, 0));
-  return {
-    node: node.nonempty() ? (node.first() as NodeSingular) : undefined,
-    edge: edge.nonempty() ? (edge.first() as EdgeSingular) : undefined,
-    group: group.nonempty() ? group.last().id().slice(2) : inside?.groups.length === 1 ? inside.groups[0].id : undefined,
-  };
-}
-
-/** What a palette entry dropped at `p` would go into: a busbar, a wire, a voltage level; as `drop` decides. */
-function targetOf(entry: { class?: string; template?: string }, p: Point): cytoscape.Collection | NodeSingular | EdgeSingular | undefined {
-  const core = cy as Core;
-  const at = hit(p);
-  if (entry.template) return at.node && isBus(at.node) ? at.node : undefined;
-  const isSwitch = palette?.classes.some((c) => c.class === entry.class && c.group === "Switches");
-  if (isSwitch && at.edge) return at.edge;
-  const level = (at.node && itemOf(at.node.id())?.group) || at.group;
-  const group = level ? core.getElementById(`g:${level}`) : undefined;
-  return group?.nonempty() ? group : undefined;
-}
-
-/** Marks where a drop would land, while something is dragged; nothing, when it would land nowhere. */
-function target(el?: cytoscape.Collection | NodeSingular | EdgeSingular): void {
-  cy?.$(".target").removeClass("target");
-  el?.addClass("target");
-}
-
-/** What is being dragged from the palette: `dragover` cannot read what is carried. */
-let carried: { class?: string; template?: string } | undefined;
-
-/**
- * Where the view was before a topology edit: drawn again, it stays there, not fitted anew. The
- * drawing may shift as a whole, so the view keeps an item near its middle where it was.
- */
-let keepView: { zoom: number; id: string; at: Point } | undefined;
-
-function anchor(): typeof keepView {
-  if (!cy) return undefined;
-  const core = cy;
-  const middle = { x: core.width() / 2, y: core.height() / 2 };
-  const items = core.nodes().filter((n) => n.data("kind") !== "group");
-  if (items.empty()) return undefined;
-  const off = (n: NodeSingular) => Math.hypot(n.renderedPosition().x - middle.x, n.renderedPosition().y - middle.y);
-  const near = items.min((n) => off(n as NodeSingular)).ele as NodeSingular;
-  return { zoom: core.zoom(), id: near.id(), at: { ...near.renderedPosition() } };
-}
-
-/** The view as `keep` had it, if its item is still drawn and the drawing in view. */
-function restore(keep: NonNullable<typeof keepView>): void {
-  const core = cy as Core;
-  const el = core.getElementById(keep.id);
-  if (el.empty() || !el.isNode()) return;
-  const fitted = { zoom: core.zoom(), pan: { ...core.pan() } };
-  core.zoom(keep.zoom);
-  const now = el.renderedPosition();
-  core.panBy({ x: keep.at.x - now.x, y: keep.at.y - now.y });
-  const bb = core.elements().renderedBoundingBox({});
-  const [w, h] = [core.width(), core.height()];
-  // Nothing of it in view any more: as fitted.
-  if (bb.x2 < 0 || bb.y2 < 0 || bb.x1 > w || bb.y1 > h) {
-    core.viewport(fitted);
-    return;
-  }
-  // A drawing that fits at this zoom is moved wholly into view, as little as it takes.
-  const pad = 20;
-  const into = (lo: number, hi: number, size: number) => (hi - lo > size - 2 * pad ? 0 : lo < pad ? pad - lo : hi > size - pad ? size - pad - hi : 0);
-  core.panBy({ x: into(bb.x1, bb.x2, w), y: into(bb.y1, bb.y2, h) });
-}
-
-/** `el` is wholly in view. */
-function inView(el: cytoscape.SingularElementArgument): boolean {
-  const core = cy as Core;
-  const bb = el.renderedBoundingBox({ includeLabels: false });
-  return bb.x1 >= 0 && bb.y1 >= 0 && bb.x2 <= core.width() && bb.y2 <= core.height();
-}
-
-/** A palette entry dropped at `p`: a bay onto a busbar, a switch into a wire, else equipment in the level there. */
-function drop(entry: { class?: string; template?: string }, p: Point): void {
-  const at = hit(p);
-  const fail = (why: string) => {
-    failed = why;
-    toolbar();
-  };
-  if (entry.template) {
-    if (!at.node || !isBus(at.node)) return fail("drop a bay onto a busbar");
-    void topology({ op: "bay", template: entry.template, bus: at.node.id() }, p);
-    return;
-  }
-  const cls = entry.class as string;
-  const isSwitch = palette?.classes.some((c) => c.class === cls && c.group === "Switches");
-  if (isSwitch && at.edge) {
-    void topology({ op: "insert", class: cls, terminal: at.edge.id().slice(2) }, p);
-    return;
-  }
-  const level = (at.node && itemOf(at.node.id())?.group) || at.group;
-  if (!level) return fail("drop it into a voltage level");
-  void topology({ op: "add", class: cls, level }, p);
-}
-
-/** A node let go of, while editing: a junction onto another joins them, else a move. */
-function released(node: NodeSingular): void {
-  target();
-  if (node.data("kind") === "junction") {
-    const onto = hit(node.position(), node).node;
-    if (onto && isBus(onto)) {
-      void topology({ op: "merge", from: node.id(), into: onto.id() });
-      return;
+  if (savesInto()) {
+    // With what was added to the substation since the diagram was drawn, its wires and its nodes.
+    const drawn = new Set(Object.keys(from.nodes));
+    const at = (id: string) => back({ x: screen.nodes[id][0], y: screen.nodes[id][1] });
+    const added: Drawing[] = [];
+    for (const it of undrawn(inside)) {
+      added.push([it.id, it.label, [at(it.id)]]);
+      for (const l of inside.links.filter((l) => l.source === it.id)) {
+        const node = inside.items.find((x) => x.id === l.target);
+        if (node && !drawn.has(node.id)) added.push([node.id, node.label, [at(node.id)]]);
+        drawn.add(l.target);
+        added.push([l.id, "", [at(it.id), at(l.target)]]);
+      }
     }
+    await changeDiagram(from.id, (it) => it.id, { slide: true }, added);
+    chosen.inside = from.id;
+  } else {
+    const layout = {
+      ...from,
+      nodes: Object.fromEntries(Object.entries(screen.nodes).map(([id, [x, y]]) => [id, back({ x, y })])),
+      edges: Object.fromEntries(Object.entries(screen.edges).map(([id, ps]) => [id, ps.map(([x, y]) => back({ x, y }))])),
+      sizes: Object.fromEntries(Object.entries(screen.sizes ?? {}).map(([id, [w, h]]) => [id, [w / scale, h / scale]])),
+    };
+    const { id } = await ask<{ id: string }>("cimoxide/diagram", { substation: inside.id, layout, name: `${inside.label} single-line` });
+    chosen.inside = `dl:${id}`;
   }
-  void moved(node);
+  relaid.inside = false;
+  redraw = true;
+}
+
+/** Writes into diagram `id` what was moved in the scene: what it draws of `of` an item goes along,
+ * and what ends there follows as it does here; and `added`. */
+async function changeDiagram(id: string, of: (it: PageItem) => string | undefined, how: { slide?: boolean; bend?: boolean }, added: Drawing[] = []): Promise<void> {
+  const page = await ask<Page | null>("cimoxide/page", { id });
+  if (!page || !current || !base) throw new Error("the diagram is gone");
+  const { screen, scale } = current;
+  const by = new Map<number, Point>();
+  page.items.forEach((it, i) => {
+    const item = of(it) ?? "";
+    const [was, now] = [base?.nodes[item], screen.nodes[item]];
+    if (was && now && (was[0] !== now[0] || was[1] !== now[1])) by.set(i, { x: (now[0] - was[0]) / scale, y: (now[1] - was[1]) / scale });
+  });
+  const y = page.flipY ? -1 : 1;
+  const moved = [...follow(pieces(page), by, slack(page), how)].map(([i, points]) => [page.items[i].object, points.map((p) => [p.x, y * p.y])]);
+  await ask("cimoxide/changeDiagram", { diagram: id.slice(3), moved, added });
+}
+
+/** The page shown: what was moved into its diagram, or all of one laid out here as a new diagram. */
+async function savePage(): Promise<void> {
+  const items = pageView.items();
+  if (savesInto()) {
+    await ask("cimoxide/changeDiagram", { diagram: shownPage?.slice(3), added: [], moved: items.filter((i) => i.moved).map((i) => [i.it.object, i.points]) });
+    // The boxes behind it are drawn anew where they now are.
+    chosen.grid = choice(grid?.layouts ?? []);
+    redraw = true;
+  } else {
+    // A wire is named by its equipment, which has the name.
+    await newDiagram(items.filter((i) => i.it.id).map((i) => [i.it.id as string, /Terminal$/.test(i.it.class) ? "" : i.it.label, i.points]));
+    asDrawn = true;
+  }
+  pageView.settled();
+}
+
+/** The grid's boxes: what the diagram shown draws of those moved goes along; or a new diagram of boxes. */
+async function saveBoxes(): Promise<void> {
+  if (!grid || !cy || !current || !base) return;
+  const { screen, from } = current;
+  if (savesInto()) {
+    await changeDiagram(from.id, (it) => it.substation ?? it.id, { bend: false });
+    base = screen;
+    return;
+  }
+  const there = (id: string) => !cy?.getElementById(id).hasClass("away") && !!screen.nodes[id];
+  const lines = grid.edges.filter((e) => there(e.source) && there(e.target));
+  await newDiagram([
+    ...grid.nodes.filter((n) => there(n.id)).map((n): Drawing => [n.id, n.label, [screen.nodes[n.id]]]),
+    ...lines.map((e): Drawing => [objectOf(`e:${e.id}`), e.label, screen.edges[e.id] ?? [screen.nodes[e.source], screen.nodes[e.target]]]),
+  ]);
+}
+
+/** An object as a new diagram has it: its mRID, its name there, and its points, y downwards. */
+type Drawing = [string, string, [number, number][]];
+
+/** Writes a new diagram of the grid, named after the layout it was made from, and picks it. */
+async function newDiagram(objects: Drawing[]): Promise<void> {
+  const layouts = grid?.layouts ?? [];
+  const from = layouts.find((l) => l.id === choice(layouts))?.name.replace(/^Diagram: /, "") ?? "Grid";
+  const taken = new Set(layouts.map((l) => l.name.replace(/^Diagram: /, "")));
+  let name = from;
+  for (let n = 2; taken.has(name); n++) name = `${from} ${n}`;
+  const { id } = await ask<{ id: string }>("cimoxide/newDiagram", { name, objects });
+  chosen.grid = `dl:${id}`;
+  relaid.grid = false;
+  redraw = true;
 }
 
 const graphBox = document.getElementById("graph") as HTMLElement;
 // The middle or right button pans, over anything.
 panWithOtherButtons(graphBox, () => cy);
-/** The scene's coordinates of a point on the screen. */
-function sceneAt(clientX: number, clientY: number): Point {
-  const core = cy as Core;
-  const box = graphBox.getBoundingClientRect();
-  const pan = core.pan();
-  return { x: (clientX - box.left - pan.x) / core.zoom(), y: (clientY - box.top - pan.y) / core.zoom() };
-}
-graphBox.addEventListener("dragover", (e) => {
-  if (!editing || !e.dataTransfer?.types.includes(MIME)) return;
+// Not by Cytoscape's own measure, which depends on how the wheel was first turned.
+cytoscapeWheel(graphBox, () => cy);
+zoomSpeeds(pageBox, (factor, e) => {
   e.preventDefault();
-  if (carried && cy) target(targetOf(carried, sceneAt(e.clientX, e.clientY)));
+  const decades = zoomOf(e, factor);
+  if (decades) pageView.zoomBy(10 ** decades, e.clientX, e.clientY);
 });
-graphBox.addEventListener("dragleave", () => target());
-graphBox.addEventListener("drop", (e) => {
-  target();
-  const data = e.dataTransfer?.getData(MIME);
-  if (!editing || !data || !cy) return;
-  e.preventDefault();
-  drop(JSON.parse(data), sceneAt(e.clientX, e.clientY));
-});
-
 vscode.postMessage({ type: "ready" });

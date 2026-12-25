@@ -11,6 +11,7 @@ import * as path from "path";
 import { commands, EventEmitter, ExtensionContext, StatusBarAlignment, StatusBarItem, Uri, window } from "vscode";
 import { LanguageClient } from "vscode-languageclient/node";
 import { activeFile } from "./open";
+import { plural } from "./text";
 
 /** The language server's notification of the files chosen; none, folders again. */
 const SET_FILES = "cimoxide/setFiles";
@@ -98,7 +99,7 @@ export class ChosenSet {
       this.status.hide();
       return;
     }
-    this.status.text = `$(files) CIM set: ${n} file${n === 1 ? "" : "s"}`;
+    this.status.text = `$(files) CIM set: ${plural(n, "file")}`;
     this.status.tooltip = `The CIM model set chosen:\n${this.files.map((f) => f.fsPath).join("\n")}\n\nClick to change it, or to use folders again.`;
     this.status.show();
   }

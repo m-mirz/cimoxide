@@ -59,8 +59,19 @@ const REVALIDATE: &str = "cimoxide.revalidate";
 
 /// `cimoxide/grid` `{ "uri" }`: the grid of the document's model set as last
 /// validated ([`cimview::grid::Grid::json`]), with the state its SV publishes under `state`
-/// ([`cimview::state::overlay`], `null` without one); `null` before its first validation.
+/// ([`cimview::state::overlay`], `null` without one), and under `pages` how many substations each
+/// diagram that can be asked for with [`PAGE`] draws out; `null` before its first validation.
 const GRID: &str = "cimoxide/grid";
+
+/// `cimoxide/page` `{ "uri", "id" }`: diagram `id` as drawn ([`cimview::page::Page::json`]), or
+/// for `auto` the grid with its substations drawn out, laid out here ([`cimview::overview`]), for
+/// `auto:` and a diagram's id the part of it this one places;
+/// `null` if the set has none such.
+const PAGE: &str = "cimoxide/page";
+
+/// `cimoxide/schematic` `{ "uri", "id" }`: the grid's layout `id`, laid out here about as it is, a
+/// box for each substation ([`cimview::overview::schematic`]); `null` if the set has none such.
+const SCHEMATIC: &str = "cimoxide/schematic";
 
 /// `cimoxide/substation` `{ "uri", "id" }`: what substation `id` of the
 /// document's model set holds ([`cimview::grid::Grid::inside_json`]), or `null`.
@@ -121,19 +132,20 @@ const REFERRERS: &str = "cimoxide/referrers";
 /// moved ([`cimview::grid::Grid::reroute_json`]): busbars and routes anew; `null` for no substation.
 const REROUTE: &str = "cimoxide/reroute";
 
-/// `cimoxide/diagram` `{ "uri", "substation", "layout", "existing"?, "name" }`: the edit writing
-/// a substation's layout as a DL diagram ([`edit::diagram`]): `{ "edit", "id" }`.
+/// `cimoxide/diagram` `{ "uri", "substation", "layout", "name" }`: the edit writing a substation's
+/// layout as a new DL diagram ([`edit::diagram`]): `{ "edit", "id" }`.
 const DIAGRAM: &str = "cimoxide/diagram";
 
-/// `cimoxide/palette` `{ "uri", "level" }`: what can be added in voltage level `level`
-/// ([`cimview::topology::palette`]) and the bay templates: `{ "classes": [{ "group", "class" }],
-/// "templates": [{ "id", "label" }] }`.
-const PALETTE: &str = "cimoxide/palette";
+/// `cimoxide/newDiagram` `{ "uri", "name", "objects": [[id, name, points]] }`: the edit drawing
+/// these objects of the grid as a new DL diagram ([`edit::new_diagram`]): `{ "edit", "id" }`.
+const NEW_DIAGRAM: &str = "cimoxide/newDiagram";
 
-/// `cimoxide/topology` `{ "uri", "substation", "op", "diagram"?, "at"? }`: the edit of a topology
-/// operation inside a substation ([`edit::topology`]), the DL diagram `diagram` drawn anew with
-/// it: `{ "edit", "select" }`.
-const TOPOLOGY: &str = "cimoxide/topology";
+/// `cimoxide/changeDiagram` `{ "uri", "diagram", "moved": [[object, points]], "added": [[id, name,
+/// points]] }`: the edit moving objects of a DL diagram (as `cimoxide/page` names them) to new
+/// points and drawing more in it ([`edit::change_diagram`]): `{ "edit" }`.
+const CHANGE_DIAGRAM: &str = "cimoxide/changeDiagram";
+
+const NOT_VALIDATED: &str = "the model set has not been validated yet";
 
 /// `cimoxide/setFiles` `{ "files": [uri] }` (a notification): the files the
 /// user chose form one model set, taking them out of their directories' sets;
@@ -558,11 +570,7 @@ fn handle_request(state: &Shared, jobs: &Sender<SetKey>, req: Request) -> Respon
                 Some(Ok(edit)) => serde_json::to_value(edit),
                 Some(Err(e)) => return error(id, ErrorCode::RequestFailed, e),
                 None => {
-                    return error(
-                        id,
-                        ErrorCode::RequestFailed,
-                        "the model set has not been validated yet".into(),
-                    );
+                    return error(id, ErrorCode::RequestFailed, NOT_VALIDATED.into());
                 }
             }
         }
@@ -638,18 +646,21 @@ fn handle_request(state: &Shared, jobs: &Sender<SetKey>, req: Request) -> Respon
                 Err(e) => return error(id, ErrorCode::InvalidParams, e.to_string()),
             };
             match with_set_files(state, &p.uri, |set, files| {
-                edit::add(files, &set.tree, &p.parent, &p.class, p.name.as_deref())
+                edit::add(
+                    files,
+                    &set.tree,
+                    &set.grid,
+                    &p.parent,
+                    &p.class,
+                    p.name.as_deref(),
+                )
             }) {
                 Some(Ok(a)) => Ok(
                     serde_json::json!({ "edit": a.edit, "uri": a.url, "select": a.select, "id": a.id }),
                 ),
                 Some(Err(e)) => return error(id, ErrorCode::RequestFailed, e),
                 None => {
-                    return error(
-                        id,
-                        ErrorCode::RequestFailed,
-                        "the model set has not been validated yet".into(),
-                    );
+                    return error(id, ErrorCode::RequestFailed, NOT_VALIDATED.into());
                 }
             }
         }
@@ -678,7 +689,6 @@ fn handle_request(state: &Shared, jobs: &Sender<SetKey>, req: Request) -> Respon
                 uri: Url,
                 substation: String,
                 layout: serde_json::Value,
-                existing: Option<String>,
                 name: String,
             }
             let p: Params = match serde_json::from_value(req.params) {
@@ -686,86 +696,54 @@ fn handle_request(state: &Shared, jobs: &Sender<SetKey>, req: Request) -> Respon
                 Err(e) => return error(id, ErrorCode::InvalidParams, e.to_string()),
             };
             match with_set_files(state, &p.uri, |set, files| {
-                edit::diagram(
-                    files,
-                    &set.grid,
-                    &p.substation,
-                    &p.layout,
-                    p.existing.as_deref(),
-                    &p.name,
-                )
+                edit::diagram(files, &set.grid, &p.substation, &p.layout, &p.name)
             }) {
                 Some(Ok((edit, diagram))) => Ok(serde_json::json!({ "edit": edit, "id": diagram })),
                 Some(Err(e)) => return error(id, ErrorCode::RequestFailed, e),
                 None => {
-                    return error(
-                        id,
-                        ErrorCode::RequestFailed,
-                        "the model set has not been validated yet".into(),
-                    );
+                    return error(id, ErrorCode::RequestFailed, NOT_VALIDATED.into());
                 }
             }
         }
-        PALETTE => {
+        NEW_DIAGRAM => {
             #[derive(serde::Deserialize)]
             struct Params {
                 uri: Url,
-                level: String,
+                name: String,
+                objects: Vec<edit::Drawing>,
             }
             let p: Params = match serde_json::from_value(req.params) {
                 Ok(p) => p,
                 Err(e) => return error(id, ErrorCode::InvalidParams, e.to_string()),
             };
-            let classes = with_set_files(state, &p.uri, |_, files| {
-                cimview::topology::palette(files, &p.level)
-                    .into_iter()
-                    .map(|(g, c)| serde_json::json!({ "group": g, "class": c }))
-                    .collect::<Vec<_>>()
-            });
-            let templates: Vec<serde_json::Value> = cimview::topology::Template::ALL
-                .iter()
-                .map(|(t, l)| serde_json::json!({ "id": t, "label": l }))
-                .collect();
-            Ok(
-                serde_json::json!({ "classes": classes.unwrap_or_default(), "templates": templates }),
-            )
-        }
-        TOPOLOGY => {
-            #[derive(serde::Deserialize)]
-            struct Params {
-                uri: Url,
-                substation: String,
-                op: serde_json::Value,
-                diagram: Option<String>,
-                at: Option<(f64, f64)>,
-            }
-            let p: Params = match serde_json::from_value(req.params) {
-                Ok(p) => p,
-                Err(e) => return error(id, ErrorCode::InvalidParams, e.to_string()),
-            };
-            let done = with_set_files(state, &p.uri, |set, files| {
-                edit::topology(
-                    files,
-                    &set.tree,
-                    &set.grid,
-                    &p.substation,
-                    &p.op,
-                    p.diagram.as_deref(),
-                    p.at,
-                )
+            let done = with_set_files(state, &p.uri, |_, files| {
+                edit::new_diagram(files, &p.name, &p.objects)
             });
             match done {
-                Some(Ok((edit, select))) => {
-                    Ok(serde_json::json!({ "edit": edit, "select": select }))
-                }
+                Some(Ok((edit, diagram))) => Ok(serde_json::json!({ "edit": edit, "id": diagram })),
                 Some(Err(e)) => return error(id, ErrorCode::RequestFailed, e),
-                None => {
-                    return error(
-                        id,
-                        ErrorCode::RequestFailed,
-                        "the model set has not been validated yet".into(),
-                    );
-                }
+                None => return error(id, ErrorCode::RequestFailed, NOT_VALIDATED.into()),
+            }
+        }
+        CHANGE_DIAGRAM => {
+            #[derive(serde::Deserialize)]
+            struct Params {
+                uri: Url,
+                diagram: String,
+                moved: Vec<(String, Vec<(f64, f64)>)>,
+                added: Vec<edit::Drawing>,
+            }
+            let p: Params = match serde_json::from_value(req.params) {
+                Ok(p) => p,
+                Err(e) => return error(id, ErrorCode::InvalidParams, e.to_string()),
+            };
+            let done = with_set_files(state, &p.uri, |_, files| {
+                edit::change_diagram(files, &p.diagram, &p.moved, &p.added)
+            });
+            match done {
+                Some(Ok(edit)) => Ok(serde_json::json!({ "edit": edit })),
+                Some(Err(e)) => return error(id, ErrorCode::RequestFailed, e),
+                None => return error(id, ErrorCode::RequestFailed, NOT_VALIDATED.into()),
             }
         }
         REFERRERS => {
@@ -853,11 +831,7 @@ fn handle_request(state: &Shared, jobs: &Sender<SetKey>, req: Request) -> Respon
                 Some(Ok(edit)) => serde_json::to_value(edit),
                 Some(Err(e)) => return error(id, ErrorCode::RequestFailed, e),
                 None => {
-                    return error(
-                        id,
-                        ErrorCode::RequestFailed,
-                        "the model set has not been validated yet".into(),
-                    );
+                    return error(id, ErrorCode::RequestFailed, NOT_VALIDATED.into());
                 }
             }
         }
@@ -896,8 +870,44 @@ fn handle_request(state: &Shared, jobs: &Sender<SetKey>, req: Request) -> Respon
             Ok(set.map_or(serde_json::Value::Null, |s| {
                 let mut grid = s.grid.json(&*s);
                 grid["state"] = s.state.clone().unwrap_or_default();
+                grid["pages"] = (s.pages.iter().filter(|page| page.substations > 0))
+                    .map(|p| (p.id.clone(), p.substations))
+                    // The one laid out here, when asked for.
+                    .chain([("auto".to_string(), cimview::overview::substations(&s.grid))])
+                    .filter(|(id, substations)| id != "auto" || *substations > 1)
+                    .map(|(id, substations)| (id, serde_json::json!(substations)))
+                    .collect::<serde_json::Map<_, _>>()
+                    .into();
                 grid
             }))
+        }
+        PAGE | SCHEMATIC => {
+            #[derive(serde::Deserialize)]
+            struct Params {
+                uri: Url,
+                id: String,
+            }
+            let p: Params = match serde_json::from_value(req.params) {
+                Ok(p) => p,
+                Err(e) => return error(id, ErrorCode::InvalidParams, e.to_string()),
+            };
+            let set = p.uri.to_file_path().ok().and_then(|f| {
+                let st = state.lock().unwrap();
+                st.set_of(&f)
+            });
+            Ok(set
+                .and_then(|s| {
+                    if req.method == SCHEMATIC {
+                        let layout = cimview::overview::schematic(&s.grid, &p.id)?;
+                        return Some(s.grid.layout_json(&layout));
+                    }
+                    if p.id == "auto" || p.id.starts_with("auto:") {
+                        return Some(cimview::overview::page(&s.grid, &p.id)?.json(&s.grid, &*s));
+                    }
+                    let page = s.pages.iter().find(|page| page.id == p.id)?;
+                    Some(page.json(&s.grid, &*s))
+                })
+                .unwrap_or(serde_json::Value::Null))
         }
         SUBSTATION => {
             #[derive(serde::Deserialize)]

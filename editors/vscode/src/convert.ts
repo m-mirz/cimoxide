@@ -8,6 +8,7 @@ import * as path from "path";
 import { commands, ExtensionContext, languages, OutputChannel, ProgressLocation, Uri, window, workspace } from "vscode";
 import { LanguageClient } from "vscode-languageclient/node";
 import { activeTabFile } from "./open";
+import { messageOf, plural } from "./text";
 
 /** The formats, by extension, as `cimimport::Format` has them; package.json's menu lists them too. */
 const FORMATS = ["m", "uct", "raw", "rawx", "dgs"];
@@ -26,7 +27,6 @@ interface Done {
 }
 
 const convertible = (uri: Uri) => FORMATS.includes(path.extname(uri.fsPath).slice(1).toLowerCase());
-const plural = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
 
 /** Where `uri` is converted to: a folder beside it, named after it, or after the folder of its set. */
 function target(uri: Uri): Uri {
@@ -87,7 +87,7 @@ async function convertAll(client: LanguageClient | undefined, notes: OutputChann
       notes.appendLine("");
     } catch (e) {
       // Not awaited: the message stays until dismissed.
-      window.showErrorMessage(`cimoxide: ${path.basename(uri.fsPath)} not converted: ${e instanceof Error ? e.message : e}`);
+      window.showErrorMessage(`cimoxide: ${path.basename(uri.fsPath)} not converted: ${messageOf(e)}`);
     }
   }
   if (!all.length) return;

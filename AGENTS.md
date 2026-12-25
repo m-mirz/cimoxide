@@ -269,8 +269,8 @@ validated with `validate_files` + `combined_config`, as `cimox validate` does, o
 thread with a 300 ms debounce, on open and save, and on `workspace/didChangeWatchedFiles` (the
 extension watches `**/*.xml`) for a set validated or open: VS Code hands no file over 50 MB to an
 extension, so the server sees neither its opening nor its saving, nor that of a file an edit
-changed unopened. The tree's edits then open the files they changed (`openEdited`), as an edit
-leaves an unopened file unsaved and unseen. The decoder keeps no positions, so `cimview::index` makes its
+changed unopened. The extension saves every edit of the server's (`src/applyEdit.ts`), those VS Code makes
+itself too (the editor's rename and quick fixes), as one left unsaved in an unopened file goes unseen. The decoder keeps no positions, so `cimview::index` makes its
 own quick-xml pass per document (ranges of elements, fields, `rdf:resource` values; mRID =
 text after the last `#`, as in `decode.rs`), in `cimview::text`'s positions (UTF-16 columns, as
 LSP's; `cimoxide-lsp/src/index.rs` converts). A per-file finding is placed only in the file it
@@ -286,8 +286,7 @@ deleting are text edits over the set's files as they are now: an open
 buffer, else the file on disk with the set's index of it (`cimview::edit`, files named by their URLs,
 which `src/edit.rs` makes LSP workspace edits of). An mRID is the end of
 the value written, so only that suffix is replaced; a deletion takes whole lines; the extension asks once
-(a modal with the counts), makes it and saves every file it changed, as one left unsaved would
-leave references to what is gone. The tree's *Fix…* and *Rename mRID…* go through
+(a modal with the counts), then makes it. The tree's *Fix…* and *Rename mRID…* go through
 `cimoxide/fixes` (the quick fixes' core, `fixes` in `main.rs`, for an object's findings, kept per
 object in `ModelSet::findings`, and `edit::reference_fixes` for references to nothing or to what the
 set lacks, which no finding reports) and `cimoxide/rename`, from the files on disk, so they work where
@@ -307,6 +306,28 @@ profiles the set declares; written with a v4 UUID from random bytes its caller d
 non-SSH file whose profile carries the class (the parent's own first), after the last element
 there of an object the parent holds, plus an empty `rdf:about` in the SSH file when the class is
 in SSH. No mandatory fields: the findings ask for them, and the quick fixes add them.
+Equipment in a voltage level or bay cimlsp adds with `cimview::topology::add`, terminals and nodes
+included, as the drawing shows only what is wired. The drawing itself edits nothing but positions.
+
+A DL diagram as drawn is `cimview::page` (`cimoxide/page`): every object with its points as the diagram has
+them, against the grid's `Layout` of the same diagram, which has one node for each substation. A page is built
+with the grid, while the set's objects are at hand, and served one at a time; `cimoxide/grid` lists under
+`pages` those that draw anything inside a substation. A symbol's direction and size come from where its wires
+end, as `DiagramObject.rotation` is often left at zero. The page is `src/webview/page.ts`, on a canvas of its
+own: thousands of polylines that join no two nodes are no graph for Cytoscape. They are stroked in one path for
+each style, and labels are chosen when the view comes to rest.
+
+`cimview::overview` lays such a page out itself, for the layout `auto`: single-line diagrams placed as the
+schematic has their substations, on its lattice stretched to a table, lines in channels between rows and
+columns. It is made from the `Grid` alone, when asked for, so validation does not pay for it (RealGrid: 1 s).
+`auto:<layout>` is the part of the grid a layout places, about where it has it; `cimoxide/schematic` the same with a
+box for each substation.
+
+Moving is worked out in the webview (`src/webview/move.ts`), for the page, the boxes and a substation alike:
+what ends at a moved item follows, by an item's `ends`, which the server takes from the terminals and not
+from where lines happen to meet. `cimoxide/changeDiagram` then changes the points of those diagram objects
+alone, so that a diagram made elsewhere keeps its IDs, names and exact positions. Only a substation laid out
+automatically has its wires routed anew, by `cimoxide/reroute`.
 
 Converting (`cimoxide/convert`, `src/convert.rs`; the extension's `src/convert.ts`) runs `cimimport` on a
 file, or on the CGMES 2.4.15 set a file is of, into the directory the client names, on a thread of its own as
