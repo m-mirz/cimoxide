@@ -51,29 +51,13 @@ use std::collections::{BTreeMap, HashMap};
 
 use super::parse::*;
 use crate::build::{Builder, Header};
+pub use crate::grid::station_name;
 use crate::grid::{
-    End, SvState, UnionFind, VoltageLimits, branch_end, bus, current_limit, limit_set, limit_type,
-    machine_kind, positive, terminal, voltage_limit_types, voltage_limits,
+    Bus, End, Impedance, Layout, SvState, UnionFind, branch_class, branch_end, branch_values,
+    end_values, fixed_shift, islands, limit_type, linear_shunt, load, machine_kind, phase_changer,
+    positive, ratings, terminal, transformer_end, voltage_control,
 };
 use crate::{Converted, Options};
-
-/// `MASON CITY` for `MASON CITY 3`, `Olive` for `Olive V2`: a name without a
-/// trailing section or voltage-level number. A name that is nothing but that
-/// number stays whole.
-pub fn station_name(name: &str) -> &str {
-    let name = name.trim();
-    let Some((rest, last)) = name.rsplit_once(char::is_whitespace) else {
-        return name;
-    };
-    let digits = last
-        .strip_prefix(|c: char| c.is_ascii_alphabetic())
-        .unwrap_or(last);
-    if !rest.trim().is_empty() && !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
-        rest.trim_end()
-    } else {
-        name
-    }
-}
 
 /// A row of `mpc.branch`, resolved.
 struct Branch {
@@ -84,12 +68,6 @@ struct Branch {
     out: bool,
     key: String,
     name: String,
-}
-
-/// `230` for 230 kV, `13.8` for 13.8: how a base voltage reads in a key or a
-/// name.
-fn kv_text(kv: f64) -> String {
-    kv.to_string()
 }
 
 /// A column that a short row does not have reads as `default`.
@@ -315,127 +293,34 @@ pub fn convert(
 
     let mut b = Builder::new(seed);
 
-    let region = b.add("GeographicalRegion", "region", seed);
-    let mut areas: BTreeMap<i64, String> = BTreeMap::new();
-    for bus in &case.bus {
-        let area = bus[BUS_AREA] as i64;
-        areas.entry(area).or_insert_with(|| {
-            let id = b.add(
-                "SubGeographicalRegion",
-                &format!("area:{area}"),
-                &format!("Area {area}"),
-            );
-            b.link(&id, "SubGeographicalRegion.Region", &region);
-            id
-        });
-    }
-
-    let mut base_voltage: BTreeMap<String, String> = BTreeMap::new();
-    for &v in &kv {
-        let text = kv_text(v);
-        base_voltage.entry(text.clone()).or_insert_with(|| {
-            let id = b.add("BaseVoltage", &format!("bv:{text}"), &format!("{text} kV"));
-            b.num(&id, "BaseVoltage.nominalVoltage", v);
-            id
-        });
-    }
-    let bv = |i: usize| base_voltage[&kv_text(kv[i])].clone();
-
-    let mut substation: HashMap<usize, String> = HashMap::new();
-    for i in (0..n).filter(|&i| group[i] == i) {
-        let name = if case.bus_name.is_some() {
+    let buses: Vec<Bus> = (0..n)
+        .map(|i| {
+            let row = &case.bus[i];
+            let limit = |column| Some(col(row, column, 0.0) * kv[i]).filter(|v| *v > 0.0);
+            Bus {
+                number: numbers[i],
+                name: names[i].clone(),
+                description: format!("MATPOWER bus {}", numbers[i]),
+                kv: kv[i],
+                area: row[BUS_AREA] as i64,
+                limits: (limit(VMAX), limit(VMIN)),
+            }
+        })
+        .collect();
+    let station = |i: usize| {
+        if case.bus_name.is_some() {
             station_name(&names[i]).to_string()
         } else {
             format!("Substation {}", numbers[i])
-        };
-        let id = b.add("Substation", &format!("substation:{}", numbers[i]), &name);
-        b.link(
-            &id,
-            "Substation.Region",
-            &areas[&(case.bus[i][BUS_AREA] as i64)],
-        );
-        substation.insert(i, id);
-    }
+        }
+    };
+    let layout = Layout::build(&mut b, seed, &buses, &group, station, |area| {
+        format!("Area {area}")
+    });
+    let (node, tnode) = (&layout.node, &layout.tnode);
 
-    // One voltage level per substation and base voltage. It holds the voltage
-    // limits its buses share; where they differ, each bus gets its own below.
-    let bus_limits: Vec<VoltageLimits> = (0..n)
-        .map(|i| {
-            let limit = |column| Some(col(&case.bus[i], column, 0.0) * kv[i]).filter(|v| *v > 0.0);
-            (limit(VMAX), limit(VMIN))
-        })
-        .collect();
-    // `None` for a level whose buses differ.
-    let mut limits: HashMap<(usize, String), Option<VoltageLimits>> = HashMap::new();
-    for i in 0..n {
-        let shared = limits
-            .entry((group[i], kv_text(kv[i])))
-            .or_insert(Some(bus_limits[i]));
-        if *shared != Some(bus_limits[i]) {
-            *shared = None;
-        }
-    }
-    let mut level: HashMap<(usize, String), String> = HashMap::new();
-    for i in 0..n {
-        let key = (group[i], kv_text(kv[i]));
-        if level.contains_key(&key) {
-            continue;
-        }
-        let sub_name = if case.bus_name.is_some() {
-            station_name(&names[group[i]]).to_string()
-        } else {
-            format!("Substation {}", numbers[group[i]])
-        };
-        let id = b.add(
-            "VoltageLevel",
-            &format!("level:{}:{}", numbers[group[i]], key.1),
-            &format!("{sub_name} {} kV", key.1),
-        );
-        b.link(&id, "VoltageLevel.Substation", &substation[&group[i]]);
-        b.link(&id, "VoltageLevel.BaseVoltage", &bv(i));
-        let (high, low) = limits[&key].unwrap_or_default();
-        if let Some(high) = high {
-            b.num(&id, "VoltageLevel.highVoltageLimit", high);
-        }
-        if let Some(low) = low {
-            b.num(&id, "VoltageLevel.lowVoltageLimit", low);
-        }
-        level.insert(key, id);
-    }
-    let vl = |i: usize| level[&(group[i], kv_text(kv[i]))].clone();
-
-    // --- Buses as busbars, nodes and topological nodes ---
-    let mut node = Vec::with_capacity(n); // ConnectivityNode
-    let mut tnode = Vec::with_capacity(n); // TopologicalNode
-    let mut busbar_terminal = Vec::with_capacity(n);
-    for i in 0..n {
-        let key = format!("bus:{}", numbers[i]);
-        // The case's own bus number, which a named bus otherwise loses.
-        let number = format!("MATPOWER bus {}", numbers[i]);
-        let (cn, tn, t) = bus(&mut b, &key, &names[i], Some(&number), &vl(i), &bv(i));
-        node.push(cn);
-        tnode.push(tn);
-        busbar_terminal.push(t);
-    }
-
-    let own_limits: Vec<usize> = (0..n)
-        .filter(|&i| limits[&(group[i], kv_text(kv[i]))].is_none())
-        .collect();
+    let (levels, own_limits) = &layout.own_limits;
     if !own_limits.is_empty() {
-        let types = voltage_limit_types(&mut b);
-        for &i in &own_limits {
-            let key = format!("bus:{}:limits", numbers[i]);
-            let name = format!("{} limits", names[i]);
-            voltage_limits(
-                &mut b,
-                &key,
-                &name,
-                &busbar_terminal[i],
-                &types,
-                bus_limits[i],
-            );
-        }
-        let levels = limits.values().filter(|l| l.is_none()).count();
         notes.push(format!(
             "{levels} voltage level(s) whose buses differ in Vmax or Vmin: the limits written \
              as VoltageLimits on their {} buses",
@@ -446,7 +331,7 @@ pub fn convert(
             .iter()
             .filter(|&&i| {
                 let v = case.bus[i][VM] * kv[i];
-                let (high, low) = bus_limits[i];
+                let (high, low) = buses[i].limits;
                 high.is_some_and(|high| v > high) || low.is_some_and(|low| v < low)
             })
             .count();
@@ -496,19 +381,23 @@ pub fn convert(
         // impedance. That is MATPOWER's to side unless the from side's
         // (tap·baseKV) is higher, when the transformer is built mirrored.
         let mirrored = br.transformer && tap * kv[br.from] > kv[br.to];
-        // CGMES has no negative impedances on lines: a negative reactance is a
-        // series capacitor, a negative resistance an equivalent.
+        let z_base = kv[br.from] * kv[br.from] / base_mva;
+        let z = Impedance {
+            r: r * z_base,
+            x: x * z_base,
+            g: 0.0,
+            b: bch / z_base,
+        };
         let class = if br.transformer {
             "PowerTransformer"
-        } else if bch == 0.0 && r < 0.0 {
-            equivalent_branches += 1;
-            "EquivalentBranch"
-        } else if bch == 0.0 && x < 0.0 {
-            compensators += 1;
-            "SeriesCompensator"
         } else {
-            "ACLineSegment"
+            branch_class(&z)
         };
+        match class {
+            "EquivalentBranch" => equivalent_branches += 1,
+            "SeriesCompensator" => compensators += 1,
+            _ => {}
+        }
         let eq = b.add(class, &br.key, &br.name);
         b.text(
             &eq,
@@ -534,8 +423,8 @@ pub fn convert(
                     out: br.out,
                     node: &node[bus],
                     tnode: &tnode[bus],
-                    vl: &vl(bus),
-                    bv: &bv(bus),
+                    vl: layout.vl(bus),
+                    bv: layout.bv(bus),
                 };
                 branch_end(&mut b, &end, &mut sv)
             } else {
@@ -552,7 +441,7 @@ pub fn convert(
             b.link(
                 &eq,
                 "Equipment.EquipmentContainer",
-                &substation[&group[br.from]],
+                layout.substation(br.from),
             );
             // MATPOWER's model is an ideal transformer of ratio tap·e^{jθ} on
             // the from side, then the series impedance and the charging. Built
@@ -572,99 +461,43 @@ pub fn convert(
             if !positive(x) || r < 0.0 {
                 odd_impedance += 1;
             }
+            let of = (br.key.as_str(), br.name.as_str());
             let mut end = |n: usize, at: usize, u: f64| {
                 let (bus, t) = &terminals[at];
-                let id = b.add(
-                    "PowerTransformerEnd",
-                    &format!("{}:end{n}", br.key),
-                    &format!("{} {n}", br.name),
-                );
-                b.link(&id, "PowerTransformerEnd.PowerTransformer", &eq);
-                b.link(&id, "TransformerEnd.Terminal", t);
-                b.link(&id, "TransformerEnd.BaseVoltage", &bv(*bus));
-                b.int(&id, "TransformerEnd.endNumber", n as i64);
-                b.num(&id, "PowerTransformerEnd.ratedU", u);
-                b.value(
-                    &id,
-                    "PowerTransformerEnd.connectionKind",
-                    "WindingConnection.Y",
-                );
-                b.int(&id, "PowerTransformerEnd.phaseAngleClock", 0);
-                id
+                transformer_end(&mut b, of, &eq, n, t, layout.bv(*bus), u)
             };
             let end1 = end(1, e1, u1);
             let end2 = end(2, e2, u2);
-            b.num(&end1, "PowerTransformerEnd.r", r * scale * z_base);
-            b.num(&end1, "PowerTransformerEnd.x", x * scale * z_base);
-            b.num(&end1, "PowerTransformerEnd.b", bch / scale / z_base);
-            b.num(&end1, "PowerTransformerEnd.g", 0.0);
-            for attr in ["r", "x", "b", "g"] {
-                b.num(&end2, &format!("PowerTransformerEnd.{attr}"), 0.0);
-            }
+            let z = Impedance {
+                r: r * scale * z_base,
+                x: x * scale * z_base,
+                g: 0.0,
+                b: bch / scale / z_base,
+            };
+            end_values(&mut b, &end1, &z);
+            end_values(&mut b, &end2, &Impedance::default());
             if row[SHIFT] != 0.0 {
                 // On the end the ideal transformer is at: end 2 as built, end 1
                 // mirrored.
                 let (on, neutral_u, x_on) = if mirrored {
-                    (&end1, u1, x * scale * z_base)
+                    (&end1, u1, z.x)
                 } else {
                     (&end2, u2, 0.0)
                 };
-                let ptc = b.add(
-                    "PhaseTapChangerLinear",
-                    &format!("{}:shift", br.key),
-                    &br.name,
+                let (steps, degrees) = fixed_shift(row[SHIFT]);
+                phase_changer(
+                    &mut b, of, on, neutral_u, x_on, steps, degrees, false, false, &mut sv,
                 );
-                b.link(&ptc, "PhaseTapChanger.TransformerEnd", on);
-                // One step either way of |shift|, set at the case's: a range
-                // whose largest angle is the shift's own, which a reader
-                // scaling the reactance by the angle (as gridoxide does
-                // between xMin and xMax) then leaves at its end's.
-                let step = row[SHIFT].signum() as i64;
-                b.int(&ptc, "TapChanger.lowStep", -1);
-                b.int(&ptc, "TapChanger.highStep", 1);
-                b.int(&ptc, "TapChanger.neutralStep", 0);
-                b.int(&ptc, "TapChanger.normalStep", step);
-                b.num(&ptc, "TapChanger.neutralU", neutral_u);
-                b.flag(&ptc, "TapChanger.ltcFlag", false);
-                b.num(
-                    &ptc,
-                    "PhaseTapChangerLinear.stepPhaseShiftIncrement",
-                    row[SHIFT].abs(),
-                );
-                // Its end's reactance at every step: the shift moves none.
-                b.num(&ptc, "PhaseTapChangerLinear.xMin", x_on);
-                b.num(&ptc, "PhaseTapChangerLinear.xMax", x_on);
-                b.num(&ptc, "TapChanger.step", step as f64);
-                b.flag(&ptc, "TapChanger.controlEnabled", false);
-                sv.taps.push((ptc, step));
             }
         } else {
-            let z_base = kv[br.from] * kv[br.from] / base_mva;
-            b.link(&eq, "ConductingEquipment.BaseVoltage", &bv(br.from));
-            match class {
-                "EquivalentBranch" => {
-                    b.num(&eq, "EquivalentBranch.r", r * z_base);
-                    b.num(&eq, "EquivalentBranch.x", x * z_base);
-                }
-                "SeriesCompensator" => {
-                    b.num(&eq, "SeriesCompensator.r", r * z_base);
-                    b.num(&eq, "SeriesCompensator.x", x * z_base);
-                }
-                _ => {
-                    b.num(&eq, "ACLineSegment.r", r * z_base);
-                    b.num(&eq, "ACLineSegment.x", x * z_base);
-                    b.num(&eq, "ACLineSegment.bch", bch / z_base);
-                    b.num(&eq, "ACLineSegment.gch", 0.0);
-                    b.num(&eq, "Conductor.length", 0.0);
-                }
-            }
-            let line = b.add("Line", &format!("{}:line", br.key), &br.name);
-            b.link(
-                &line,
-                "Line.Region",
-                &areas[&(case.bus[br.from][BUS_AREA] as i64)],
+            branch_values(
+                &mut b,
+                &eq,
+                (&br.key, &br.name),
+                &z,
+                layout.bv(br.from),
+                layout.area(br.from),
             );
-            b.link(&eq, "Equipment.EquipmentContainer", &line);
             if group[br.from] == group[br.to] {
                 *inside.entry(group[br.from]).or_default() += 1;
             }
@@ -672,41 +505,18 @@ pub fn convert(
 
         // Limits at both ends, in amperes at each end's base voltage.
         for (k, (bus, t)) in terminals.iter().enumerate() {
-            let rates = [
-                (RATE_A, Some(&patl), "PATL"),
-                (RATE_B, tatl_b.as_ref(), "TATL 1200"),
-                (RATE_C, tatl_c.as_ref(), "TATL 60"),
-            ];
-            let mut set: Option<String> = None;
-            let mut below = 0.0f64;
-            for (column, kind, label) in rates {
-                let (Some(kind), mva) = (kind, col(row, column, 0.0)) else {
-                    continue;
-                };
-                if !positive(mva) || mva <= below {
-                    continue;
-                }
-                below = mva;
-                let set = set
-                    .get_or_insert_with(|| {
-                        limit_set(
-                            &mut b,
-                            &format!("{}:limits{}", br.key, k + 1),
-                            &format!("{} limits", br.name),
-                            t,
-                        )
-                    })
-                    .clone();
-                let amps = mva * 1e3 / (3f64.sqrt() * kv[*bus]);
-                current_limit(
-                    &mut b,
-                    &format!("{}:limits{}:{label}", br.key, k + 1),
-                    label,
-                    &set,
-                    kind,
-                    amps,
-                );
-            }
+            ratings(
+                &mut b,
+                (&br.key, &br.name),
+                k + 1,
+                t,
+                kv[*bus],
+                [
+                    (col(row, RATE_A, 0.0), Some(&patl), "PATL"),
+                    (col(row, RATE_B, 0.0), tatl_b.as_ref(), "TATL 1200"),
+                    (col(row, RATE_C, 0.0), tatl_c.as_ref(), "TATL 60"),
+                ],
+            );
         }
 
         if has_flows {
@@ -745,11 +555,7 @@ pub fn convert(
     for (root, count) in &inside {
         notes.push(format!(
             "{count} line(s) inside substation {}",
-            if case.bus_name.is_some() {
-                station_name(&names[*root]).to_string()
-            } else {
-                format!("Substation {}", numbers[*root])
-            }
+            station(*root)
         ));
     }
 
@@ -757,28 +563,12 @@ pub fn convert(
     let slack: Vec<bool> = kinds.iter().map(|k| *k == Kind::Slack).collect();
     let mut control: HashMap<usize, String> = HashMap::new();
     for i in (0..n).filter(|&i| kinds[i] != Kind::Pq) {
-        let id = b.add(
-            "RegulatingControl",
+        let id = voltage_control(
+            &mut b,
             &format!("bus:{}:control", numbers[i]),
             &format!("{} voltage", names[i]),
-        );
-        b.value(
-            &id,
-            "RegulatingControl.mode",
-            "RegulatingControlModeKind.voltage",
-        );
-        b.link(&id, "RegulatingControl.Terminal", &busbar_terminal[i]);
-        b.flag(&id, "RegulatingControl.enabled", true);
-        b.flag(&id, "RegulatingControl.discrete", false);
-        b.num(
-            &id,
-            "RegulatingControl.targetValue",
+            &layout.busbar_terminal[i],
             vg[i].expect("a regulated bus has an online generator") * kv[i],
-        );
-        b.value(
-            &id,
-            "RegulatingControl.targetValueUnitMultiplier",
-            "UnitMultiplier.k",
         );
         control.insert(i, id);
     }
@@ -799,11 +589,7 @@ pub fn convert(
             _ => "ThermalGeneratingUnit",
         };
         let unit = b.add(unit_class, &format!("{key}:unit"), &name);
-        b.link(
-            &unit,
-            "Equipment.EquipmentContainer",
-            &substation[&group[at]],
-        );
+        b.link(&unit, "Equipment.EquipmentContainer", layout.substation(at));
         b.flag(&unit, "Equipment.inService", g[GEN_STATUS] > 0.0);
         match unit_class {
             "HydroGeneratingUnit" => b.value(
@@ -839,7 +625,7 @@ pub fn convert(
             "IdentifiedObject.description",
             &format!("MATPOWER gen {}", k + 1),
         );
-        b.link(&sm, "Equipment.EquipmentContainer", &vl(at));
+        b.link(&sm, "Equipment.EquipmentContainer", layout.vl(at));
         b.link(&sm, "RotatingMachine.GeneratingUnit", &unit);
         let mbase = col(g, MBASE, 0.0);
         // At least the unit's maximum output, which CGMES checks against it.
@@ -895,23 +681,9 @@ pub fn convert(
         let vm = bus[VM];
         if bus[PD] != 0.0 || bus[QD] != 0.0 {
             let key = format!("load:{}", numbers[i]);
-            // CGMES has no negative loads: an EquivalentInjection stands in.
-            let id = if bus[PD] < 0.0 || bus[QD] < 0.0 {
-                injections += 1;
-                let id = b.add("EquivalentInjection", &key, &format!("{} load", names[i]));
-                b.num(&id, "EquivalentInjection.p", bus[PD]);
-                b.num(&id, "EquivalentInjection.q", bus[QD]);
-                b.flag(&id, "EquivalentInjection.regulationCapability", false);
-                b.flag(&id, "EquivalentInjection.regulationStatus", false);
-                id
-            } else {
-                let id = b.add("EnergyConsumer", &key, &format!("{} load", names[i]));
-                b.num(&id, "EnergyConsumer.p", bus[PD]);
-                b.num(&id, "EnergyConsumer.q", bus[QD]);
-                id
-            };
-            b.link(&id, "Equipment.EquipmentContainer", &vl(i));
-            b.flag(&id, "Equipment.inService", true);
+            injections += usize::from(bus[PD] < 0.0 || bus[QD] < 0.0);
+            let name = format!("{} load", names[i]);
+            let id = load(&mut b, &key, &name, layout.vl(i), bus[PD], bus[QD]);
             let t = terminal(&mut b, &id, &key, 1, &node[i], &tnode[i], on);
             sv.status.push((id, on));
             sv.flow.push((
@@ -922,24 +694,20 @@ pub fn convert(
         }
         if bus[GS] != 0.0 || bus[BS] != 0.0 {
             let key = format!("shunt:{}", numbers[i]);
-            let id = b.add(
-                "LinearShuntCompensator",
+            let v2 = kv[i] * kv[i];
+            let id = linear_shunt(
+                &mut b,
                 &key,
                 &format!("{} shunt", names[i]),
+                layout.vl(i),
+                kv[i],
+                (bus[GS] / v2, bus[BS] / v2),
+                1,
+                1,
             );
-            b.link(&id, "Equipment.EquipmentContainer", &vl(i));
-            b.flag(&id, "Equipment.inService", true);
-            let v2 = kv[i] * kv[i];
-            b.num(&id, "LinearShuntCompensator.bPerSection", bus[BS] / v2);
-            b.num(&id, "LinearShuntCompensator.gPerSection", bus[GS] / v2);
-            b.int(&id, "ShuntCompensator.maximumSections", 1);
-            b.int(&id, "ShuntCompensator.normalSections", 1);
-            b.num(&id, "ShuntCompensator.nomU", kv[i]);
-            b.num(&id, "ShuntCompensator.sections", 1.0);
-            b.flag(&id, "RegulatingCondEq.controlEnabled", false);
             let t = terminal(&mut b, &id, &key, 1, &node[i], &tnode[i], on);
             sv.status.push((id.clone(), on));
-            sv.sections.push(id);
+            sv.sections.push((id, 1));
             // Consumed at the case's voltage: Gs·Vm² and, a capacitor
             // producing, −Bs·Vm².
             let (p, q) = if on {
@@ -959,32 +727,8 @@ pub fn convert(
     }
 
     // --- Islands and their angle references ---
-    let mut islands = UnionFind::new(n);
-    for br in branches.iter().filter(|b| !b.out) {
-        islands.union(br.from, br.to);
-    }
-    let mut members: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-    for i in (0..n).filter(|&i| !isolated[i]) {
-        members.entry(islands.find(i)).or_default().push(i);
-    }
-    let mut unreferenced = 0;
-    let mut extra_slack = 0;
-    for (root, buses) in &members {
-        let id = b.add(
-            "TopologicalIsland",
-            &format!("island:{}", numbers[*root]),
-            &format!("Island {}", numbers[*root]),
-        );
-        for &i in buses {
-            b.link(&id, "TopologicalIsland.TopologicalNodes", &tnode[i]);
-        }
-        let mut refs = buses.iter().filter(|&&i| slack[i]);
-        match refs.next() {
-            Some(&r) => b.link(&id, "TopologicalIsland.AngleRefTopologicalNode", &tnode[r]),
-            None => unreferenced += 1,
-        }
-        extra_slack += refs.count();
-    }
+    let joins = branches.iter().filter(|b| !b.out).map(|b| (b.from, b.to));
+    let (extra_slack, unreferenced) = islands(&mut b, &numbers, tnode, joins, &isolated, &slack);
     if extra_slack > 0 {
         notes.push(format!(
             "{extra_slack} reference bus(es) share an island with another; \

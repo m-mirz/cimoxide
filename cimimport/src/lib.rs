@@ -1,5 +1,6 @@
 //! Importers from other power-grid formats into CGMES 3.0: MATPOWER cases
-//! ([`matpower`]) and UCTE-DEF files ([`ucte()`]).
+//! ([`matpower`]), UCTE-DEF files ([`ucte()`]) and PSS/E power flow data
+//! ([`psse()`]).
 //!
 //! A conversion takes a file's contents and gives the model's files as text,
 //! EQ, SSH, TP and, where the source holds a state, SV, with what it had to
@@ -27,9 +28,11 @@
 pub mod build;
 pub mod grid;
 pub mod matpower;
+pub mod psse;
 pub mod ucte;
 
 pub use matpower::MatpowerError;
+pub use psse::PsseError;
 pub use ucte::UcteError;
 
 /// A converted model.
@@ -87,6 +90,15 @@ pub fn ucte(file_name: &str, bytes: &[u8], options: &Options) -> Result<Converte
     ucte::map::convert(&file, stem(file_name), options)
 }
 
+/// Converts the PSS/E power flow data `bytes`, read from the file `file_name`,
+/// whose stem names the model's files. Bytes, not text: the names in them are
+/// in whatever encoding the writer used. Whether they are `.raw` or `.rawx` is
+/// told by the bytes too.
+pub fn psse(file_name: &str, bytes: &[u8], options: &Options) -> Result<Converted, PsseError> {
+    let case = psse::parse::parse(bytes)?;
+    psse::map::convert(&case, stem(file_name), options)
+}
+
 /// The formats the converters read, by file name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
@@ -94,6 +106,8 @@ pub enum Format {
     Matpower,
     /// A UCTE-DEF file, `.uct`.
     Ucte,
+    /// PSS/E power flow data, `.raw` or `.rawx`.
+    Psse,
 }
 
 impl Format {
@@ -104,6 +118,8 @@ impl Format {
             Some(Self::Matpower)
         } else if name.ends_with(".uct") {
             Some(Self::Ucte)
+        } else if name.ends_with(".raw") || name.ends_with(".rawx") {
+            Some(Self::Psse)
         } else {
             None
         }
@@ -114,6 +130,7 @@ impl Format {
         match self {
             Self::Matpower => "MATPOWER",
             Self::Ucte => "UCTE-DEF",
+            Self::Psse => "PSS/E",
         }
     }
 }
@@ -130,6 +147,7 @@ pub enum ConvertError {
     Unknown(String),
     Matpower(MatpowerError),
     Ucte(UcteError),
+    Psse(PsseError),
 }
 
 impl std::fmt::Display for ConvertError {
@@ -137,10 +155,11 @@ impl std::fmt::Display for ConvertError {
         match self {
             ConvertError::Unknown(name) => write!(
                 f,
-                "{name} is neither a MATPOWER case (.m) nor a UCTE-DEF file (.uct)"
+                "{name} is no MATPOWER case (.m), UCTE-DEF file (.uct) or PSS/E file (.raw)"
             ),
             ConvertError::Matpower(e) => write!(f, "{e}"),
             ConvertError::Ucte(e) => write!(f, "{e}"),
+            ConvertError::Psse(e) => write!(f, "{e}"),
         }
     }
 }
@@ -160,6 +179,7 @@ pub fn convert(
         Some(Format::Matpower) => matpower(file_name, &String::from_utf8_lossy(bytes), options)
             .map_err(ConvertError::Matpower),
         Some(Format::Ucte) => ucte(file_name, bytes, options).map_err(ConvertError::Ucte),
+        Some(Format::Psse) => psse(file_name, bytes, options).map_err(ConvertError::Psse),
         None => Err(ConvertError::Unknown(file_name.to_string())),
     }
 }

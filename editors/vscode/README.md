@@ -108,7 +108,7 @@ Language support for ENTSO-E **CGMES** and **Network Code (NC)** RDF/XML, powere
   resolved, validate, list objects that several files define or type differently, run SPARQL
   and describe a CIM class. Three write: *export* a profile or the whole set as RDF/XML (or
   JSON), *edit* (update, copy, create and delete objects, written as export writes), and
-  *convert* a MATPOWER case (`.m`) or UCTE-DEF file (`.uct`) to CGMES, into a directory of its
+  *convert* a MATPOWER case (`.m`), UCTE-DEF file (`.uct`) or PSS/E file (`.raw`) to CGMES, into a directory of its
   own that the other tools then read as a model set. They write inside the workspace, over an
   existing file only when told to, and never into a model set's own files. Asked about no set
   in particular, the tools read the model set chosen, if any. Turn it off with

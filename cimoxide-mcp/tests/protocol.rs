@@ -778,10 +778,7 @@ fn convert_writes_a_model_set_of_its_own() {
     assert!(!text.contains("_SV.xml"), "UCTE holds no state: {text}");
 
     let (unknown, err) = s.call("convert", json!({ "source": "README.md" }));
-    assert!(
-        err && unknown.contains("neither a MATPOWER case"),
-        "{unknown}"
-    );
+    assert!(err && unknown.contains("no MATPOWER case"), "{unknown}");
     let (missing, err) = s.call("convert", json!({ "source": "nope.m" }));
     assert!(err && missing.contains("does not exist"), "{missing}");
     let (outside, err) = s.call(
