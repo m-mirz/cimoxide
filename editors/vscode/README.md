@@ -87,6 +87,9 @@ Language support for ENTSO-E **CGMES** and **Network Code (NC)** RDF/XML, powere
   horizontally and vertically between the frames. Colours and values are the grid's (voltage levels, or
   the SV's state). Search finds anything drawn; select an object for its values and *Show inside*,
   double-click it to open where it is written.
+- **Auto layout** — tidies up the diagram or map picked, detailed or not: only the substations it has,
+  about where it has them, laid out automatically with the lines between them. Inside a substation, its
+  single-line diagram laid out automatically.
 - **Inside a substation** — double-click a substation to see its single-line diagram: equipment in
   single-line symbols (after IEC 60617, as the CIM Model view's icons are), busbars, bays and
   connectivity nodes by voltage level, switches drawn open or closed, out-of-service equipment

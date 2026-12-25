@@ -147,6 +147,10 @@ type Point = { x: number; y: number };
 
 /** The layout picked in this panel for the grid, and for substations: a layout id, or "auto". */
 const chosen: { grid?: string; inside?: string } = {};
+/** Whether what the diagram picked draws is laid out automatically, not as it has it. */
+const relaid = { grid: false, inside: false };
+/** The grid's diagrams so laid out, by layout id, once asked for. */
+const schematics = new Map<string, Layout>();
 
 let cy: Core | undefined;
 let grid: Grid | undefined;
@@ -191,7 +195,7 @@ style.textContent = `
   #stage { flex: 1; min-width: 0; position: relative; }
   #graph, #page { position: absolute; inset: 0; }
   #page { display: none; background: var(--vscode-editor-background); }
-  #drawn { white-space: nowrap; }
+  #drawn, #relaid { white-space: nowrap; }
   /* Over the drawing, and only for what is selected. */
   #info { display: none; position: absolute; z-index: 4; top: 8px; right: 8px; box-sizing: border-box; width: 260px;
           max-width: calc(100% - 16px); max-height: calc(100% - 16px); overflow: auto; padding: 6px 10px 10px;
@@ -600,6 +604,7 @@ function stylesheet(): cytoscape.StylesheetJson {
     // A label that would crowd one that matters more (declutter.ts).
     { selector: ".crowded", style: { "text-opacity": 0 } },
     { selector: ".dim", style: { opacity: 0.15 } },
+    { selector: ".away", style: { display: "none" } },
   ] as cytoscape.StylesheetJson;
 }
 
@@ -964,7 +969,23 @@ function arrange(): void {
   const picked = choice(layouts);
   // Automatic: the server's layout, for the grid and inside a substation (a single-line diagram);
   // Cytoscape's where it has none.
-  const layout = layouts.find((l) => l.id === picked) ?? (picked === "auto" ? auto : undefined);
+  let layout = layouts.find((l) => l.id === picked) ?? (picked === "auto" ? auto : undefined);
+  cy.nodes().removeClass("away");
+  if (picked !== "auto" && inside && relaid.inside) layout = auto;
+  else if (picked !== "auto" && !inside && relaid.grid) {
+    const schematic = schematics.get(picked);
+    if (schematic) {
+      layout = schematic;
+      // Only what the diagram draws, as with its substations drawn out.
+      cy.nodes().filter((n) => !schematic.nodes[n.id()]).addClass("away");
+    } else {
+      void ask<Layout | null>("cimoxide/schematic", { id: picked }).then((l) => {
+        if (!l) return;
+        schematics.set(picked, l);
+        if (!inside && relaid.grid && choice(scene().layouts) === picked) arrange();
+      });
+    }
+  }
   cy.elements().removeStyle();
   cy.nodes().removeClass("drawn onbar across");
   if (!layout) {
@@ -1167,6 +1188,7 @@ let pageSelect: string | undefined;
 
 const pageBox = document.getElementById("page") as HTMLElement;
 const drawnBox = document.getElementById("drawn") as HTMLElement;
+const relaidBox = document.getElementById("relaid") as HTMLElement;
 const pageView = new PageView(pageBox, {
   colour(it) {
     const grey = colour("--vscode-descriptionForeground", "#8b8b8b");
@@ -1227,7 +1249,8 @@ function wantedPage(): string | undefined {
   if (inside || !grid) return undefined;
   const id = choice(grid.layouts);
   const substations = grid.pages?.[id];
-  return substations && (asDrawn ?? (id !== "auto" && substations > 1)) ? id : undefined;
+  if (!substations || !(asDrawn ?? (id !== "auto" && substations > 1))) return undefined;
+  return relaid.grid && id !== "auto" ? `auto:${id}` : id;
 }
 
 /** Shows the diagram picked as drawn, or the grid; as it now is, after a validation. */
@@ -1235,6 +1258,13 @@ async function showPage(): Promise<void> {
   const id = wantedPage();
   drawnBox.style.display = !inside && grid?.pages?.[choice(grid.layouts)] ? "" : "none";
   (drawnBox.firstElementChild as HTMLInputElement).checked = !!id;
+  // Nothing to lay out anew without a diagram; "Automatic" is so already.
+  const { layouts } = scene();
+  const automatic = choice(layouts) === "auto";
+  const relay = relaidBox.firstElementChild as HTMLInputElement;
+  relaidBox.style.display = layouts.length ? "" : "none";
+  relay.checked = automatic || relaid[inside ? "inside" : "grid"];
+  relay.disabled = automatic;
   pageBox.style.display = id ? "block" : "none";
   shownPage = id;
   if (!inside) (document.getElementById("search") as HTMLInputElement).placeholder = id ? "Find anything drawn" : "Find a substation";
@@ -1277,6 +1307,12 @@ drawnBox.addEventListener("change", () => {
   asDrawn = (drawnBox.firstElementChild as HTMLInputElement).checked;
   void showPage();
   if (!shownPage) show(undefined);
+});
+
+relaidBox.addEventListener("change", () => {
+  relaid[inside ? "inside" : "grid"] = (relaidBox.firstElementChild as HTMLInputElement).checked;
+  arrange();
+  void showPage();
 });
 
 // Restyle when the colour theme changes.
@@ -1357,7 +1393,7 @@ window.addEventListener("keydown", (e) => {
   }
   cy.elements().removeClass("dim");
   if (!q) return;
-  const hits = cy.nodes().filter((n) => String(n.data("label")).toLowerCase().includes(q));
+  const hits = cy.nodes().filter((n) => !n.hasClass("away") && String(n.data("label")).toLowerCase().includes(q));
   cy.elements().not(hits).not(hits.ancestors()).addClass("dim");
   if (hits.nonempty()) {
     cy.animate({ fit: { eles: hits, padding: 80 } }, { duration: 200 });
@@ -1375,6 +1411,7 @@ window.addEventListener("message", (e) => {
   const previous = cy ? shown() : undefined;
   if (e.data?.type === "grid") {
     grid = e.data.grid as Grid;
+    schematics.clear();
     // Behind a substation, the grid is drawn on the way back.
     if (!inside) draw(previous);
   } else if (e.data?.type === "inside") {
@@ -1405,6 +1442,12 @@ window.addEventListener("message", (e) => {
 function select(id: string): void {
   const el = cy?.getElementById(id);
   if (!cy || !el || el.empty()) return;
+  // Not on the diagram laid out: the diagram itself has every object of the grid.
+  if (el.hasClass("away") || (el.isEdge() && el.connectedNodes(".away").nonempty())) {
+    relaid.grid = false;
+    arrange();
+    void showPage();
+  }
   cy.$(":selected").unselect();
   el.select();
   // Editing, the view stays where it is: what was added only brought into it.
@@ -1607,6 +1650,7 @@ async function saveDiagram(): Promise<void> {
   try {
     const done = await ask<{ id: string }>("cimoxide/diagram", { substation: inside.id, layout, existing, name: `${inside.label} single-line` });
     chosen.inside = `dl:${done.id}`;
+    relaid.inside = false;
     editing = false;
     redraw = true;
   } catch (e) {

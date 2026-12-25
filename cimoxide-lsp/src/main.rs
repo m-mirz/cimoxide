@@ -64,9 +64,14 @@ const REVALIDATE: &str = "cimoxide.revalidate";
 const GRID: &str = "cimoxide/grid";
 
 /// `cimoxide/page` `{ "uri", "id" }`: diagram `id` as drawn ([`cimview::page::Page::json`]), or
-/// for `auto` the grid with its substations drawn out, laid out here ([`cimview::overview`]);
+/// for `auto` the grid with its substations drawn out, laid out here ([`cimview::overview`]), for
+/// `auto:` and a diagram's id the part of it this one places;
 /// `null` if the set has none such.
 const PAGE: &str = "cimoxide/page";
+
+/// `cimoxide/schematic` `{ "uri", "id" }`: the grid's layout `id`, laid out here about as it is, a
+/// box for each substation ([`cimview::overview::schematic`]); `null` if the set has none such.
+const SCHEMATIC: &str = "cimoxide/schematic";
 
 /// `cimoxide/substation` `{ "uri", "id" }`: what substation `id` of the
 /// document's model set holds ([`cimview::grid::Grid::inside_json`]), or `null`.
@@ -913,7 +918,7 @@ fn handle_request(state: &Shared, jobs: &Sender<SetKey>, req: Request) -> Respon
                 grid
             }))
         }
-        PAGE => {
+        PAGE | SCHEMATIC => {
             #[derive(serde::Deserialize)]
             struct Params {
                 uri: Url,
@@ -929,8 +934,12 @@ fn handle_request(state: &Shared, jobs: &Sender<SetKey>, req: Request) -> Respon
             });
             Ok(set
                 .and_then(|s| {
-                    if p.id == "auto" {
-                        return Some(cimview::overview::page(&s.grid)?.json(&s.grid, &*s));
+                    if req.method == SCHEMATIC {
+                        let layout = cimview::overview::schematic(&s.grid, &p.id)?;
+                        return Some(s.grid.layout_json(&layout));
+                    }
+                    if p.id == "auto" || p.id.starts_with("auto:") {
+                        return Some(cimview::overview::page(&s.grid, &p.id)?.json(&s.grid, &*s));
                     }
                     let page = s.pages.iter().find(|page| page.id == p.id)?;
                     Some(page.json(&s.grid, &*s))

@@ -350,6 +350,11 @@ test("a diagram that draws substations out is served as drawn", async () => {
   // The one no diagram draws: every substation in a frame.
   const auto = await api.request<{ items: { class: string }[] }>("cimoxide/page", { uri: eq.toString(), id: "auto" });
   assert.strictEqual(auto.items.filter((it) => it.class === "Substation").length, 3);
+  assert.strictEqual(await api.request("cimoxide/page", { uri: eq.toString(), id: "auto:dl:none" }), null);
+  // A diagram laid out anew, a box for each of its substations.
+  const layouts = (await api.request<{ layouts: { id: string; nodes: object }[] }>("cimoxide/grid", { uri: eq.toString() })).layouts;
+  const schematic = await api.request<{ nodes: object }>("cimoxide/schematic", { uri: eq.toString(), id: layouts[0].id });
+  assert.deepStrictEqual(Object.keys(schematic.nodes).sort(), Object.keys(layouts[0].nodes).sort());
 });
 
 /** `f` run with VS Code's messages answered by `answer`, and what they said. */

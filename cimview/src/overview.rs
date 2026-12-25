@@ -16,7 +16,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use crate::grid::{Grid, Inside, Layout};
+use crate::grid::{Grid, Inside, Layout, automatic};
 use crate::page::{Item, Page, finish};
 use crate::single_line::{SYMBOL, buses, single_line};
 
@@ -77,7 +77,84 @@ impl Channel {
 /// The page's width to its height, about.
 const ASPECT: f64 = 1.4;
 
-/// Each node's column and row, and what is drawn there.
+/// The nodes and lines of a grid that are drawn.
+struct Part<'a> {
+    grid: &'a Grid,
+    nodes: Vec<usize>,
+    /// The lines between two of the nodes, and the two each joins, as `nodes` counts them.
+    drawn: Vec<usize>,
+    edges: Vec<(usize, usize)>,
+}
+
+impl<'a> Part<'a> {
+    fn new(grid: &'a Grid, nodes: Vec<usize>) -> Self {
+        let mut local = vec![None; grid.nodes.len()];
+        for (i, &n) in nodes.iter().enumerate() {
+            local[n] = Some(i);
+        }
+        let (drawn, edges) = (grid.edges.iter().enumerate())
+            .filter(|(_, e)| e.source != e.target)
+            .filter_map(|(k, e)| Some((k, (local[e.source]?, local[e.target]?))))
+            .unzip();
+        Self {
+            grid,
+            nodes,
+            drawn,
+            edges,
+        }
+    }
+
+    /// The nodes where `of` places them, in the schematic's units: a line about one long, y downwards.
+    fn units(&self, of: &Layout) -> Vec<Point> {
+        let at = |n: &usize| of.nodes.get(n).copied().unwrap_or_default();
+        let geographic = of.kind == "geographic";
+        // Longitude shrinks with latitude.
+        let shrink = if geographic {
+            let sum: f64 = self.nodes.iter().map(|n| at(n).1).sum();
+            (sum / self.nodes.len() as f64).to_radians().cos()
+        } else {
+            1.0
+        };
+        let up = if of.flip_y || geographic { -1.0 } else { 1.0 };
+        let pos: Vec<Point> = (self.nodes.iter().map(at))
+            .map(|(x, y)| (x * shrink, y * up))
+            .collect();
+        let mut lengths: Vec<f64> = (self.edges.iter())
+            .map(|&(a, b)| (pos[a].0 - pos[b].0).hypot(pos[a].1 - pos[b].1))
+            .filter(|l| *l > 0.0)
+            .collect();
+        lengths.sort_by(f64::total_cmp);
+        let unit = lengths.get(lengths.len() / 2).copied().unwrap_or(1.0);
+        pos.iter().map(|p| (p.0 / unit, p.1 / unit)).collect()
+    }
+}
+
+/// Layout `id` of the grid, a diagram or a map, made a schematic: its nodes about where it has
+/// them, a box each, and the lines between them.
+pub fn schematic(grid: &Grid, id: &str) -> Option<Layout> {
+    let of = grid.layouts.iter().find(|l| l.id == id)?;
+    let part = Part::new(grid, of.nodes.keys().copied().collect());
+    let s = automatic(crate::schematic::octilinear(&part.units(of), &part.edges));
+    let edge = |k: usize| part.drawn[k];
+    Some(Layout {
+        id: format!("auto:{id}"),
+        name: of.name.clone(),
+        nodes: (s.nodes.into_iter())
+            .map(|(i, p)| (part.nodes[i], p))
+            .collect(),
+        edges: s.edges.into_iter().map(|(k, r)| (edge(k), r)).collect(),
+        tracks: s.tracks.into_iter().map(|(k, t)| (edge(k), t)).collect(),
+        ..s
+    })
+}
+
+/// The object an edge stands for: a line with more than two ends has several.
+fn object(edge: &str) -> &str {
+    edge.split('#').next().unwrap_or(edge)
+}
+
+/// Each node's column and row, and what is drawn there, by the grid's index; empty for the nodes
+/// the page leaves out.
 struct Table {
     cell: Vec<(usize, usize)>,
     blocks: Vec<Block>,
@@ -88,32 +165,36 @@ struct Table {
 impl Table {
     /// The nodes at `pos` (as [`crate::schematic`] has them) in the columns and rows of a lattice
     /// that hold any.
-    fn new(grid: &Grid, pos: &[Point], edges: &[(usize, usize)]) -> Self {
-        let at = crate::schematic::snap(pos, edges);
+    fn new(part: &Part<'_>, pos: &[Point]) -> Self {
+        let grid = part.grid;
+        let at = crate::schematic::snap(pos, &part.edges);
         let rank = |of: fn(&(i64, i64)) -> i64| -> BTreeMap<i64, usize> {
             let used: BTreeSet<i64> = at.iter().map(of).collect();
             used.into_iter().enumerate().map(|(i, k)| (k, i)).collect()
         };
         let (columns, rows) = (rank(|p| p.0), rank(|p| p.1));
-        let cell: Vec<(usize, usize)> = at.iter().map(|p| (columns[&p.0], rows[&p.1])).collect();
-        let mut ends: Vec<Vec<(usize, bool)>> = vec![Vec::new(); pos.len()];
-        for (e, &(a, b)) in edges.iter().enumerate() {
-            if a != b {
-                ends[a].push((e, cell[b].1 < cell[a].1));
-                ends[b].push((e, cell[a].1 < cell[b].1));
-            }
+        let mut cell = vec![(0, 0); grid.nodes.len()];
+        for (p, &n) in at.iter().zip(&part.nodes) {
+            cell[n] = (columns[&p.0], rows[&p.1]);
         }
-        let blocks: Vec<Block> = (0..pos.len())
-            .map(|n| match grid.inside.get(&n) {
-                Some(inside) if !inside.items.is_empty() => drawn_out(grid, inside, &ends[n]),
-                _ => point(&ends[n]),
-            })
-            .collect();
+        let mut ends: Vec<Vec<(usize, bool)>> = vec![Vec::new(); grid.nodes.len()];
+        for &e in &part.drawn {
+            let (a, b) = (grid.edges[e].source, grid.edges[e].target);
+            ends[a].push((e, cell[b].1 < cell[a].1));
+            ends[b].push((e, cell[a].1 < cell[b].1));
+        }
+        let mut blocks: Vec<Block> = Vec::new();
+        blocks.resize_with(grid.nodes.len(), Block::default);
         let mut widths = vec![0.0f64; columns.len()];
         let mut heights = vec![0.0f64; rows.len()];
-        for (b, &(c, r)) in blocks.iter().zip(&cell) {
-            widths[c] = widths[c].max(b.size.0 + shift(r));
-            heights[r] = heights[r].max(b.size.1);
+        for &n in &part.nodes {
+            blocks[n] = match grid.inside.get(&n) {
+                Some(inside) if !inside.items.is_empty() => drawn_out(grid, inside, &ends[n]),
+                _ => point(&ends[n]),
+            };
+            let (c, r) = cell[n];
+            widths[c] = widths[c].max(blocks[n].size.0 + shift(r));
+            heights[r] = heights[r].max(blocks[n].size.1);
         }
         Self {
             cell,
@@ -135,16 +216,38 @@ pub fn substations(grid: &Grid) -> usize {
     grid.inside.values().filter(|i| !i.items.is_empty()).count()
 }
 
-/// The page, by the id of the grid's automatic layout; `None` for a grid without one.
-pub fn page(grid: &Grid) -> Option<Page> {
-    let auto = grid.auto.as_ref()?;
-    let mut pos: Vec<Point> = (0..grid.nodes.len())
-        .map(|n| auto.nodes.get(&n).copied().unwrap_or_default())
-        .collect();
-    let edges: Vec<(usize, usize)> = grid.edges.iter().map(|e| (e.source, e.target)).collect();
+/// Page `id`: `auto`, the whole grid; or `auto:` and a layout's id, only the nodes this places and
+/// the lines between them, arranged about as it has them. `None` if there is no such layout.
+pub fn page(grid: &Grid, id: &str) -> Option<Page> {
+    let of = match id.strip_prefix("auto:") {
+        Some(of) => Some(grid.layouts.iter().find(|l| l.id == of)?),
+        None if id == "auto" => None,
+        None => return None,
+    };
+    let auto = match of {
+        Some(of) => of,
+        None => grid.auto.as_ref()?,
+    };
+    let part = Part::new(
+        grid,
+        match of {
+            Some(of) => of.nodes.keys().copied().collect(),
+            None => (0..grid.nodes.len()).collect(),
+        },
+    );
+    if part.nodes.is_empty() {
+        return None;
+    }
+    let (nodes, drawn) = (&part.nodes, &part.drawn);
+    let mut pos = match of {
+        Some(of) => part.units(of),
+        None => (nodes.iter())
+            .map(|n| auto.nodes.get(n).copied().unwrap_or_default())
+            .collect(),
+    };
     // Substations are wider than high: the lattice is given fewer columns and more rows, until the
     // page is about as wide as a screen.
-    let mut table = Table::new(grid, &pos, &edges);
+    let mut table = Table::new(&part, &pos);
     for _ in 0..4 {
         let stretch = (table.aspect() / ASPECT).sqrt();
         if (0.9..1.1).contains(&stretch) {
@@ -153,7 +256,7 @@ pub fn page(grid: &Grid) -> Option<Page> {
         for p in &mut pos {
             *p = (p.0 / stretch, p.1 * stretch);
         }
-        let next = Table::new(grid, &pos, &edges);
+        let next = Table::new(&part, &pos);
         if (next.aspect() / ASPECT).ln().abs() >= (table.aspect() / ASPECT).ln().abs() {
             break;
         }
@@ -171,9 +274,7 @@ pub fn page(grid: &Grid) -> Option<Page> {
     let level = |n: usize, p: Port| cell[n].1 + usize::from(!p.up);
     let mut upright: Vec<Channel> = (0..=widths.len()).map(|_| Channel::default()).collect();
     let mut via: HashMap<usize, (usize, usize)> = HashMap::new();
-    let mut order: Vec<usize> = (0..grid.edges.len())
-        .filter(|&e| grid.edges[e].source != grid.edges[e].target)
-        .collect();
+    let mut order = drawn.clone();
     let far = |e: &usize| {
         let (a, b) = (cell[grid.edges[*e].source], cell[grid.edges[*e].target]);
         a.0.abs_diff(b.0) + a.1.abs_diff(b.1)
@@ -234,7 +335,9 @@ pub fn page(grid: &Grid) -> Option<Page> {
         (corner_x(n), top[r] + (heights[r] - blocks[n].size.1) / 2.0)
     };
     // The frames first: everything else is on top.
-    for (n, node) in grid.nodes.iter().enumerate() {
+    let between: BTreeSet<&str> = drawn.iter().map(|&e| object(&grid.edges[e].id)).collect();
+    for &n in nodes {
+        let node = &grid.nodes[n];
         let (x, y) = corner(n);
         let (w, h) = blocks[n].size;
         let inside = grid
@@ -262,6 +365,7 @@ pub fn page(grid: &Grid) -> Option<Page> {
             contents(
                 grid,
                 n,
+                &between,
                 inside,
                 &blocks[n].layout,
                 at,
@@ -289,7 +393,7 @@ pub fn page(grid: &Grid) -> Option<Page> {
         points.extend([(end.0, yb), end]);
         points.dedup();
         items.push(Item {
-            id: Some(edge.id.split('#').next().unwrap_or(&edge.id).to_string()),
+            id: Some(object(&edge.id).to_string()),
             class: edge.class,
             label: edge.label.clone(),
             kv: edge.kv,
@@ -298,9 +402,12 @@ pub fn page(grid: &Grid) -> Option<Page> {
         });
     }
     let mut page = Page {
-        id: "auto".into(),
-        name: "Automatic".into(),
-        substations: substations(grid),
+        id: id.into(),
+        name: of.map_or("Automatic", |of| &of.name).into(),
+        substations: nodes
+            .iter()
+            .filter(|&n| grid.inside.get(n).is_some_and(|i| !i.items.is_empty()))
+            .count(),
         beside: true,
         symbol: SYMBOL,
         items,
@@ -367,7 +474,7 @@ fn drawn_out(grid: &Grid, inside: &Inside, ends: &[(usize, bool)]) -> Block {
         .collect();
     let item = |e: usize| {
         let id = grid.edges[e].id.as_str();
-        item_of.get(id.split('#').next().unwrap_or(id)).copied()
+        item_of.get(object(id)).copied()
     };
     let up: BTreeSet<usize> = (ends.iter().filter(|(_, up)| *up))
         .filter_map(|&(e, _)| item(e))
@@ -499,6 +606,7 @@ fn turn_over(inside: &Inside, layout: &mut Layout, up: &BTreeSet<usize>) -> BTre
 fn contents(
     grid: &Grid,
     n: usize,
+    between: &BTreeSet<&str>,
     inside: &Inside,
     layout: &Layout,
     at: impl Fn(&Point) -> Point,
@@ -550,12 +658,12 @@ fn contents(
         };
         // What reaches another substation is drawn between them: a line altogether, other
         // equipment as its symbol where it is, in the one its edge starts at.
-        let elsewhere = !it.far.is_empty()
+        let elsewhere = between.contains(it.id.as_str())
             && (matches!(it.class, "ACLineSegment" | "DCLineSegment")
                 || !grid
                     .edges
                     .iter()
-                    .any(|e| e.source == n && e.id.split('#').next().unwrap_or(&e.id) == it.id));
+                    .any(|e| e.source == n && object(&e.id) == it.id));
         if elsewhere || it.junction && drawn.contains(&i) {
             continue;
         }
@@ -602,7 +710,7 @@ mod tests {
             .join("../CGMES-Test-Configurations/v3.0")
             .join(dir);
         let set = crate::testing::validate(&crate::testing::collect(&dir));
-        let page = page(&set.grid).unwrap();
+        let page = page(&set.grid, "auto").unwrap();
         (set.grid, page)
     }
 
@@ -705,5 +813,49 @@ mod tests {
                 .filter(|it| it.class == "ACLineSegment")
                 .all(|it| it.start.is_some())
         );
+    }
+
+    #[test]
+    fn a_diagram_laid_out_has_its_substations_only_and_ends_the_lines_that_leave_it() {
+        let (mut grid, whole) = drawn(SVEDALA);
+        let half: BTreeMap<usize, Point> = (grid.auto.as_ref().unwrap().nodes.iter())
+            .filter(|(n, _)| *n % 2 == 0)
+            .map(|(n, p)| (*n, *p))
+            .collect();
+        let count = half.len();
+        grid.layouts.push(Layout {
+            id: "dl:half".into(),
+            nodes: half,
+            ..Default::default()
+        });
+        let page = page(&grid, "auto:dl:half").unwrap();
+        assert!(super::page(&grid, "auto:dl:none").is_none());
+        // As boxes, the same ones, and the same lines.
+        let boxes = schematic(&grid, "dl:half").unwrap();
+        assert!(
+            boxes
+                .nodes
+                .keys()
+                .eq(grid.layouts.last().unwrap().nodes.keys())
+        );
+        for (e, route) in &boxes.edges {
+            let (e, ends) = (&grid.edges[*e], [route[0], route[route.len() - 1]]);
+            assert_eq!(ends, [boxes.nodes[&e.source], boxes.nodes[&e.target]]);
+        }
+        let frames = page.items.iter().filter(|it| it.class == "Substation");
+        assert!(frames.clone().all(|it| it.substation.unwrap() % 2 == 0));
+        assert_eq!(frames.count(), count);
+        let lines = |page: &Page, whole: bool| {
+            (page.items.iter())
+                .filter(|it| it.class == "ACLineSegment" && (it.points.len() > 1) == whole)
+                .count()
+        };
+        let within = (grid.edges.iter())
+            .filter(|e| e.source % 2 == 0 && e.target % 2 == 0)
+            .count();
+        assert_eq!(lines(&page, true), within);
+        assert_eq!(boxes.edges.len(), within);
+        assert!(lines(&page, false) > 0);
+        assert_eq!(lines(&whole, false), 0);
     }
 }

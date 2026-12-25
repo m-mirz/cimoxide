@@ -46,7 +46,7 @@ export interface Reveal {
 const GRID_REQUEST = "cimoxide/grid";
 const SUBSTATION_REQUEST = "cimoxide/substation";
 /** What the webview may ask of the server: a diagram as drawn; the rest, editing inside a substation. */
-const REQUESTS = new Set(["cimoxide/page", "cimoxide/reroute", "cimoxide/diagram", "cimoxide/palette", "cimoxide/topology"]);
+const REQUESTS = new Set(["cimoxide/page", "cimoxide/schematic", "cimoxide/reroute", "cimoxide/diagram", "cimoxide/palette", "cimoxide/topology"]);
 
 /** One panel per model set, by directory. */
 const panels = new Map<string, GridPanel>();
@@ -132,7 +132,7 @@ class GridPanel {
 <title>Grid</title>
 </head>
 <body>
-<div id="bar"><button id="back" title="Back to the grid (Escape)">&larr; Grid</button><select id="layout" title="Layout"></select><label id="drawn" title="Substations drawn out, with their busbars, switches and equipment, instead of a box for each" style="display:none"><input type="checkbox">Detailed</label><select id="colour" title="Colour by" style="display:none"><option value="voltage">Voltage level</option><option value="state">State (SV)</option></select><select id="values" title="The SV's values beside what they describe: all, those that need attention (loaded from 80 %, 5 % off nominal), or none" style="display:none"><option value="exceptions">Values: exceptions</option><option value="all">Values: all</option><option value="off">Values: off</option></select><input id="search" type="search" placeholder="Find a substation"><span id="edit"></span></div>
+<div id="bar"><button id="back" title="Back to the grid (Escape)">&larr; Grid</button><select id="layout" title="Layout"></select><label id="drawn" title="Substations drawn out, with their busbars, switches and equipment, instead of a box for each" style="display:none"><input type="checkbox">Detailed</label><label id="relaid" title="What the diagram draws, laid out automatically instead of as it has it" style="display:none"><input type="checkbox">Auto layout</label><select id="colour" title="Colour by" style="display:none"><option value="voltage">Voltage level</option><option value="state">State (SV)</option></select><select id="values" title="The SV's values beside what they describe: all, those that need attention (loaded from 80 %, 5 % off nominal), or none" style="display:none"><option value="exceptions">Values: exceptions</option><option value="all">Values: all</option><option value="off">Values: off</option></select><input id="search" type="search" placeholder="Find a substation"><span id="edit"></span></div>
 <div id="palette" style="display:none"></div>
 <div id="main"><div id="stage"><div id="graph"></div><div id="page"></div><div id="info"></div></div></div>
 <div id="foot"><span id="legend"></span><span id="summary"></span><span id="help">?</span></div>

@@ -828,7 +828,7 @@ pub fn build_like(m: &Model<'_>, previous: Option<Grid>) -> Grid {
 }
 
 /// The automatic layout of schematic `s`.
-fn automatic(s: crate::schematic::Schematic) -> Layout {
+pub(crate) fn automatic(s: crate::schematic::Schematic) -> Layout {
     Layout {
         id: "auto".into(),
         name: "Automatic".into(),
@@ -1443,6 +1443,35 @@ impl Grid {
         }
     }
 
+    /// A layout of its nodes, as the view takes it: positions by node, routes by edge.
+    pub fn layout_json(&self, l: &Layout) -> Value {
+        let nodes: serde_json::Map<String, Value> = l
+            .nodes
+            .iter()
+            .map(|(&n, &(x, y))| (self.nodes[n].id.clone(), json!([x, y])))
+            .collect();
+        let edges: serde_json::Map<String, Value> = l
+            .edges
+            .iter()
+            .map(|(&e, ps)| {
+                (
+                    self.edges[e].id.clone(),
+                    json!(ps.iter().map(|&(x, y)| [x, y]).collect::<Vec<_>>()),
+                )
+            })
+            .collect();
+        let mut out = json!({ "id": l.id, "name": l.name, "kind": l.kind, "flipY": l.flip_y, "unit": l.unit, "nodes": nodes, "edges": edges });
+        if !l.tracks.is_empty() {
+            out["tracks"] = l
+                .tracks
+                .iter()
+                .map(|(&e, &t)| (self.edges[e].id.clone(), json!(t)))
+                .collect::<serde_json::Map<_, _>>()
+                .into();
+        }
+        out
+    }
+
     /// The view's data: nodes and edges, each with where it is written.
     pub fn json(&self, set: &impl Locations) -> Value {
         let location = |id: &str| set.location(id.split('#').next().unwrap_or(id));
@@ -1466,37 +1495,10 @@ impl Grid {
                 })
             })
             .collect();
-        let layout = |l: &Layout| {
-            let nodes: serde_json::Map<String, Value> = l
-                .nodes
-                .iter()
-                .map(|(&n, &(x, y))| (self.nodes[n].id.clone(), json!([x, y])))
-                .collect();
-            let edges: serde_json::Map<String, Value> = l
-                .edges
-                .iter()
-                .map(|(&e, ps)| {
-                    (
-                        self.edges[e].id.clone(),
-                        json!(ps.iter().map(|&(x, y)| [x, y]).collect::<Vec<_>>()),
-                    )
-                })
-                .collect();
-            let mut out = json!({ "id": l.id, "name": l.name, "kind": l.kind, "flipY": l.flip_y, "unit": l.unit, "nodes": nodes, "edges": edges });
-            if !l.tracks.is_empty() {
-                out["tracks"] = l
-                    .tracks
-                    .iter()
-                    .map(|(&e, &t)| (self.edges[e].id.clone(), json!(t)))
-                    .collect::<serde_json::Map<_, _>>()
-                    .into();
-            }
-            out
-        };
         json!({
             "files": set.files(),
             "nodes": nodes, "edges": edges, "elsewhere": self.elsewhere.json(),
-            "layouts": self.layouts.iter().map(layout).collect::<Vec<_>>(), "auto": self.auto.as_ref().map(layout),
+            "layouts": self.layouts.iter().map(|l| self.layout_json(l)).collect::<Vec<_>>(), "auto": self.auto.as_ref().map(|l| self.layout_json(l)),
         })
     }
 

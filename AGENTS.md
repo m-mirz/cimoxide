@@ -319,6 +319,8 @@ each style, and labels are chosen when the view comes to rest.
 `cimview::overview` lays such a page out itself, for the layout `auto`: single-line diagrams placed as the
 schematic has their substations, on its lattice stretched to a table, lines in channels between rows and
 columns. It is made from the `Grid` alone, when asked for, so validation does not pay for it (RealGrid: 1 s).
+`auto:<layout>` is the part of the grid a layout places, about where it has it; `cimoxide/schematic` the same with a
+box for each substation.
 
 Converting (`cimoxide/convert`, `src/convert.rs`; the extension's `src/convert.ts`) runs `cimimport` on a
 file, or on the CGMES 2.4.15 set a file is of, into the directory the client names, on a thread of its own as
