@@ -132,9 +132,20 @@ const REFERRERS: &str = "cimoxide/referrers";
 /// moved ([`cimview::grid::Grid::reroute_json`]): busbars and routes anew; `null` for no substation.
 const REROUTE: &str = "cimoxide/reroute";
 
-/// `cimoxide/diagram` `{ "uri", "substation", "layout", "existing"?, "name" }`: the edit writing
-/// a substation's layout as a DL diagram ([`edit::diagram`]): `{ "edit", "id" }`.
+/// `cimoxide/diagram` `{ "uri", "substation", "layout", "name" }`: the edit writing a substation's
+/// layout as a new DL diagram ([`edit::diagram`]): `{ "edit", "id" }`.
 const DIAGRAM: &str = "cimoxide/diagram";
+
+/// `cimoxide/newDiagram` `{ "uri", "name", "objects": [[id, name, points]] }`: the edit drawing
+/// these objects of the grid as a new DL diagram ([`edit::new_diagram`]): `{ "edit", "id" }`.
+const NEW_DIAGRAM: &str = "cimoxide/newDiagram";
+
+/// `cimoxide/changeDiagram` `{ "uri", "diagram", "moved": [[object, points]], "added": [[id, name,
+/// points]] }`: the edit moving objects of a DL diagram (as `cimoxide/page` names them) to new
+/// points and drawing more in it ([`edit::change_diagram`]): `{ "edit" }`.
+const CHANGE_DIAGRAM: &str = "cimoxide/changeDiagram";
+
+const NOT_VALIDATED: &str = "the model set has not been validated yet";
 
 /// `cimoxide/setFiles` `{ "files": [uri] }` (a notification): the files the
 /// user chose form one model set, taking them out of their directories' sets;
@@ -559,11 +570,7 @@ fn handle_request(state: &Shared, jobs: &Sender<SetKey>, req: Request) -> Respon
                 Some(Ok(edit)) => serde_json::to_value(edit),
                 Some(Err(e)) => return error(id, ErrorCode::RequestFailed, e),
                 None => {
-                    return error(
-                        id,
-                        ErrorCode::RequestFailed,
-                        "the model set has not been validated yet".into(),
-                    );
+                    return error(id, ErrorCode::RequestFailed, NOT_VALIDATED.into());
                 }
             }
         }
@@ -653,11 +660,7 @@ fn handle_request(state: &Shared, jobs: &Sender<SetKey>, req: Request) -> Respon
                 ),
                 Some(Err(e)) => return error(id, ErrorCode::RequestFailed, e),
                 None => {
-                    return error(
-                        id,
-                        ErrorCode::RequestFailed,
-                        "the model set has not been validated yet".into(),
-                    );
+                    return error(id, ErrorCode::RequestFailed, NOT_VALIDATED.into());
                 }
             }
         }
@@ -686,7 +689,6 @@ fn handle_request(state: &Shared, jobs: &Sender<SetKey>, req: Request) -> Respon
                 uri: Url,
                 substation: String,
                 layout: serde_json::Value,
-                existing: Option<String>,
                 name: String,
             }
             let p: Params = match serde_json::from_value(req.params) {
@@ -694,24 +696,54 @@ fn handle_request(state: &Shared, jobs: &Sender<SetKey>, req: Request) -> Respon
                 Err(e) => return error(id, ErrorCode::InvalidParams, e.to_string()),
             };
             match with_set_files(state, &p.uri, |set, files| {
-                edit::diagram(
-                    files,
-                    &set.grid,
-                    &p.substation,
-                    &p.layout,
-                    p.existing.as_deref(),
-                    &p.name,
-                )
+                edit::diagram(files, &set.grid, &p.substation, &p.layout, &p.name)
             }) {
                 Some(Ok((edit, diagram))) => Ok(serde_json::json!({ "edit": edit, "id": diagram })),
                 Some(Err(e)) => return error(id, ErrorCode::RequestFailed, e),
                 None => {
-                    return error(
-                        id,
-                        ErrorCode::RequestFailed,
-                        "the model set has not been validated yet".into(),
-                    );
+                    return error(id, ErrorCode::RequestFailed, NOT_VALIDATED.into());
                 }
+            }
+        }
+        NEW_DIAGRAM => {
+            #[derive(serde::Deserialize)]
+            struct Params {
+                uri: Url,
+                name: String,
+                objects: Vec<edit::Drawing>,
+            }
+            let p: Params = match serde_json::from_value(req.params) {
+                Ok(p) => p,
+                Err(e) => return error(id, ErrorCode::InvalidParams, e.to_string()),
+            };
+            let done = with_set_files(state, &p.uri, |_, files| {
+                edit::new_diagram(files, &p.name, &p.objects)
+            });
+            match done {
+                Some(Ok((edit, diagram))) => Ok(serde_json::json!({ "edit": edit, "id": diagram })),
+                Some(Err(e)) => return error(id, ErrorCode::RequestFailed, e),
+                None => return error(id, ErrorCode::RequestFailed, NOT_VALIDATED.into()),
+            }
+        }
+        CHANGE_DIAGRAM => {
+            #[derive(serde::Deserialize)]
+            struct Params {
+                uri: Url,
+                diagram: String,
+                moved: Vec<(String, Vec<(f64, f64)>)>,
+                added: Vec<edit::Drawing>,
+            }
+            let p: Params = match serde_json::from_value(req.params) {
+                Ok(p) => p,
+                Err(e) => return error(id, ErrorCode::InvalidParams, e.to_string()),
+            };
+            let done = with_set_files(state, &p.uri, |_, files| {
+                edit::change_diagram(files, &p.diagram, &p.moved, &p.added)
+            });
+            match done {
+                Some(Ok(edit)) => Ok(serde_json::json!({ "edit": edit })),
+                Some(Err(e)) => return error(id, ErrorCode::RequestFailed, e),
+                None => return error(id, ErrorCode::RequestFailed, NOT_VALIDATED.into()),
             }
         }
         REFERRERS => {
@@ -799,11 +831,7 @@ fn handle_request(state: &Shared, jobs: &Sender<SetKey>, req: Request) -> Respon
                 Some(Ok(edit)) => serde_json::to_value(edit),
                 Some(Err(e)) => return error(id, ErrorCode::RequestFailed, e),
                 None => {
-                    return error(
-                        id,
-                        ErrorCode::RequestFailed,
-                        "the model set has not been validated yet".into(),
-                    );
+                    return error(id, ErrorCode::RequestFailed, NOT_VALIDATED.into());
                 }
             }
         }
@@ -842,7 +870,7 @@ fn handle_request(state: &Shared, jobs: &Sender<SetKey>, req: Request) -> Respon
             Ok(set.map_or(serde_json::Value::Null, |s| {
                 let mut grid = s.grid.json(&*s);
                 grid["state"] = s.state.clone().unwrap_or_default();
-                grid["pages"] = (s.pages.iter())
+                grid["pages"] = (s.pages.iter().filter(|page| page.substations > 0))
                     .map(|p| (p.id.clone(), p.substations))
                     // The one laid out here, when asked for.
                     .chain([("auto".to_string(), cimview::overview::substations(&s.grid))])

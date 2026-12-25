@@ -324,6 +324,12 @@ columns. It is made from the `Grid` alone, when asked for, so validation does no
 `auto:<layout>` is the part of the grid a layout places, about where it has it; `cimoxide/schematic` the same with a
 box for each substation.
 
+Moving is worked out in the webview (`src/webview/move.ts`), for the page, the boxes and a substation alike:
+what ends at a moved item follows, by an item's `ends`, which the server takes from the terminals and not
+from where lines happen to meet. `cimoxide/changeDiagram` then changes the points of those diagram objects
+alone, so that a diagram made elsewhere keeps its IDs, names and exact positions. Only a substation laid out
+automatically has its wires routed anew, by `cimoxide/reroute`.
+
 Converting (`cimoxide/convert`, `src/convert.rs`; the extension's `src/convert.ts`) runs `cimimport` on a
 file, or on the CGMES 2.4.15 set a file is of, into the directory the client names, on a thread of its own as
 a large grid takes seconds. Files already there come back as `exist` with nothing written, for the client to

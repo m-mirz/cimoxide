@@ -327,7 +327,9 @@ pub fn page(grid: &Grid, id: &str) -> Option<Page> {
     }
     let (top, channel_y) = offsets(&heights, &across);
 
-    let mut items = Vec::new();
+    let mut items: Vec<Item> = Vec::new();
+    // Where nodes that no substation holds are drawn, among the items.
+    let mut points_at: HashMap<usize, usize> = HashMap::new();
     let mut terminals: HashMap<String, Vec<String>> = HashMap::new();
     let mut joins: HashMap<String, String> = HashMap::new();
     let corner = |n: usize| {
@@ -351,6 +353,9 @@ pub fn page(grid: &Grid, id: &str) -> Option<Page> {
             _ if w > 0.0 => vec![(x, y), (x + w, y)],
             _ => vec![(x, y)],
         };
+        if inside.is_none() {
+            points_at.insert(n, items.len());
+        }
         items.push(Item {
             id: Some(node.id.clone()),
             class: node.kind,
@@ -425,6 +430,16 @@ pub fn page(grid: &Grid, id: &str) -> Option<Page> {
         },
         |t| joins.get(t).map(String::as_str),
     );
+    // The lines are last, in this order.
+    let first = page.items.len() - order.len();
+    for (line, &e) in page.items[first..].iter_mut().zip(&order) {
+        let edge = &grid.edges[e];
+        for (end, n) in line.ends.iter_mut().zip([edge.source, edge.target]) {
+            if let Some(&i) = points_at.get(&n) {
+                *end = Some(i);
+            }
+        }
+    }
     Some(page)
 }
 

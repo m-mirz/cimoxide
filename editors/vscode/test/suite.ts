@@ -230,10 +230,26 @@ test("a substation's layout is saved as a diagram, through the server", async ()
   assert.ok(anvers, "no substation Anvers");
   const inside = await api.request<{ auto: unknown }>("cimoxide/substation", { uri: eq.toString(), id: anvers.id });
   const saved = await api.request<{ edit: Parameters<typeof applyChanges>[0]; id: string }>("cimoxide/diagram", {
-    uri: eq.toString(), substation: anvers.id, layout: inside.auto, existing: null, name: "Anvers single-line",
+    uri: eq.toString(), substation: anvers.id, layout: inside.auto, name: "Anvers single-line",
   });
   assert.ok(Object.keys(saved.edit.changes).every((u) => u.includes("_DL_")), "into the set's DL file");
   assert.ok(saved.id.startsWith("_"));
+});
+
+test("what is moved on the grid is written into its diagram, or as a new one, through the server", async () => {
+  type Edit = { changes: Record<string, { newText: string }[]> };
+  const uri = eq.toString();
+  const grid = await api.request<{ pages: Record<string, unknown> }>("cimoxide/grid", { uri });
+  const id = Object.keys(grid.pages).find((p) => p.startsWith("dl:"));
+  assert.ok(id, "no diagram drawn as it is");
+  const page = await api.request<{ items: { id?: string; object?: string; points: [number, number][] }[] }>("cimoxide/page", { uri, id });
+  const it = page.items.find((i) => i.object && i.id && i.points.length === 1);
+  assert.ok(it, "nothing to move");
+  const [x, y] = it.points[0];
+  const moved = await api.request<{ edit: Edit }>("cimoxide/changeDiagram", { uri, diagram: id.slice(3), moved: [[it.object, [[x + 5, y]]]], added: [] });
+  assert.deepStrictEqual(Object.values(moved.edit.changes).map((es) => es.length), [1], "its x alone");
+  const made = await api.request<{ edit: Edit; id: string }>("cimoxide/newDiagram", { uri, name: "Mine", objects: [[it.id, "It", it.points]] });
+  assert.ok(Object.values(made.edit.changes)[0][0].newText.includes("Mine") && made.id.startsWith("_"));
 });
 
 test("the grid comes with the state the set's SV publishes", async () => {

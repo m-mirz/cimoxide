@@ -164,31 +164,81 @@ fn add_wired(
     }))
 }
 
-/// Substation `substation`'s layout `layout` (positions in the diagram's coordinates) written as
-/// a DL diagram: into `existing`, else as a new diagram `name` in the set's DL file, else in a new
-/// DL file beside the EQ file defining the substation. The edit, and the diagram's mRID.
+/// Substation `substation`'s layout `layout` (positions in pixels) written as a new DL diagram
+/// `name`. The edit, and the diagram's mRID.
 pub fn diagram(
     files: &[File],
     grid: &cimview::grid::Grid,
     substation: &str,
     layout: &serde_json::Value,
-    existing: Option<&str>,
     name: &str,
 ) -> Result<(WorkspaceEdit, String), String> {
     let inside = grid
         .inside_of(substation)
         .ok_or_else(|| format!("no substation `{substation}`"))?;
     let l = inside.layout_from_json(layout);
-    let objects: Vec<cimview::edit::Drawn> = cimview::single_line::diagram_objects(inside, &l)
-        .into_iter()
-        .filter(|(m, _, _)| {
-            existing.is_none()
-                || !inside
-                    .items
-                    .iter()
-                    .any(|it| it.id == *m && !it.far.is_empty())
-        })
+    let objects = cimview::single_line::diagram_objects(inside, &l);
+    write_new(files, &objects, name, substation)
+}
+
+/// An object to draw: its mRID, its name in the diagram, and its points.
+pub type Drawing = (String, String, Vec<(f64, f64)>);
+
+/// Objects `(mRID, name, points)` drawn as a new DL diagram `name`, of the whole grid or a part of
+/// it; what the set no longer has is left out. The edit, and the diagram's mRID.
+pub fn new_diagram(
+    files: &[File],
+    name: &str,
+    objects: &[Drawing],
+) -> Result<(WorkspaceEdit, String), String> {
+    let objects = there(files, objects);
+    let like = objects.first().map_or("", |o| o.0);
+    write_new(files, &objects, name, like)
+}
+
+/// The DL diagram `diagram` changed: its objects `moved` elsewhere
+/// ([`cimview::edit::move_points`]), and `added` drawn in it too. The rest of it stays as written.
+pub fn change_diagram(
+    files: &[File],
+    diagram: &str,
+    moved: &[(String, Vec<(f64, f64)>)],
+    added: &[Drawing],
+) -> Result<WorkspaceEdit, String> {
+    let moved: Vec<(&str, Vec<(f64, f64)>)> = (moved.iter())
+        .map(|(object, points)| (object.as_str(), points.clone()))
         .collect();
+    let mut edits = cimview::edit::move_points(files, &moved, &mut random)?;
+    let added = there(files, added);
+    if !added.is_empty() {
+        let more = cimview::edit::diagram(files, "", Some(diagram), "", &added, &mut random)?;
+        for (file, more) in more.edits {
+            match edits.iter_mut().find(|(n, _)| *n == file) {
+                Some((_, es)) => es.extend(more),
+                None => edits.push((file, more)),
+            }
+        }
+    }
+    Ok(workspace(edits))
+}
+
+/// Those of `objects` the set still has.
+fn there<'o>(files: &[File], objects: &'o [Drawing]) -> Vec<cimview::edit::Drawn<'o>> {
+    let elements = files.iter().flat_map(|f| &f.index.elements);
+    let ids: HashSet<&str> = elements.map(|e| e.mrid.as_str()).collect();
+    (objects.iter())
+        .filter(|(id, _, _)| ids.contains(id.as_str()))
+        .map(|(id, label, points)| (id.as_str(), label.as_str(), points.clone()))
+        .collect()
+}
+
+/// `objects` written as a new diagram `name` in the set's DL file, else in a new DL file beside the
+/// EQ file defining the object `like`.
+fn write_new(
+    files: &[File],
+    objects: &[cimview::edit::Drawn],
+    name: &str,
+    like: &str,
+) -> Result<(WorkspaceEdit, String), String> {
     if objects.is_empty() {
         return Err("nothing to draw".into());
     }
@@ -200,23 +250,22 @@ pub fn diagram(
         head.contains(what)
     };
     let dl = files.iter().find(|f| says(f.text, "DiagramLayout"));
-    if existing.is_some() || dl.is_some() {
-        let into = dl.map_or("", |f| f.name);
-        let written = cimview::edit::diagram(files, into, existing, name, &objects, &mut random)?;
+    if let Some(into) = dl {
+        let written = cimview::edit::diagram(files, into.name, None, name, objects, &mut random)?;
         return Ok((workspace(written.edits), written.id));
     }
-    // A new DL file, beside the EQ file defining the substation.
-    let like = files
+    // A new DL file, beside that EQ file.
+    let source = files
         .iter()
         .find(|f| {
             f.index
                 .elements
                 .iter()
-                .any(|e| e.mrid == substation && e.id_kind == Some(cimview::index::IdKind::Id))
+                .any(|e| e.mrid == like && e.id_kind == Some(cimview::index::IdKind::Id))
         })
-        .ok_or_else(|| format!("no file defines `{substation}`"))?;
-    let text = cimview::edit::companion(like, "DL", &cimview::edit::uuid(random()))?;
-    let url = Url::parse(like.name).map_err(|e| e.to_string())?;
+        .ok_or_else(|| format!("no file defines `{like}`"))?;
+    let text = cimview::edit::companion(source, "DL", &cimview::edit::uuid(random()))?;
+    let url = Url::parse(source.name).map_err(|e| e.to_string())?;
     let path = url.to_file_path().map_err(|_| "not a file".to_string())?;
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("model");
     let base = if stem.contains("_EQ") {
@@ -247,7 +296,7 @@ pub fn diagram(
         new_url.as_str(),
         None,
         name,
-        &objects,
+        objects,
         &mut random,
     )?;
     let edits: Vec<cimview::text::TextEdit> =
@@ -395,12 +444,51 @@ mod tests {
     }
 
     #[test]
+    fn a_diagram_changed_keeps_the_rest_as_written() {
+        with(&micro_grid(true), |files, _, grid| {
+            let (_, inside) = anvers(grid);
+            let elements = || files.iter().flat_map(|f| &f.index.elements);
+            let names = |e: &cimview::index::Element, key: &str| {
+                let f = e.fields.iter().find(|f| f.key() == key)?;
+                Some(f.resource.as_ref()?.0.clone())
+            };
+            let load = (inside.items.iter())
+                .find(|it| it.class == "ConformLoad")
+                .unwrap();
+            let object = elements()
+                .find(|e| names(e, "DiagramObject.IdentifiedObject").as_ref() == Some(&load.id))
+                .unwrap();
+            let diagram = names(object, "DiagramObject.Diagram").unwrap();
+            let moved = [(object.mrid.clone(), vec![(1.0, 2.0)])];
+            let change = |added: &[Drawing]| {
+                let edit = change_diagram(files, &diagram, &moved, added).unwrap();
+                let changes = edit.changes.unwrap();
+                assert_eq!(changes.len(), 1, "the DL file alone");
+                changes.into_values().next().unwrap()
+            };
+            let edits = change(&[]);
+            let texts: Vec<&str> = edits.iter().map(|e| e.new_text.as_str()).collect();
+            assert_eq!(texts, ["1", "2"]);
+            // What the set has not is not drawn.
+            let gone = ("_gone".to_string(), String::new(), vec![(0.0, 0.0)]);
+            let new = (
+                inside.groups[0].id.clone(),
+                "New".to_string(),
+                vec![(3.0, 4.0)],
+            );
+            let edits = change(&[gone, new]);
+            assert_eq!(edits.len(), 3);
+            assert!(edits[2].new_text.contains("New") && !edits[2].new_text.contains("_gone"));
+        });
+    }
+
+    #[test]
     fn a_layout_without_a_dl_file_goes_into_a_new_one() {
         with(&micro_grid(false), |files, _, grid| {
             let (substation, inside) = anvers(grid);
             let auto = inside.layout_json(&cimview::single_line::single_line(inside));
             let (edit, id) =
-                diagram(files, grid, &substation, &auto, None, "Anvers single-line").unwrap();
+                diagram(files, grid, &substation, &auto, "Anvers single-line").unwrap();
             assert!(id.starts_with('_'));
             let Some(DocumentChanges::Operations(ops)) = edit.document_changes else {
                 panic!("operations")
@@ -424,6 +512,12 @@ mod tests {
             assert!(
                 text.new_text.contains("Anvers single-line")
                     && text.new_text.contains("DiagramLayout")
+            );
+            let count = |what: &str| text.new_text.matches(what).count();
+            assert_eq!(
+                count("<cim:IdentifiedObject.name>"),
+                count("<cim:DiagramObject rdf:ID") + count("<cim:Diagram rdf:ID"),
+                "a name on each"
             );
         });
     }

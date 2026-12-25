@@ -7,7 +7,8 @@ import cytoscape, { Core, ElementDefinition, NodeSingular, EdgeSingular } from "
 import { drawnSymbol, Symbol, symbolSvg } from "../symbols";
 import { messageOf, plural } from "../text";
 import { keepDecluttered } from "./declutter";
-import { Page, PageItem, PageView } from "./page";
+import { follow, Piece, together } from "./move";
+import { Page, PageItem, PageView, pieces, slack } from "./page";
 import { panFromNodes, panWithOtherButtons } from "./pan";
 import { cytoscapeWheel, zoomOf, zoomSpeeds } from "./wheel";
 
@@ -822,6 +823,7 @@ function open(target: NodeSingular | EdgeSingular): void {
 
 /** Show what substation `id` holds; the extension answers with an `inside` message. */
 function enter(id: string): void {
+  if (unsaved()) return;
   if (!inside && cy) {
     gridView = { zoom: cy.zoom(), pan: { ...cy.pan() }, selected: id };
   }
@@ -829,7 +831,7 @@ function enter(id: string): void {
 }
 
 function leave(): void {
-  if (!inside) return;
+  if (!inside || unsaved()) return;
   vscode.postMessage({ type: "leave" });
   left();
 }
@@ -931,10 +933,8 @@ function place(
   }
   const bottom = Math.max(0, ...[...nodes.values()].map((p) => p.y)) + 80;
   missing.forEach((id, i) => nodes.set(id, { x: (i % 20) * 50, y: bottom + Math.floor(i / 20) * 50 }));
-  const back = (p: Point): [number, number] => {
-    const y = p.y / scale + minY;
-    return [p.x / scale + minX, l.flipY ? -y : y];
-  };
+  const [east, down] = [project([1, 0]).x, project([0, 1]).y];
+  const back = (p: Point): [number, number] => [(p.x / scale + minX) / east, (p.y / scale + minY) / down];
   return { nodes, routes, scale, back, to: screen };
 }
 
@@ -1021,7 +1021,8 @@ function arrange(): void {
     edges: Object.fromEntries([...routes].map(([id, ps]) => [id, ps.map(pair)])),
     sizes: Object.fromEntries(Object.entries(layout.sizes ?? {}).map(([id, [w, h]]) => [id, [w * scale, h * scale]])),
   };
-  current = inside && layout.kind === "diagram" ? { screen, from: layout, back, to, scale } : undefined;
+  current = inside && layout.kind !== "diagram" ? undefined : { screen, from: layout, back, to, scale };
+  base = screen;
   // Drawn as laid out: busbars as long as the layout makes them, labels beside the bays' columns.
   paint(screen, routed, !!layout.unit);
   if (layout.unit) cy.fit(undefined, 30);
@@ -1197,6 +1198,11 @@ const pageView = new PageView(pageBox, {
     if (it.class === "Substation" && it.substation) enter(it.substation);
     else if (it.location) vscode.postMessage({ type: "open", location: it.location });
   },
+  moved() {
+    changed = true;
+    failed = "";
+    toolbar();
+  },
   hover(it, x, y) {
     if (!it?.label) {
       hoverBox.style.display = "none";
@@ -1235,9 +1241,10 @@ async function showPage(): Promise<void> {
   const relay = relaidBox.firstElementChild as HTMLInputElement;
   relaidBox.style.display = layouts.length ? "" : "none";
   relay.checked = automatic || relaid[sceneKey()];
-  relay.disabled = automatic;
+  relay.disabled = automatic || editing;
   pageBox.style.display = id ? "block" : "none";
   shownPage = id;
+  toolbar();
   if (!inside) (document.getElementById("search") as HTMLInputElement).placeholder = id ? "Find anything drawn" : "Find a substation";
   if (!id) return;
   const page = await ask<Page | null>("cimoxide/page", { id });
@@ -1353,7 +1360,9 @@ function hover(el: NodeSingular | EdgeSingular | undefined): void {
 window.addEventListener("keydown", (e) => {
   const typing = document.activeElement instanceof HTMLElement && document.activeElement.closest("input, select, textarea");
   if (e.key === "Escape" && !typing) {
-    if (editing) stopEditing(true);
+    if (editing) {
+      if (!unsaved()) stopEditing(true);
+    }
     else leave();
   }
 });
@@ -1385,13 +1394,21 @@ window.addEventListener("message", (e) => {
   const previous = cy ? shown() : undefined;
   if (e.data?.type === "grid") {
     grid = e.data.grid as Grid;
-    schematics.clear();
     // Behind a substation, the grid is drawn on the way back.
-    if (!inside) draw(previous);
+    if (!inside) {
+      // Saved as a new diagram, which the set now has: that one.
+      const saved = redraw && grid.layouts.some((l) => l.id === chosen.grid);
+      if (saved) redraw = false;
+      const kept = changed && !shownPage && current ? placed() : undefined;
+      if (!kept) schematics.clear();
+      const before = cy;
+      draw(saved ? undefined : previous);
+      if (kept && cy !== before) void keep(kept);
+    } else schematics.clear();
   } else if (e.data?.type === "inside") {
     // `null`: the substation is gone from the set.
     inside = (e.data.inside as Inside | null) ?? undefined;
-    if (!inside) stopEditing(false);
+    if (previous?.kind !== "inside" || previous.id !== inside?.id) stopEditing(false);
     // Saved, drawn anew: on the diagram it was saved as.
     const saved = redraw;
     redraw = false;
@@ -1425,16 +1442,19 @@ function select(id: string): void {
   const near = el.isEdge() ? el.union(el.connectedNodes()) : (el as NodeSingular).closedNeighborhood();
   cy.animate({ fit: { eles: near, padding: 80 } }, { duration: 200 });
 }
-// Arranging a substation: items moved, the routes following, and the layout saved as a DL diagram,
-// both asked of the language server through the extension. What the substation holds is edited in
-// the CIM Model view.
+// Editing the layout: items moved, the wires and lines following, and saved as a DL diagram. Inside
+// a substation laid out automatically the language server routes the wires anew; elsewhere they only
+// follow what was moved (move.ts), so that a diagram stays as drawn but for that.
+// What the grid holds is edited in the CIM Model view.
 
-/** The layout shown inside a substation, on the screen; the one it came from; and the way back. */
+/** The layout shown, on the screen; the one it came from; and the way there and back. */
 let current: { screen: Layout; from: Layout; back: (p: Point) => [number, number]; to: (p: [number, number]) => Point; scale: number } | undefined;
+/** The same as it was before anything was moved. */
+let base: Layout | undefined;
 let editing = false;
 /** An item moved since editing began. */
 let changed = false;
-/** Draw anew with the next substation the extension sends. */
+/** Draw anew with the next substation, or grid, the extension sends. */
 let redraw = false;
 let busy = false;
 let failed = "";
@@ -1462,43 +1482,163 @@ function button(label: string, run: () => void, title = ""): HTMLButtonElement {
   return b;
 }
 
-/** The editing controls in the bar, as things are now. */
+/** Whether saving changes the diagram shown, or makes a new one. */
+const savesInto = () => (shownPage ? shownPage.startsWith("dl:") : !!diagramOf(current?.from));
+
+/** The editing controls in the bar, as things are now; what is drawn is not switched while editing. */
 function toolbar(): void {
   const bar = document.getElementById("edit") as HTMLElement;
   bar.replaceChildren();
-  if (!inside) return;
+  (document.getElementById("layout") as HTMLSelectElement).disabled = editing;
+  (drawnBox.firstElementChild as HTMLInputElement).disabled = editing;
+  if (!inside && !grid) return;
+  (relaidBox.firstElementChild as HTMLInputElement).disabled = editing || choice(scene().layouts) === "auto";
   if (!editing) {
-    const edit = button("Edit layout", startEditing, "Move items, and save the layout as a diagram");
-    edit.disabled = !current;
+    const edit = button("Edit layout", () => void startEditing(), "Move items, and save the layout as a diagram");
+    edit.disabled = !current && !shownPage;
     bar.append(edit);
     return;
   }
-  bar.append(button("Save as diagram", () => void saveDiagram()), button(changed ? "Discard" : "Done", () => stopEditing(true)));
+  const into = savesInto();
+  const save = button(into ? "Save" : "Save as diagram", () => void saveLayout(), into ? "Write what was moved into this diagram" : "Write the layout as a new diagram");
+  save.disabled = busy || (into && !changed && !(inside && undrawn(inside).length));
+  bar.append(save, button(changed ? "Discard" : "Done", () => stopEditing(true)));
   const hint = document.createElement("span");
   hint.className = failed ? "failed" : "hint";
-  hint.textContent = failed ? `Not edited: ${failed}` : "Drag to move.";
+  hint.textContent = failed || (shownPage ? "Drag to move; Shift and drag to select several." : "Drag to move.");
   bar.append(hint);
 }
 
-function startEditing(): void {
+async function startEditing(): Promise<void> {
   editing = true;
-  cy?.autoungrabify(false);
   failed = "";
   toolbar();
+  if (shownPage) {
+    pageView.edit(true);
+    return;
+  }
+  const core = cy;
+  // Only what the diagram draws can be moved in it; a line, only on the page that has all of it.
+  const page = savesInto() ? await ask<Page | null>("cimoxide/page", { id: current?.from.id }).catch(() => null) : null;
+  if (cy !== core || !editing) return;
+  const drawn = page && new Set(page.items.flatMap((it) => [it.substation, it.id]));
+  const still = new Set(inside?.items.filter((it) => it.far.length).map((it) => it.id));
+  core?.nodes().forEach((n) => void (!drawn || inside || drawn.has(n.id()) ? n.grabify() : n.ungrabify()));
+  if (drawn) core?.nodes().filter((n) => still.has(n.id())).ungrabify();
+  core?.autoungrabify(false);
 }
 
 function stopEditing(rearrange: boolean): void {
   const moved = changed;
+  done();
+  if (moved) pageView.settled(true);
+  if (rearrange && moved) {
+    if (shownPage) void showPage();
+    else arrange();
+  }
+}
+
+/** Editing is over: saved, or given up. */
+function done(): void {
   editing = false;
-  cy?.autoungrabify(true);
   changed = false;
   failed = "";
-  if (rearrange && moved) arrange();
+  cy?.autoungrabify(true);
+  pageView.edit(false);
   toolbar();
 }
 
-/** An item moved: snapped to the grid, and the routes follow. */
+/** Whether something is moved and not saved, which leaving what is drawn would lose; says so. */
+function unsaved(): boolean {
+  if (!editing || !changed) return false;
+  failed = "Save or discard the moves first.";
+  toolbar();
+  return true;
+}
+
+/** The scene as pieces to move, by the layout as it was: its items, then its wires or lines. */
+function scenePieces(was: Layout): { ids: string[]; pieces: Piece[] } {
+  const point = ([x, y]: [number, number]): Point => ({ x, y });
+  const { ids, pairs, routed } = scene();
+  const placed = ids.filter((id) => was.nodes[id]);
+  const at = new Map(placed.map((id, i) => [id, i]));
+  const bus = new Map(inside?.links.map((l) => [l.source, l.target]));
+  const items = new Map(inside?.items.map((it) => [it.id, it]));
+  const out = placed.map((id): Piece => {
+    const [x, y] = was.nodes[id];
+    const [w, h] = was.sizes?.[id] ?? [0, 0];
+    const it = items.get(id);
+    const points = !w && !h ? [{ x, y }] : h > w ? [{ x, y: y - h / 2 }, { x, y: y + h / 2 }] : [{ x: x - w / 2, y }, { x: x + w / 2, y }];
+    const section = it?.class === "BusbarSection";
+    return { points, bar: section || !!it?.junction, wire: false, node: section ? bus.get(id) : undefined };
+  });
+  const lines: string[] = [];
+  routed.forEach(({ key }, k) => {
+    const points = was.edges[key]?.map(point) ?? [];
+    const ends = pairs[k].map((id) => at.get(id));
+    if (points.length < 2 || ends[0] === undefined || ends[1] === undefined) return;
+    // The route may run from the target's end.
+    const far = (p: Point, i: number) => Math.min(...out[i].points.map((q) => Math.hypot(p.x - q.x, p.y - q.y)));
+    const [first, last] = [points[0], points[points.length - 1]];
+    const along = far(first, ends[0]) + far(last, ends[1]) <= far(last, ends[0]) + far(first, ends[1]);
+    lines.push(key);
+    out.push({ points, bar: false, wire: !!inside, ends: along ? [ends[0], ends[1]] : [ends[1], ends[0]] });
+  });
+  return { ids: [...placed, ...lines], pieces: out };
+}
+
+/** How far each item is from where the layout had it. */
+function shifts(was: Layout): Map<string, Point> {
+  const out = new Map<string, Point>();
+  const core = cy as Core;
+  for (const [id, [x, y]] of Object.entries(was.nodes)) {
+    const n = core.getElementById(id);
+    if (n.empty()) continue;
+    const p = n.position();
+    // A little aside is not: what is in a row stays in it.
+    const d = [p.x - x, p.y - y].map((v) => (Math.abs(v) * core.zoom() < 6 ? 0 : v));
+    if (d[0] || d[1]) out.set(id, { x: d[0], y: d[1] });
+  }
+  return out;
+}
+
+/** Items moved: what ends at them follows, from where it was. */
+function followed(): void {
+  if (!cy || !current || !base) return;
+  const was = base;
+  const { ids, pieces: all } = scenePieces(was);
+  const moved = shifts(was);
+  const by = new Map<number, Point>();
+  ids.forEach((id, i) => {
+    const d = moved.get(id);
+    // A busbar and its node are one.
+    if (d) for (const k of inside ? together(all, ids, [i], Infinity) : [i]) by.set(k, d);
+  });
+  const nodes = { ...was.nodes };
+  for (const [i, d] of by) nodes[ids[i]] = [was.nodes[ids[i]][0] + d.x, was.nodes[ids[i]][1] + d.y];
+  const edges = { ...was.edges };
+  for (const [i, points] of follow(all, by, 0.5, { slide: !!inside, bend: !!inside || !savesInto() })) {
+    if (all[i].ends) edges[ids[i]] = points.map((p) => [p.x, p.y]);
+  }
+  current = { ...current, screen: { ...was, nodes, edges } };
+  changed = by.size > 0;
+  failed = "";
+  paint(current.screen, scene().routed, !!was.unit, true);
+  toolbar();
+}
+
+/** The equipment of a substation that the diagram shown does not draw yet: added since. */
+function undrawn(s: Inside): Inside["items"] {
+  const { from } = current ?? {};
+  return from ? s.items.filter((it) => !from.nodes[it.id] && !it.junction && !it.far.length && it.class !== "BusbarSection") : [];
+}
+
+/** An item moved: the wires and lines follow; in an automatic layout, snapped to its grid. */
 async function moved(node: NodeSingular): Promise<void> {
+  if (!inside || savesInto()) {
+    followed();
+    return;
+  }
   const snap = (v: number, step: number) => Math.round(v / step) * step;
   node.union(node.descendants()).forEach((n) => {
     if (n.data("kind") === "group") return;
@@ -1514,14 +1654,15 @@ function placed(): Map<string, [number, number]> {
   return new Map(Object.entries(screen.nodes).map(([id, [x, y]]) => [id, back({ x, y })]));
 }
 
-/** Puts the items still there back where they were, after the substation was drawn anew. */
+/** Puts the items still there back where they were, after the scene was drawn anew. */
 async function keep(was: Map<string, [number, number]>): Promise<void> {
   if (!cy || !current) return;
   for (const [id, p] of was) {
     const n = cy.getElementById(id);
     if (n.nonempty()) n.position(current.to(p));
   }
-  await reroute();
+  if (inside && !savesInto()) await reroute();
+  else followed();
 }
 
 /** The routes anew, for where the items are now. */
@@ -1541,7 +1682,7 @@ async function reroute(): Promise<void> {
     paint(current.screen, links(), true, true);
     toolbar();
   } catch (e) {
-    failed = messageOf(e);
+    failed = `Not moved: ${messageOf(e)}`;
     toolbar();
   }
 }
@@ -1549,34 +1690,123 @@ async function reroute(): Promise<void> {
 /** The DL diagram a layout is, by its mRID. */
 const diagramOf = (l: Layout | undefined) => (l?.id.startsWith("dl:") ? l.id.slice(3) : null);
 
-/** The layout edited, saved as a DL diagram: into the diagram shown, else as a new one. */
-async function saveDiagram(): Promise<void> {
-  if (!inside || !current) return;
-  const { screen, from, back, scale } = current;
-  const at = ([x, y]: [number, number]) => back({ x, y });
-  const layout = {
-    ...from,
-    nodes: Object.fromEntries(Object.entries(screen.nodes).map(([id, p]) => [id, at(p)])),
-    edges: Object.fromEntries(Object.entries(screen.edges).map(([id, ps]) => [id, ps.map(at)])),
-    sizes: Object.fromEntries(Object.entries(screen.sizes ?? {}).map(([id, [w, h]]) => [id, [w / scale, h / scale]])),
-  };
-  const existing = diagramOf(from);
+/** Saves the layout edited. */
+async function saveLayout(): Promise<void> {
   busy = true;
   failed = "";
   toolbar();
   try {
-    const done = await ask<{ id: string }>("cimoxide/diagram", { substation: inside.id, layout, existing, name: `${inside.label} single-line` });
-    chosen.inside = `dl:${done.id}`;
-    relaid.inside = false;
-    editing = false;
-    changed = false;
-    redraw = true;
+    if (inside) await saveInside();
+    else if (shownPage) await savePage();
+    else await saveBoxes();
+    busy = false;
+    done();
   } catch (e) {
-    failed = messageOf(e);
+    failed = `Not saved: ${messageOf(e)}`;
   } finally {
     busy = false;
     toolbar();
   }
+}
+
+/** A substation's layout: into the diagram shown, else as a new one. */
+async function saveInside(): Promise<void> {
+  if (!inside || !current) return;
+  const { screen, from, back, scale } = current;
+  if (savesInto()) {
+    // With what was added to the substation since the diagram was drawn, its wires and its nodes.
+    const drawn = new Set(Object.keys(from.nodes));
+    const at = (id: string) => back({ x: screen.nodes[id][0], y: screen.nodes[id][1] });
+    const added: Drawing[] = [];
+    for (const it of undrawn(inside)) {
+      added.push([it.id, it.label, [at(it.id)]]);
+      for (const l of inside.links.filter((l) => l.source === it.id)) {
+        const node = inside.items.find((x) => x.id === l.target);
+        if (node && !drawn.has(node.id)) added.push([node.id, node.label, [at(node.id)]]);
+        drawn.add(l.target);
+        added.push([l.id, "", [at(it.id), at(l.target)]]);
+      }
+    }
+    await changeDiagram(from.id, (it) => it.id, { slide: true }, added);
+    chosen.inside = from.id;
+  } else {
+    const layout = {
+      ...from,
+      nodes: Object.fromEntries(Object.entries(screen.nodes).map(([id, [x, y]]) => [id, back({ x, y })])),
+      edges: Object.fromEntries(Object.entries(screen.edges).map(([id, ps]) => [id, ps.map(([x, y]) => back({ x, y }))])),
+      sizes: Object.fromEntries(Object.entries(screen.sizes ?? {}).map(([id, [w, h]]) => [id, [w / scale, h / scale]])),
+    };
+    const { id } = await ask<{ id: string }>("cimoxide/diagram", { substation: inside.id, layout, name: `${inside.label} single-line` });
+    chosen.inside = `dl:${id}`;
+  }
+  relaid.inside = false;
+  redraw = true;
+}
+
+/** Writes into diagram `id` what was moved in the scene: what it draws of `of` an item goes along,
+ * and what ends there follows as it does here; and `added`. */
+async function changeDiagram(id: string, of: (it: PageItem) => string | undefined, how: { slide?: boolean; bend?: boolean }, added: Drawing[] = []): Promise<void> {
+  const page = await ask<Page | null>("cimoxide/page", { id });
+  if (!page || !current || !base) throw new Error("the diagram is gone");
+  const { screen, scale } = current;
+  const by = new Map<number, Point>();
+  page.items.forEach((it, i) => {
+    const item = of(it) ?? "";
+    const [was, now] = [base?.nodes[item], screen.nodes[item]];
+    if (was && now && (was[0] !== now[0] || was[1] !== now[1])) by.set(i, { x: (now[0] - was[0]) / scale, y: (now[1] - was[1]) / scale });
+  });
+  const y = page.flipY ? -1 : 1;
+  const moved = [...follow(pieces(page), by, slack(page), how)].map(([i, points]) => [page.items[i].object, points.map((p) => [p.x, y * p.y])]);
+  await ask("cimoxide/changeDiagram", { diagram: id.slice(3), moved, added });
+}
+
+/** The page shown: what was moved into its diagram, or all of one laid out here as a new diagram. */
+async function savePage(): Promise<void> {
+  const items = pageView.items();
+  if (savesInto()) {
+    await ask("cimoxide/changeDiagram", { diagram: shownPage?.slice(3), added: [], moved: items.filter((i) => i.moved).map((i) => [i.it.object, i.points]) });
+    // The boxes behind it are drawn anew where they now are.
+    chosen.grid = choice(grid?.layouts ?? []);
+    redraw = true;
+  } else {
+    // A wire is named by its equipment, which has the name.
+    await newDiagram(items.filter((i) => i.it.id).map((i) => [i.it.id as string, /Terminal$/.test(i.it.class) ? "" : i.it.label, i.points]));
+    asDrawn = true;
+  }
+  pageView.settled();
+}
+
+/** The grid's boxes: what the diagram shown draws of those moved goes along; or a new diagram of boxes. */
+async function saveBoxes(): Promise<void> {
+  if (!grid || !cy || !current || !base) return;
+  const { screen, from } = current;
+  if (savesInto()) {
+    await changeDiagram(from.id, (it) => it.substation ?? it.id, { bend: false });
+    base = screen;
+    return;
+  }
+  const there = (id: string) => !cy?.getElementById(id).hasClass("away") && !!screen.nodes[id];
+  const lines = grid.edges.filter((e) => there(e.source) && there(e.target));
+  await newDiagram([
+    ...grid.nodes.filter((n) => there(n.id)).map((n): Drawing => [n.id, n.label, [screen.nodes[n.id]]]),
+    ...lines.map((e): Drawing => [objectOf(`e:${e.id}`), e.label, screen.edges[e.id] ?? [screen.nodes[e.source], screen.nodes[e.target]]]),
+  ]);
+}
+
+/** An object as a new diagram has it: its mRID, its name there, and its points, y downwards. */
+type Drawing = [string, string, [number, number][]];
+
+/** Writes a new diagram of the grid, named after the layout it was made from, and picks it. */
+async function newDiagram(objects: Drawing[]): Promise<void> {
+  const layouts = grid?.layouts ?? [];
+  const from = layouts.find((l) => l.id === choice(layouts))?.name.replace(/^Diagram: /, "") ?? "Grid";
+  const taken = new Set(layouts.map((l) => l.name.replace(/^Diagram: /, "")));
+  let name = from;
+  for (let n = 2; taken.has(name); n++) name = `${from} ${n}`;
+  const { id } = await ask<{ id: string }>("cimoxide/newDiagram", { name, objects });
+  chosen.grid = `dl:${id}`;
+  relaid.grid = false;
+  redraw = true;
 }
 
 const graphBox = document.getElementById("graph") as HTMLElement;

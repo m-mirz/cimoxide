@@ -5,10 +5,13 @@
 
 import { drawnSymbol, Symbol, symbolSvg } from "../symbols";
 import { Box, crowded, Label } from "./declutter";
+import { follow, nearest, Piece, Point, together } from "./move";
 
 export interface PageItem {
   /** None for a text or a line that stands for no object. */
   id?: string;
+  /** The `DiagramObject` drawing it; none on a page laid out by the server. */
+  object?: string;
   class: string;
   label: string;
   kV?: number;
@@ -25,6 +28,8 @@ export interface PageItem {
   size?: number;
   /** A line: the terminal its first point is at. */
   start?: string;
+  /** A line or wire: the items its first and last points are at, by index. */
+  ends?: [number | null, number | null];
   points: [number, number][];
   location?: { uri: string; range: unknown };
 }
@@ -54,18 +59,13 @@ export interface Hooks {
   select(it: PageItem | undefined): void;
   open(it: PageItem): void;
   hover(it: PageItem | undefined, x: number, y: number): void;
+  /** Items were dragged elsewhere. */
+  moved(): void;
 }
 
-/** How far `p` is from the line along `points`. */
-function offLine(points: { x: number; y: number }[], p: { x: number; y: number }): number {
-  let off = Infinity;
-  for (let i = 1; i < points.length; i++) {
-    const [a, b] = [points[i - 1], points[i]];
-    const [dx, dy] = [b.x - a.x, b.y - a.y];
-    const t = dx || dy ? Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / (dx * dx + dy * dy))) : 0;
-    off = Math.min(off, Math.hypot(p.x - a.x - t * dx, p.y - a.y - t * dy));
-  }
-  return off;
+function offLine(points: Point[], p: Point): number {
+  const q = nearest(points, p);
+  return Math.hypot(p.x - q.x, p.y - q.y);
 }
 
 type Kind = "frame" | "substation" | "line" | "wire" | "bar" | "node" | "switch" | "equipment" | "text";
@@ -74,7 +74,7 @@ interface Drawn {
   it: PageItem;
   kind: Kind;
   symbol: Symbol;
-  points: { x: number; y: number }[];
+  points: Point[];
   box: Box;
   /** As the hooks last coloured it: asked once, not at every frame. */
   colour: string;
@@ -89,6 +89,34 @@ function kindOf(it: PageItem): Kind {
   if (/Node$/.test(it.class) || it.class === "BusbarSection") return line ? "bar" : "node";
   if (line) return "line";
   return it.open !== undefined ? "switch" : "equipment";
+}
+
+/** The page's items as pieces to move, y downwards. */
+export function pieces(page: Page): Piece[] {
+  return page.items.map((it) => {
+    const kind = kindOf(it);
+    return {
+      points: it.points.map(([x, y]) => ({ x, y: page.flipY ? -y : y })),
+      bar: kind === "bar" || kind === "node",
+      wire: /Terminal$/.test(it.class),
+      node: it.node,
+      ends: it.ends,
+    };
+  });
+}
+
+/** How far off level still is level, on a page. */
+export const slack = (page: Page) => page.symbol / 50;
+
+function boxOf(points: Point[]): Box {
+  const b = { x1: Infinity, y1: Infinity, x2: -Infinity, y2: -Infinity };
+  for (const { x, y } of points) {
+    b.x1 = Math.min(b.x1, x);
+    b.y1 = Math.min(b.y1, y);
+    b.x2 = Math.max(b.x2, x);
+    b.y2 = Math.max(b.y2, y);
+  }
+  return b;
 }
 
 /** Symbols that look the same whichever way their terminals are: drawn upright. */
@@ -116,6 +144,14 @@ export class PageView {
   private readonly images = new Map<string, HTMLImageElement>();
   private frame = 0;
   private rest: ReturnType<typeof setTimeout> | undefined;
+  /** Whether items can be dragged. */
+  private editing = false;
+  /** What was moved and is not saved, by index: its new points. */
+  private readonly moves = new Map<number, Point[]>();
+  /** While dragging: the pieces as they were, those dragged, and where to now. */
+  private drag: { pieces: Piece[]; grabbed: Set<number>; by: Point; to: Map<number, Point[]> } | undefined;
+  /** While selecting what is in a rectangle: its corners, on the screen. */
+  private frameFrom: Box | undefined;
 
   constructor(
     private readonly host: HTMLElement,
@@ -130,21 +166,113 @@ export class PageView {
     this.listen();
   }
 
-  /** Shows `page`; the same one again (after a validation) where the view was. */
+  /** Shows `page`; the same one again (after a validation) where the view was, and with what was
+   * moved but not saved where it was moved to. */
   show(page: Page): void {
     const same = this.page?.id === page.id;
+    const unsaved = new Map<string, Point[]>();
+    if (same && this.moves.size) {
+      // Laid out anew, everything may be elsewhere: what is shown stays until it is saved.
+      if (!this.page?.items.some((it) => it.object)) return;
+      for (const [i, points] of this.moves) unsaved.set(this.page.items[i].object as string, points);
+    }
     const picked = new Set([...this.selected].map((it) => it.id));
     this.page = page;
-    this.drawn = page.items.map((it) => {
-      const points = it.points.map(([x, y]) => ({ x, y: page.flipY ? -y : y }));
-      const [xs, ys] = [points.map((p) => p.x), points.map((p) => p.y)];
-      return { it, kind: kindOf(it), symbol: drawnSymbol(it.class, it.open, it.terminals), points, box: { x1: Math.min(...xs), y1: Math.min(...ys), x2: Math.max(...xs), y2: Math.max(...ys) }, colour: "" };
+    this.moves.clear();
+    this.drag = undefined;
+    const placed = pieces(page);
+    this.drawn = page.items.map((it, i) => {
+      const { points } = placed[i];
+      return { it, kind: kindOf(it), symbol: drawnSymbol(it.class, it.open, it.terminals), points, box: boxOf(points), colour: "" };
+    });
+    page.items.forEach((it, i) => {
+      const points = it.object && unsaved.get(it.object);
+      if (points) this.put(i, points);
     });
     this.selected.clear();
     this.hits = undefined;
     if (same) for (const it of page.items) if (it.id && picked.has(it.id)) this.selected.add(it);
     if (!same) this.fit();
     this.repaint();
+  }
+
+  /** Lets items be dragged, or no longer. */
+  edit(on: boolean): void {
+    this.editing = on;
+    this.canvas.style.cursor = "";
+  }
+
+  /** Forgets what was moved: saved, or, with `back`, put back where it was. */
+  settled(back = false): void {
+    if (back && this.page) {
+      const placed = pieces(this.page);
+      for (const i of this.moves.keys()) this.put(i, placed[i].points);
+    }
+    this.moves.clear();
+    this.repaint();
+  }
+
+  /** Every item, and those moved, with their points in the page's own coordinates. */
+  items(): { it: PageItem; moved: boolean; points: [number, number][] }[] {
+    const y = this.page?.flipY ? -1 : 1;
+    return this.drawn.map((d, i) => ({ it: d.it, moved: this.moves.has(i), points: d.points.map((p): [number, number] => [p.x, y * p.y || 0]) }));
+  }
+
+  private put(i: number, points: Point[]): void {
+    this.moves.set(i, points);
+    Object.assign(this.drawn[i], { points, box: boxOf(points) });
+  }
+
+  /** Whether an item can be dragged: what lies between others follows them. */
+  private movable(it: PageItem): boolean {
+    const kind = kindOf(it);
+    return kind !== "line" && kind !== "wire";
+  }
+
+  /** What to drag from `it`: all that is selected, if it is among it; of a frame, what it holds. */
+  private grab(it: PageItem): NonNullable<PageView["drag"]> | undefined {
+    if (!this.page || !this.movable(it)) return undefined;
+    const now = pieces(this.page);
+    for (const [i, points] of this.moves) now[i].points = points;
+    // Drawn twice, an object is selected in both places, but one of them is dragged.
+    const several = this.selected.has(it) && [...this.selected].some((o) => o.id !== it.id);
+    const items = several ? [...this.selected].filter((o) => o.id !== it.id && this.movable(o)).concat(it) : [it];
+    const subs = new Set(items.filter((o) => o.class === "Substation" && o.points.length > 1).map((o) => o.id));
+    const picked = this.page.items.flatMap((o, i) => (items.includes(o) || (o.substation && subs.has(o.substation)) ? [i] : []));
+    return { pieces: now, grabbed: together(now, this.page.items.map((o) => o.id), picked, this.page.symbol / 2), by: { x: 0, y: 0 }, to: new Map() };
+  }
+
+  /** What was grabbed, dragged so far on the screen. */
+  private dragged(dx: number, dy: number): void {
+    if (!this.drag || !this.page) return;
+    const { zoom } = this.view;
+    // A little aside is not: what is in a row stays in it.
+    const by = { x: Math.abs(dx) < 6 ? 0 : dx / zoom, y: Math.abs(dy) < 6 ? 0 : dy / zoom };
+    const whole = [...this.drag.grabbed].some((i) => this.drawn[i].kind === "frame");
+    this.drag.by = by;
+    const before = this.drag.to;
+    this.drag.to = follow(this.drag.pieces, new Map([...this.drag.grabbed].map((i) => [i, by])), slack(this.page), { slide: !whole });
+    const same = before.size === this.drag.to.size;
+    for (const i of before.keys()) if (!this.drag.to.has(i)) Object.assign(this.drawn[i], { points: this.drag.pieces[i].points, box: boxOf(this.drag.pieces[i].points) });
+    for (const [i, points] of this.drag.to) Object.assign(this.drawn[i], { points, box: boxOf(points) });
+    // The lines at rest are stroked together, once; those that follow at every frame.
+    if (!same) this.strokes = undefined;
+    this.settle();
+  }
+
+  /** Let go of what is dragged: there, or, with `back`, where it was. */
+  private dropped(back: boolean): void {
+    const { drag } = this;
+    if (!drag) return;
+    this.drag = undefined;
+    const there = !!(drag.by.x || drag.by.y);
+    for (const [i, points] of drag.to) {
+      if (back || !there) Object.assign(this.drawn[i], { points: drag.pieces[i].points, box: boxOf(drag.pieces[i].points) });
+      else this.put(i, points);
+    }
+    this.strokes = undefined;
+    this.settle(true);
+    if (!back && there) this.hooks.moved();
   }
 
   /** Colours, values or the theme changed. */
@@ -181,7 +309,16 @@ export class PageView {
     this.repaint();
   }
 
-  private pick(it: PageItem | undefined): void {
+  /** Selects `it`; with `add`, besides what is, or no longer. */
+  private pick(it: PageItem | undefined, add = false): void {
+    if (add) {
+      if (!it) return;
+      const on = !this.selected.has(it);
+      for (const d of this.drawn) if (d.it === it || (it.id && d.it.id === it.id)) this.selected[on ? "add" : "delete"](d.it);
+      this.hooks.select(this.current);
+      this.settle(true);
+      return;
+    }
     this.selected.clear();
     // An object may be drawn more than once.
     if (it) for (const d of this.drawn) if (d.it === it || (it.id && d.it.id === it.id)) this.selected.add(d.it);
@@ -272,10 +409,10 @@ export class PageView {
     return this.page?.beside ? Math.max(width / 2, Math.min(width, 5 * zoom)) : width;
   }
 
-  private makeStrokes(): NonNullable<PageView["strokes"]> {
+  private makeStrokes(of: Drawn[]): NonNullable<PageView["strokes"]> {
     const symbol = this.page?.symbol ?? 1;
     const by = new Map<string, NonNullable<PageView["strokes"]>[number]>();
-    for (const d of this.drawn) {
+    for (const d of of) {
       if (d.points.length < 2) continue;
       const { colour } = d;
       const alpha = this.alpha(d);
@@ -329,8 +466,10 @@ export class PageView {
 
     onPage();
     g.lineJoin = "round";
-    this.strokes ??= this.makeStrokes();
-    for (const s of this.strokes) {
+    const live = this.drag?.to;
+    this.strokes ??= this.makeStrokes(live ? this.drawn.filter((_, i) => !live.has(i)) : this.drawn);
+    const following = live ? this.makeStrokes([...live.keys()].map((i) => this.drawn[i])) : [];
+    for (const s of [...this.strokes, ...following]) {
       g.globalAlpha = s.alpha;
       g.strokeStyle = s.colour;
       g.lineWidth = s.width(zoom) / zoom;
@@ -409,6 +548,12 @@ export class PageView {
       });
     }
     g.globalAlpha = 1;
+    if (this.frameFrom) {
+      const { x1, y1, x2, y2 } = this.frameFrom;
+      g.strokeStyle = theme.focus;
+      g.lineWidth = 1;
+      g.strokeRect(x1, y1, x2 - x1, y2 - y1);
+    }
   }
 
   /** Whether an item is named to the right of its symbol. */
@@ -506,13 +651,26 @@ export class PageView {
     this.labels = found.filter((_, i) => !hidden.has(named[i]));
   }
 
-  /** The item at a point of the screen: a symbol before a line, the nearest first. */
-  private at(sx: number, sy: number): PageItem | undefined {
+  /** Selects, besides what is, all that can be moved and is wholly in a rectangle of the screen. */
+  private pickIn({ x1, y1, x2, y2 }: Box): void {
+    const { zoom, x, y } = this.view;
+    const [left, right] = [(Math.min(x1, x2) - x) / zoom, (Math.max(x1, x2) - x) / zoom];
+    const [top, bottom] = [(Math.min(y1, y2) - y) / zoom, (Math.max(y1, y2) - y) / zoom];
+    for (const d of this.drawn) {
+      if (d.it.id && this.movable(d.it) && d.box.x1 >= left && d.box.x2 <= right && d.box.y1 >= top && d.box.y2 <= bottom) this.selected.add(d.it);
+    }
+    this.hooks.select(undefined);
+    this.settle(true);
+  }
+
+  /** The item at a point of the screen: a symbol before a line, the nearest first; with
+   * `movable`, of what can be dragged. */
+  private at(sx: number, sy: number, movable = false): PageItem | undefined {
     const { zoom, x, y } = this.view;
     const p = { x: (sx - x) / zoom, y: (sy - y) / zoom };
     let best: { d: Drawn; off: number } | undefined;
     for (const d of this.drawn) {
-      if (!d.it.id) continue;
+      if (!d.it.id || (movable && !this.movable(d.it))) continue;
       const reach = d.points.length > 1 ? 5 / zoom : Math.max(this.across(d) / 2, 4 / zoom);
       if (p.x < d.box.x1 - reach || p.x > d.box.x2 + reach || p.y < d.box.y1 - reach || p.y > d.box.y2 + reach) continue;
       let off = Math.hypot(p.x - d.points[0].x, p.y - d.points[0].y);
@@ -529,30 +687,55 @@ export class PageView {
   }
 
   private listen(): void {
-    let from: { x: number; y: number; moved: boolean; button: number } | undefined;
+    let from: { x: number; y: number; moved: boolean; button: number; it?: PageItem } | undefined;
     const c = this.canvas;
     c.addEventListener("pointerdown", (e) => {
       from = { x: e.clientX, y: e.clientY, moved: false, button: e.button };
+      // Editing, what is under the pointer is dragged, and with Shift held, a rectangle selects.
+      if (this.editing && e.button === 0) {
+        if (e.shiftKey) this.frameFrom = { x1: e.offsetX, y1: e.offsetY, x2: e.offsetX, y2: e.offsetY };
+        else from.it = this.at(e.offsetX, e.offsetY, true);
+      }
       c.setPointerCapture(e.pointerId);
       this.hooks.hover(undefined, 0, 0);
     });
     c.addEventListener("pointermove", (e) => {
       if (!from) {
-        this.hooks.hover(this.at(e.offsetX, e.offsetY), e.clientX, e.clientY);
+        const it = this.at(e.offsetX, e.offsetY);
+        if (this.editing) c.style.cursor = this.at(e.offsetX, e.offsetY, true) ? "move" : "";
+        this.hooks.hover(it, e.clientX, e.clientY);
         return;
       }
       const [dx, dy] = [e.clientX - from.x, e.clientY - from.y];
       if (!from.moved && Math.hypot(dx, dy) < 4) return;
+      if (this.frameFrom) {
+        from.moved = true;
+        Object.assign(this.frameFrom, { x2: e.offsetX, y2: e.offsetY });
+        this.soon();
+        return;
+      }
+      if (!from.moved && from.it) this.drag = this.grab(from.it);
+      if (this.drag) {
+        from.moved = true;
+        this.dragged(dx, dy);
+        return;
+      }
       from = { ...from, x: e.clientX, y: e.clientY, moved: true };
       this.view.x += dx;
       this.view.y += dy;
       this.settle();
     });
     c.addEventListener("pointerup", (e) => {
-      if (from && !from.moved && from.button === 0) this.pick(this.at(e.offsetX, e.offsetY));
-      from = undefined;
+      if (this.frameFrom && from?.moved) this.pickIn(this.frameFrom);
+      else if (from && !from.moved && from.button === 0) this.pick(this.at(e.offsetX, e.offsetY), !!this.frameFrom);
+      this.frameFrom = from = undefined;
+      this.dropped(false);
+      this.soon();
     });
-    c.addEventListener("pointercancel", () => (from = undefined));
+    c.addEventListener("pointercancel", () => {
+      this.frameFrom = from = undefined;
+      this.dropped(true);
+    });
     c.addEventListener("pointerleave", () => this.hooks.hover(undefined, 0, 0));
     c.addEventListener("contextmenu", (e) => e.preventDefault());
     // Middle-button autoscroll.

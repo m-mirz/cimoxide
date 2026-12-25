@@ -110,11 +110,13 @@ Language support for ENTSO-E **CGMES** and **Network Code (NC)** RDF/XML, powere
   PATL in green, then amber, then red. *Values* shows the voltages, loadings and flows beside what
   they describe: only those needing attention (the default), all, or none; arrows show which way
   active power flows.
-- **Arrange a substation** — *Edit layout* inside a substation: drag items to move them (the routes
-  follow) and *Save as diagram* to keep the layout as a DL diagram, into a new DL file if the set has
-  none; the file is left unsaved and undoable, as VS Code's refactorings are. What the substation holds
-  is edited in the *CIM Model* view: what is added or deleted there shows in the drawing after the next
-  validation.
+- **Arrange a drawing** — *Edit layout*, on the grid and inside a substation: drag what is drawn, and
+  its wires and lines follow. In the detailed view, dragging a frame moves the whole substation, and
+  Shift with a drag or click selects several items to move together. *Save* writes what was moved into the
+  diagram shown and leaves the rest of it as it was; an automatic layout or a map is saved with *Save as
+  diagram*, as a new one, into a new DL file if the set has none. The file is left unsaved and undoable,
+  as VS Code's refactorings are. What the grid holds is edited in the *CIM Model* view: what is added or
+  deleted there shows in the drawing after the next validation.
 
 - **Converting to CGMES 3.0** — *Convert to CGMES* on a MATPOWER case (`.m`), UCTE-DEF file (`.uct`),
   PSS/E file (`.raw`, `.rawx`) or PowerFactory DGS file (`.dgs`) in the Explorer, or from the command
@@ -139,7 +141,7 @@ Language support for ENTSO-E **CGMES** and **Network Code (NC)** RDF/XML, powere
 **Files over 50 MB** (a large EQ file): VS Code does not pass them to extensions, so their editor
 has no hover, completion, quick fixes or rename; a notice says so when one opens. Their model set is
 still validated, and the *CIM Model* view browses, fixes (*Fix…*), renames, deletes and adds in
-them as in any other, as does the grid view's *Save as diagram*: their edits are computed from the files on
+them as in any other, as does saving a layout in the grid view: their edits are computed from the files on
 disk and written straight to them, which VS Code cannot undo (the status bar says so).
 
 **CIM XML**: CGMES and NC files open as their own language, *CIM XML*, highlighted as XML, so

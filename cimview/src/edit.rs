@@ -741,15 +741,7 @@ pub fn diagram<'a>(
             .find(|f| f.name == into)
             .ok_or_else(|| format!("no file {into}"))?,
     };
-    let reg = type_registry();
-    let class = |local: &str| {
-        file.index
-            .namespaces
-            .iter()
-            .filter_map(|(_, ns)| reg.ns_table(ns)?.get(local).copied())
-            .next()
-            .ok_or_else(|| format!("{} binds no namespace with a class {local}", file.name))
-    };
+    let class = |local: &str| class_named(file, local);
     let (diagram_class, object_class, point_class) = (
         class("Diagram")?,
         class("DiagramObject")?,
@@ -819,6 +811,19 @@ pub fn diagram<'a>(
             id
         }
     };
+    let unnamed: HashSet<&str> = (objects.iter())
+        .filter(|(_, label, _)| label.is_empty())
+        .map(|(m, _, _)| *m)
+        .collect();
+    let mut named: HashMap<&str, &crate::index::Element> = HashMap::new();
+    for e in files.iter().flat_map(|f| &f.index.elements) {
+        // Of an object in several files, the one that names it.
+        if unnamed.contains(e.mrid.as_str())
+            && (e.name.is_some() || !named.contains_key(e.mrid.as_str()))
+        {
+            named.insert(&e.mrid, e);
+        }
+    }
     for (shown, label, points) in objects {
         let id = fresh_id(random);
         let mut values = vec![
@@ -826,8 +831,13 @@ pub fn diagram<'a>(
             ("DiagramObject.IdentifiedObject", *shown),
             ("DiagramObject.rotation", "0"),
         ];
+        // A diagram object has to have a name: that of what it shows, if none is given.
+        let label = match (label.is_empty(), named.get(shown)) {
+            (true, Some(e)) => e.name.as_deref().unwrap_or(local(&e.qname)),
+            _ => *label,
+        };
         if !label.is_empty() {
-            values.insert(0, ("IdentifiedObject.name", *label));
+            values.insert(0, ("IdentifiedObject.name", label));
         }
         lines.extend(element(file, object_class, &id, &values)?);
         for (k, (x, y)) in points.iter().enumerate() {
@@ -859,6 +869,132 @@ pub fn diagram<'a>(
         select,
         id: diagram,
     })
+}
+
+/// Diagram objects moved: each of `moved`'s points (a `DiagramObject`, by its mRID, and all its
+/// points in order) written over the ones it has, nothing else of it changed. Where it has more
+/// or fewer now, all of them are written anew.
+pub fn move_points<'a>(
+    files: &[File<'a>],
+    moved: &[(&str, Vec<(f64, f64)>)],
+    random: &mut dyn FnMut() -> [u8; 16],
+) -> Result<Edits<'a>, String> {
+    let which: HashMap<&str, usize> = (moved.iter().enumerate())
+        .map(|(i, (object, _))| (*object, i))
+        .collect();
+    /// A `DiagramObjectPoint` as written.
+    struct Written<'f> {
+        sequence: i64,
+        file: usize,
+        element: &'f crate::index::Element,
+        /// Where its x and its y are.
+        at: [(f64, Range); 2],
+    }
+    let mut points: Vec<Vec<Written>> = moved.iter().map(|_| Vec::new()).collect();
+    for (k, file) in files.iter().enumerate() {
+        for element in &file.index.elements {
+            if local(&element.qname) != "DiagramObjectPoint" {
+                continue;
+            }
+            let field = |key: &str| element.fields.iter().find(|f| f.key() == key);
+            let owner = field("DiagramObjectPoint.DiagramObject")
+                .and_then(|f| f.resource.as_ref())
+                .and_then(|(m, _)| which.get(m.as_str()));
+            let Some(&owner) = owner else { continue };
+            let number = |key: &str| {
+                let f = field(key)?;
+                let mut range = Range::new(f.head.end, f.full.end);
+                range.end.character = (range.end.character)
+                    .checked_sub(format!("</{}>", f.qname).encode_utf16().count() as u32)?;
+                let offset = |p| file.lines.offset(file.text, p);
+                let text = file.text.get(offset(range.start)..offset(range.end))?;
+                Some((text.trim().parse::<f64>().ok()?, range))
+            };
+            // As the drawing reads them: without a coordinate, no point.
+            let (Some(x), Some(y)) = (
+                number("DiagramObjectPoint.xPosition"),
+                number("DiagramObjectPoint.yPosition"),
+            ) else {
+                continue;
+            };
+            points[owner].push(Written {
+                sequence: number("DiagramObjectPoint.sequenceNumber")
+                    .map_or(i64::MAX, |(n, _)| n as i64),
+                file: k,
+                element,
+                at: [x, y],
+            });
+        }
+    }
+    let coordinate = |x: f64| {
+        let s = format!("{x:.4}");
+        let s = s.trim_end_matches('0').trim_end_matches('.');
+        if s == "-0" {
+            "0".to_string()
+        } else {
+            s.to_string()
+        }
+    };
+    let mut edits: Vec<Vec<TextEdit>> = files.iter().map(|_| Vec::new()).collect();
+    let mut taken = HashSet::new();
+    for ((object, to), mut written) in moved.iter().zip(points) {
+        written.sort_by(|a, b| (a.sequence, &a.element.mrid).cmp(&(b.sequence, &b.element.mrid)));
+        let Some(last) = written.last() else {
+            return Err(format!("no file has points of the diagram object {object}"));
+        };
+        if written.len() == to.len() {
+            for (w, (x, y)) in written.iter().zip(to) {
+                for ((was, range), value) in w.at.iter().zip([x, y]) {
+                    if (was - value).abs() > 1e-4 {
+                        edits[w.file].push(TextEdit::new(*range, coordinate(*value)));
+                    }
+                }
+            }
+            continue;
+        }
+        let file = &files[last.file];
+        let class = class_named(file, "DiagramObjectPoint")?;
+        let mut lines = Vec::new();
+        for (k, (x, y)) in to.iter().enumerate() {
+            let id = fresh(files, &taken, random);
+            lines.extend(element(
+                file,
+                class,
+                &id,
+                &[
+                    ("DiagramObjectPoint.sequenceNumber", &(k + 1).to_string()),
+                    ("DiagramObjectPoint.xPosition", &coordinate(*x)),
+                    ("DiagramObjectPoint.yPosition", &coordinate(*y)),
+                    ("DiagramObjectPoint.DiagramObject", object),
+                ],
+            )?);
+            taken.insert(id);
+        }
+        let eol = if file.text.contains("\r\n") {
+            "\r\n"
+        } else {
+            "\n"
+        };
+        let indent = " ".repeat(last.element.full.start.character as usize);
+        let anew = lines.join(&format!("{eol}{indent}"));
+        edits[last.file].push(TextEdit::new(last.element.full, anew));
+        for w in &written[..written.len() - 1] {
+            let gone = files[w.file].lines_of(w.element.full);
+            edits[w.file].push(TextEdit::new(gone, String::new()));
+        }
+    }
+    Ok((files.iter().zip(edits))
+        .filter(|(_, e)| !e.is_empty())
+        .map(|(f, e)| (f.name, e))
+        .collect())
+}
+
+/// The class `local` of a namespace `file` binds.
+fn class_named(file: &File, local: &str) -> Result<&'static cimmodel::base::ClassDef, String> {
+    let reg = type_registry();
+    (file.index.namespaces.iter())
+        .find_map(|(_, ns)| reg.ns_table(ns)?.get(local).copied())
+        .ok_or_else(|| format!("{} binds no namespace with a class {local}", file.name))
 }
 
 /// A coordinate as DL writes it: to a hundredth, without trailing zeros.
@@ -1893,6 +2029,62 @@ mod tests {
             );
             assert!(!apply(SSH, of(&d.edits, "SSH.xml")).contains("Breaker"));
         });
+    }
+
+    #[test]
+    fn moving_a_drawing_changes_its_points_alone() {
+        let point = |id: &str, n: u8, x: &str, y: &str| {
+            format!(
+                "  <cim:DiagramObjectPoint rdf:ID=\"{id}\">
+    <cim:DiagramObjectPoint.sequenceNumber>{n}</cim:DiagramObjectPoint.sequenceNumber>
+    <cim:DiagramObjectPoint.xPosition>{x}</cim:DiagramObjectPoint.xPosition>
+    <cim:DiagramObjectPoint.yPosition>{y}</cim:DiagramObjectPoint.yPosition>
+    <cim:DiagramObjectPoint.DiagramObject rdf:resource=\"#_d1\"/>
+  </cim:DiagramObjectPoint>
+"
+            )
+        };
+        let head = r##"<rdf:RDF xmlns:cim="http://iec.ch/TC57/CIM100#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <cim:DiagramObject rdf:ID="_d1"/>
+"##;
+        // Written last point first.
+        let dl = |a: (&str, &str), b: (&str, &str)| {
+            format!(
+                "{head}{}{}</rdf:RDF>\n",
+                point("_p2", 2, b.0, b.1),
+                point("_p1", 1, a.0, a.1)
+            )
+        };
+        let text = dl(("1.2345", "2"), ("3", "4"));
+        let (lines, index) = (LineIndex::new(&text), Index::build(&text));
+        let file = [File {
+            name: "DL.xml",
+            text: &text,
+            lines: &lines,
+            index: &index,
+        }];
+        let mut n = 0u8;
+        let mut random = || {
+            n += 1;
+            [n; 16]
+        };
+        let to = vec![(1.23451, 7.5), (3.0, -0.00001)];
+        let same = move_points(&file, &[("_d1", to)], &mut random).unwrap();
+        assert_eq!(
+            apply(&text, of(&same, "DL.xml")),
+            dl(("1.2345", "7.5"), ("3", "0"))
+        );
+        // A bend more: its points anew, in order, and no other object's.
+        let to = vec![(1.0, 2.0), (1.0, 4.0), (3.0, 4.0)];
+        let more = move_points(&file, &[("_d1", to)], &mut random).unwrap();
+        let left = apply(&text, of(&more, "DL.xml"));
+        let again = Index::build(&left);
+        assert_eq!(again.elements.len(), 4, "{left}");
+        assert!(!left.contains("_p1") && !left.contains("_p2"), "{left}");
+        let at = |s: &str| left.find(s).unwrap_or_else(|| panic!("no {s} in {left}"));
+        assert!(at("sequenceNumber>1<") < at("sequenceNumber>2<"));
+        assert!(at("sequenceNumber>2<") < at("sequenceNumber>3<"));
+        assert!(move_points(&file, &[("_d2", vec![(0.0, 0.0)])], &mut random).is_err());
     }
 
     #[test]

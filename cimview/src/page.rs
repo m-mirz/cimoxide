@@ -35,6 +35,8 @@ pub struct Page {
 #[derive(Debug, Default)]
 pub struct Item {
     pub id: Option<String>,
+    /// The `DiagramObject` drawing it; none on a page laid out here.
+    pub object: Option<String>,
     pub class: &'static str,
     pub label: String,
     pub kv: Option<f64>,
@@ -53,6 +55,9 @@ pub struct Item {
     pub size: Option<f64>,
     /// A line: the terminal its first point is at.
     pub start: Option<String>,
+    /// A line or wire: the items its first and its last point are at, by index: they stay there when
+    /// those are moved.
+    pub ends: [Option<usize>; 2],
     /// One, where its symbol goes; more, a line.
     pub points: Vec<Point>,
 }
@@ -68,9 +73,35 @@ impl Item {
     fn is_terminal(&self) -> bool {
         self.class.ends_with("Terminal")
     }
+
+    /// Whether wires end on it anywhere along it, as on a busbar.
+    fn is_bar(&self) -> bool {
+        self.is_node() || self.class == "BusbarSection"
+    }
+
+    /// How far `p` is from it as drawn.
+    fn off(&self, p: Point) -> f64 {
+        let along = |w: &[Point]| {
+            let (d, r) = (
+                (w[1].0 - w[0].0, w[1].1 - w[0].1),
+                (p.0 - w[0].0, p.1 - w[0].1),
+            );
+            let length = d.0 * d.0 + d.1 * d.1;
+            let t = if length > 0.0 {
+                ((r.0 * d.0 + r.1 * d.1) / length).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            (r.0 - t * d.0).hypot(r.1 - t * d.1)
+        };
+        match &self.points[..] {
+            [q] => distance(p, *q),
+            points => points.windows(2).map(along).fold(f64::INFINITY, f64::min),
+        }
+    }
 }
 
-/// The diagrams of the set that draw more than substations and the lines between them.
+/// The diagrams of the set.
 pub fn build(m: &Model<'_>, grid: &Grid) -> Vec<Page> {
     let drawn = points(
         m,
@@ -93,15 +124,12 @@ pub fn build(m: &Model<'_>, grid: &Grid) -> Vec<Page> {
     }
     pages
         .into_iter()
-        .filter_map(|(diagram, mut items)| {
+        .map(|(diagram, mut items)| {
             let substations: BTreeSet<usize> = items
                 .iter()
                 .filter(|it| it.class != "Substation")
                 .filter_map(|it| it.substation)
                 .collect();
-            if substations.is_empty() {
-                return None;
-            }
             // A node in no voltage level (a boundary point, in its line): what is joined there.
             let joined: FastMap<String, f64> = (items.iter())
                 .filter_map(|it| Some((it.node.clone()?, it.kv?)))
@@ -120,7 +148,7 @@ pub fn build(m: &Model<'_>, grid: &Grid) -> Vec<Page> {
             };
             let terminals = |id: &str| m.terminals.get(id).cloned().unwrap_or_default();
             finish(&mut page, terminals, |t| m.terminal_node(t));
-            Some(page)
+            page
         })
         .collect()
 }
@@ -128,6 +156,7 @@ pub fn build(m: &Model<'_>, grid: &Grid) -> Vec<Page> {
 fn item(m: &Model<'_>, grid: &Grid, object: &str, points: Vec<Point>) -> Item {
     let Some(id) = m.reference(object, "DiagramObject.IdentifiedObject") else {
         return Item {
+            object: Some(object.to_string()),
             label: m
                 .text(object, "TextDiagramObject.text")
                 .unwrap_or_default()
@@ -151,6 +180,7 @@ fn item(m: &Model<'_>, grid: &Grid, object: &str, points: Vec<Point>) -> Item {
         .or_else(|| m.reference(id, "DCBaseTerminal.DCNode"));
     Item {
         id: Some(id.to_string()),
+        object: Some(object.to_string()),
         class,
         label: m.name(equipment.unwrap_or(id)),
         kv: node
@@ -198,8 +228,8 @@ fn distance(a: Point, b: Point) -> f64 {
     (a.0 - b.0).hypot(a.1 - b.1)
 }
 
-/// Sizes a page's symbols, if it does not say how wide they are, and turns them, once its items
-/// are placed.
+/// Sizes a page's symbols, if it does not say how wide they are, turns them, and finds what its
+/// lines end at, once its items are placed.
 pub(crate) fn finish<'a>(
     page: &mut Page,
     terminals: impl Fn(&str) -> Vec<&'a str>,
@@ -208,7 +238,87 @@ pub(crate) fn finish<'a>(
     if page.symbol == 0.0 {
         page.symbol = symbol(&page.items);
     }
+    attach(&mut page.items, &terminals, &node);
     orient(&mut page.items, page.flip_y, page.symbol, terminals, node);
+}
+
+/// Finds what each line and wire ends at, by how the grid is connected, not by what happens to be
+/// drawn nearby: a terminal's wire at its equipment and its node, a line at its terminals' wires,
+/// or their nodes where these are not drawn.
+fn attach<'a>(
+    items: &mut [Item],
+    terminals: &impl Fn(&str) -> Vec<&'a str>,
+    node: &impl Fn(&str) -> Option<&'a str>,
+) {
+    // Terminal → its equipment's items; terminal → its wires; node → what draws it.
+    let mut owners: FastMap<&str, Vec<usize>> = FastMap::default();
+    let mut wires: FastMap<&str, Vec<usize>> = FastMap::default();
+    let mut nodes: FastMap<&str, Vec<usize>> = FastMap::default();
+    for (i, it) in items.iter().enumerate() {
+        let Some(id) = it.id.as_deref() else { continue };
+        if it.is_terminal() {
+            wires.entry(id).or_default().push(i);
+            continue;
+        }
+        for t in terminals(id) {
+            owners.entry(t).or_default().push(i);
+        }
+        if it.is_node() {
+            nodes.entry(id).or_default().push(i);
+        } else if let Some(n) = it.node.as_deref().filter(|_| it.is_bar()) {
+            nodes.entry(n).or_default().push(i);
+        }
+    }
+    let of = |map: &FastMap<&str, Vec<usize>>, id: &str| map.get(id).cloned().unwrap_or_default();
+    let ends: Vec<(usize, [Option<usize>; 2])> = (items.iter().enumerate())
+        .filter(|(_, it)| it.is_terminal() || it.points.len() > 1)
+        .filter(|(_, it)| !it.is_bar() && it.class != "Substation")
+        .filter_map(|(i, it)| {
+            let id = it.id.as_deref()?;
+            let at: Vec<Vec<usize>> = if it.is_terminal() {
+                let node = it.node.as_deref().map(|n| of(&nodes, n));
+                vec![of(&owners, id), node.unwrap_or_default()]
+            } else {
+                let end = |t: &str| match wires.get(t) {
+                    Some(w) => w.clone(),
+                    None => node(t).map(|n| of(&nodes, n)).unwrap_or_default(),
+                };
+                terminals(id).into_iter().map(end).collect()
+            };
+            let (first, last) = (it.points[0], it.points[it.points.len() - 1]);
+            let nearest = |k: usize, p: Point| {
+                (at[k].iter())
+                    .map(|&j| (items[j].off(p), j))
+                    .min_by(|a, b| a.0.total_cmp(&b.0))
+            };
+            let some: Vec<usize> = (0..at.len()).filter(|&k| !at[k].is_empty()).collect();
+            // The two different ends that are nearest to the line's; if one is drawn, the nearer.
+            let pairs = some
+                .iter()
+                .flat_map(|&a| some.iter().map(move |&b| (a, b)))
+                .filter(|(a, b)| a != b)
+                .filter_map(|(a, b)| Some((nearest(a, first)?, nearest(b, last)?)))
+                .min_by(|x, y| (x.0.0 + x.1.0).total_cmp(&(y.0.0 + y.1.0)));
+            Some((
+                i,
+                match (pairs, &some[..]) {
+                    (Some((a, b)), _) => [Some(a.1), Some(b.1)],
+                    (None, &[k]) => {
+                        let (a, b) = (nearest(k, first)?, nearest(k, last)?);
+                        if a.0 <= b.0 {
+                            [Some(a.1), None]
+                        } else {
+                            [None, Some(b.1)]
+                        }
+                    }
+                    _ => [None, None],
+                },
+            ))
+        })
+        .collect();
+    for (i, e) in ends {
+        items[i].ends = e;
+    }
 }
 
 /// Turns each symbol to its first terminal's wire, makes it as wide as its wires stop short of it,
@@ -345,6 +455,10 @@ impl Page {
                     }
                 };
                 put("id", json!(it.id));
+                put("object", json!(it.object));
+                if it.ends != [None, None] {
+                    put("ends", json!(it.ends));
+                }
                 put("class", json!(it.class));
                 put("label", json!(it.label));
                 put("kV", json!(it.kv));
@@ -398,6 +512,38 @@ mod tests {
                 (p, json)
             })
             .collect()
+    }
+
+    #[test]
+    fn wires_are_at_what_their_terminals_join() {
+        for dir in [
+            "MicroGrid-Type1/MicroGrid-Type1-Merged",
+            "../MiniGrid/MiniGrid-Merged",
+        ] {
+            let pages = pages(dir);
+            let (page, _) = (pages.iter()).max_by_key(|(p, _)| p.substations).unwrap();
+            for it in page.items.iter().filter(|it| it.is_terminal()) {
+                let ends: Vec<&Item> = (it.ends.iter().flatten())
+                    .map(|&i| &page.items[i])
+                    .collect();
+                // The end at the node, the other at the equipment, which names the wire; if drawn.
+                let drawn = |of: &dyn Fn(&Item) -> bool| page.items.iter().any(of);
+                let node = |o: &Item| o.is_node() && o.id == it.node;
+                let own = |o: &Item| !o.is_terminal() && !o.is_node() && o.label == it.label;
+                assert_eq!(
+                    (ends.iter().any(|o| o.is_bar()), ends.iter().any(|o| own(o))),
+                    (drawn(&node), drawn(&own)),
+                    "{dir}: {} at {ends:?}",
+                    it.label
+                );
+            }
+            for it in page.items.iter().filter(|it| it.class == "ACLineSegment") {
+                let joined = |e: Option<usize>| {
+                    e.is_some_and(|i| page.items[i].node.is_some() || page.items[i].is_node())
+                };
+                assert!(it.ends.iter().all(|e| joined(*e)), "{dir}: {}", it.label);
+            }
+        }
     }
 
     #[test]

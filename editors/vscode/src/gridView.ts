@@ -37,8 +37,8 @@ export interface Reveal {
 
 const GRID_REQUEST = "cimoxide/grid";
 const SUBSTATION_REQUEST = "cimoxide/substation";
-/** What the webview may ask of the server: a diagram as drawn, or laid out; and arranging a substation. */
-const REQUESTS = new Set(["cimoxide/page", "cimoxide/schematic", "cimoxide/reroute", "cimoxide/diagram"]);
+/** What the webview may ask of the server: a diagram as drawn, or laid out; and saving how one arranged it. */
+const REQUESTS = new Set(["cimoxide/page", "cimoxide/schematic", "cimoxide/reroute", "cimoxide/diagram", "cimoxide/newDiagram", "cimoxide/changeDiagram"]);
 
 /** One panel per model set, by directory. */
 const panels = new Map<string, GridPanel>();
@@ -201,6 +201,8 @@ class GridPanel {
         }
         const { edit: _, ...rest } = answer;
         reply(rest);
+        // The drawing follows, whether or not the file is saved.
+        void validateSet(this.client, this.uri);
         return;
       }
       reply(answer);
