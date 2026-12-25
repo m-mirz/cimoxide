@@ -14,6 +14,8 @@ use cimmodel::registry::type_registry;
 use cimmodel::{CimDataset, Element, FieldValue};
 use sha1::{Digest, Sha1};
 
+use crate::Options;
+
 /// Namespace of the converters' v5 UUIDs.
 const UUID_NAMESPACE: [u8; 16] = [
     0x5c, 0x1f, 0x0e, 0x7a, 0x52, 0x3d, 0x4b, 0x9f, 0x8e, 0x21, 0x6a, 0xd4, 0x0b, 0x77, 0xc3, 0x19,
@@ -37,6 +39,19 @@ pub struct Header {
     pub scenario_time: Option<String>,
     pub description: String,
     pub modeling_authority_set: String,
+}
+
+impl Header {
+    /// The header of a model made from a file of `format`, a word of its own.
+    pub fn new(format: &str, description: String, options: &Options) -> Self {
+        let time = options.time.clone();
+        Self {
+            time: time.unwrap_or_else(|| "1970-01-01T00:00:00Z".to_string()),
+            scenario_time: None,
+            description,
+            modeling_authority_set: format!("urn:cimoxide:import:{format}"),
+        }
+    }
 }
 
 pub struct Builder {

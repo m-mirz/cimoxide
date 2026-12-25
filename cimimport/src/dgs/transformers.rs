@@ -28,7 +28,8 @@
 use super::map::{End, Map};
 use super::parse::Object;
 use crate::grid::{
-    Impedance, Steps, SvState, band, end_values, phase_table, ratio_changer, transformer_end,
+    Impedance, Point, Steps, SvState, end_values, percent, phase_table, ratio_changer, tap_control,
+    tap_table, transformer_end,
 };
 
 /// Resistance and reactance, or their like: per unit of 1 MVA and the rated
@@ -618,7 +619,7 @@ impl Map<'_> {
                 let through = tap.at_terminal && (!two || n == 0);
                 let rows = table_of.filter(|&of| of == k).and(unit.varying.as_ref());
                 let points = tap.steps.low..=tap.steps.high;
-                let points: Vec<[f64; 6]> = points
+                let points: Vec<Point> = points
                     .enumerate()
                     .map(|(row, step)| {
                         let (ratio, angle) = tap.at(step);
@@ -637,7 +638,11 @@ impl Map<'_> {
                         } else {
                             0.0
                         };
-                        [ratio, angle, of(0), of(1), y, y]
+                        Point {
+                            ratio,
+                            angle,
+                            change: [of(0), of(1), y, y],
+                        }
                     })
                     .collect();
                 // A tap changer's key, of a winding but the first with its number.
@@ -646,11 +651,14 @@ impl Map<'_> {
                     k => format!("{key}:winding{}", k + 1),
                 };
                 let now = tap.at(tap.steps.at);
-                let moves = |p: &[f64; 6]| p[2..].iter().any(|v| *v != 0.0);
+                let moves = |p: &Point| p.change.iter().any(|v| *v != 0.0);
                 let needed = rows.is_some()
                     || tap.percent.is_none()
                     || (now != (1.0, 0.0) && points.iter().any(moves));
-                let table = needed.then(|| table(b, &own, &name, tap, &points));
+                let table = needed.then(|| {
+                    let key = format!("{own}:tap table");
+                    tap_table(b, (&key, &name), tap.shifts(), tap.steps.low, points)
+                });
                 let control = on_load(&self.file.objects[i], k == controlled);
                 let of = (own.as_str(), name.as_str());
                 let changer = changer(b, of, &pte, w.kv, tap, table, control, &mut self.sv);
@@ -780,15 +788,7 @@ impl Map<'_> {
                 },
             };
             let b = &mut self.b;
-            let id = b.add("TapChangerControl", &c.key, &c.name);
-            let mode = format!("RegulatingControlModeKind.{}", c.mode);
-            b.value(&id, "RegulatingControl.mode", &mode);
-            let unit = match c.mode {
-                "voltage" => "UnitMultiplier.k",
-                _ => "UnitMultiplier.M",
-            };
-            band(b, &id, &terminal, c.band, unit, true);
-            b.flag(&id, "RegulatingControl.enabled", true);
+            let id = tap_control(b, (&c.key, &c.name), c.mode, &terminal, c.band, true);
             b.link(&c.changer, "TapChanger.TapChangerControl", &id);
         }
     }
@@ -797,42 +797,6 @@ impl Map<'_> {
 /// Whether a tap changer has a control that is on.
 fn on_load(o: &Object, controlled: bool) -> bool {
     controlled && o.is("ntrcn")
-}
-
-/// How far `factor` is from 1, percent, without the rounding of what is 1.
-fn percent(factor: f64) -> f64 {
-    ((factor - 1.0) * 1e11).round() / 1e9
-}
-
-/// The table of a tap changer: ratio, angle, and the percent its steps change r,
-/// x, g and b by.
-fn table(
-    b: &mut crate::build::Builder,
-    key: &str,
-    name: &str,
-    tap: &Tap,
-    points: &[[f64; 6]],
-) -> String {
-    let class = if tap.shifts() {
-        "PhaseTapChangerTable"
-    } else {
-        "RatioTapChangerTable"
-    };
-    let key = format!("{key}:tap table");
-    let owner = b.add(class, &key, name);
-    for (step, [ratio, angle, values @ ..]) in (tap.steps.low..).zip(points) {
-        let id = b.add(&format!("{class}Point"), &format!("{key}:step{step}"), "");
-        b.int(&id, "TapChangerTablePoint.step", step);
-        b.num(&id, "TapChangerTablePoint.ratio", *ratio);
-        if tap.shifts() {
-            b.num(&id, "PhaseTapChangerTablePoint.angle", *angle);
-        }
-        for (attr, value) in ["r", "x", "g", "b"].into_iter().zip(values) {
-            b.num(&id, &format!("TapChangerTablePoint.{attr}"), *value);
-        }
-        b.link(&id, &format!("{class}Point.{class}"), &owner);
-    }
-    owner
 }
 
 /// The tap changer itself, of an end rated `kv`.

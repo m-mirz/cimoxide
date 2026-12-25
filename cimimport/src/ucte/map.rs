@@ -47,8 +47,8 @@ use std::collections::{BTreeMap, HashMap};
 use super::parse::*;
 use crate::build::{Builder, Header, NO_STATE};
 use crate::grid::{
-    End, SvState, UnionFind, branch_end, bus, current_limit, limit_set, limit_type, machine_kind,
-    positive,
+    End, Machine, Point, SvState, UnionFind, branch_end, bus, current_limit, limit_set, limit_type,
+    machine_values, positive, tap_table, voltage_control,
 };
 use crate::{Converted, Options};
 
@@ -691,30 +691,15 @@ pub fn convert(file: &UcteFile, stem: &str, options: &Options) -> Result<Convert
                     }
                 }
                 _ => {
-                    let table = b.add("PhaseTapChangerTable", &format!("{key}:angle:table"), &name);
+                    let table = format!("{key}:angle:table");
+                    let points = (-a.n..=a.n).map(|step| Point {
+                        ratio: 1.0,
+                        angle: symmetrical_angle(&a, step),
+                        change: [0.0; 4],
+                    });
+                    let low = -i64::from(a.n);
+                    let table = tap_table(&mut b, (&table, &name), true, low, points);
                     b.link(&id, "PhaseTapChangerTabular.PhaseTapChangerTable", &table);
-                    for step in -a.n..=a.n {
-                        let point = b.add(
-                            "PhaseTapChangerTablePoint",
-                            &format!("{key}:angle:table:{step}"),
-                            "",
-                        );
-                        b.link(
-                            &point,
-                            "PhaseTapChangerTablePoint.PhaseTapChangerTable",
-                            &table,
-                        );
-                        b.int(&point, "TapChangerTablePoint.step", step as i64);
-                        b.num(
-                            &point,
-                            "PhaseTapChangerTablePoint.angle",
-                            symmetrical_angle(&a, step),
-                        );
-                        b.num(&point, "TapChangerTablePoint.ratio", 1.0);
-                        for attr in ["r", "x", "b", "g"] {
-                            b.num(&point, &format!("TapChangerTablePoint.{attr}"), 0.0);
-                        }
-                    }
                 }
             }
         }
@@ -841,102 +826,48 @@ pub fn convert(file: &UcteFile, stem: &str, options: &Options) -> Result<Convert
             Some('L' | 'C' | 'G' | 'O') => "ThermalGeneratingUnit",
             _ => "GeneratingUnit",
         };
-        let unit = b.add(class, &format!("{key}:unit"), name);
-        b.link(
-            &unit,
-            "Equipment.EquipmentContainer",
-            &substation[&group[i]],
-        );
-        b.flag(&unit, "Equipment.inService", true);
-        match class {
-            "HydroGeneratingUnit" => b.value(
-                &unit,
-                "HydroGeneratingUnit.energyConversionCapability",
-                "HydroEnergyConversionKind.generator",
-            ),
-            "WindGeneratingUnit" => b.value(
-                &unit,
-                "WindGeneratingUnit.windGenUnitType",
-                "WindGenUnitKind.onshore",
-            ),
-            _ => {}
-        }
         // Producing positive, and the pair sorted: the file negates both.
         let sorted = |lo: Option<f64>, hi: Option<f64>| match (lo, hi) {
             (Some(a), Some(b)) => Some(((-a).min(-b), (-a).max(-b))),
             _ => None,
         };
         let (pmin, pmax) = sorted(node.p_min, node.p_max).unwrap_or((0.0, (-p).max(0.0)));
-        let (kind, mode) = machine_kind(pmin, pmax, -p);
-        b.num(&unit, "GeneratingUnit.maxOperatingP", pmax);
-        b.num(&unit, "GeneratingUnit.minOperatingP", pmin);
         let is_slack = slack.contains(&i);
-        b.num(
-            &unit,
-            "GeneratingUnit.normalPF",
-            f64::from(u8::from(is_slack)),
-        );
 
         let sm = b.add("SynchronousMachine", &key, name);
         b.link(&sm, "Equipment.EquipmentContainer", &vl(i));
-        b.link(&sm, "RotatingMachine.GeneratingUnit", &unit);
         let rated = pmax.abs().max(pmin.abs()).max(p.hypot(q));
-        b.num(
-            &sm,
-            "RotatingMachine.ratedS",
-            if rated > 0.0 { rated } else { 1.0 },
-        );
-        b.num(&sm, "RotatingMachine.ratedU", kv[i]);
         let (qmin, qmax) = sorted(node.q_min, node.q_max).unwrap_or_else(|| {
             unlimited += 1;
             (-UNLIMITED_Q, UNLIMITED_Q)
         });
-        b.num(&sm, "SynchronousMachine.maxQ", qmax);
-        b.num(&sm, "SynchronousMachine.minQ", qmin);
-        b.value(
-            &sm,
-            "SynchronousMachine.type",
-            &format!("SynchronousMachineKind.{kind}"),
-        );
-        b.value(
-            &sm,
-            "SynchronousMachine.operatingMode",
-            &format!("SynchronousMachineOperatingMode.{mode}"),
-        );
         // UCTE's generation is negative, as CGMES's load sign has it.
-        b.num(&sm, "RotatingMachine.p", p);
-        b.num(&sm, "RotatingMachine.q", q);
+        let machine = Machine {
+            unit: class,
+            substation: &substation[&group[i]],
+            in_service: true,
+            p_range: [pmin, pmax],
+            p: -p,
+            q_range: [qmin, qmax],
+            q: -q,
+            rated: [if rated > 0.0 { rated } else { 1.0 }, kv[i]],
+            reference: is_slack,
+        };
+        machine_values(&mut b, &sm, (&key, name), &machine);
         b.flag(&sm, "Equipment.inService", true);
         if holds {
-            let rc = b.add(
-                "RegulatingControl",
-                &format!("node:{name}:control"),
-                &format!("{name} voltage"),
-            );
-            b.value(
-                &rc,
-                "RegulatingControl.mode",
-                "RegulatingControlModeKind.voltage",
-            );
-            b.link(&rc, "RegulatingControl.Terminal", &busbar_terminal[i]);
-            b.flag(&rc, "RegulatingControl.enabled", true);
-            b.flag(&rc, "RegulatingControl.discrete", false);
             // The voltage held, in kV: 400 on a 380 kV class is 1.0526 pu.
             let target = node.voltage.filter(|v| *v > 0.0).unwrap_or(kv[i]);
-            b.num(&rc, "RegulatingControl.targetValue", target);
-            b.value(
-                &rc,
-                "RegulatingControl.targetValueUnitMultiplier",
-                "UnitMultiplier.k",
+            let rc = voltage_control(
+                &mut b,
+                &format!("node:{name}:control"),
+                &format!("{name} voltage"),
+                &busbar_terminal[i],
+                target,
             );
             b.link(&sm, "RegulatingCondEq.RegulatingControl", &rc);
         }
         b.flag(&sm, "RegulatingCondEq.controlEnabled", holds);
-        b.int(
-            &sm,
-            "SynchronousMachine.referencePriority",
-            i64::from(is_slack),
-        );
         crate::grid::terminal(&mut b, &sm, &key, 1, &node_id[i], &tnode[i], true);
     }
     if unlimited > 0 {
@@ -1015,20 +946,14 @@ pub fn convert(file: &UcteFile, stem: &str, options: &Options) -> Result<Convert
         notes.push(format!("##{block} block not converted"));
     }
 
-    let time = options
-        .time
-        .clone()
-        .unwrap_or_else(|| "1970-01-01T00:00:00Z".to_string());
     let mut description = format!("Converted from the UCTE file {stem} by cimoxide-import");
     if !file.comments.is_empty() {
         description.push_str(": ");
         description.push_str(&file.comments.join(" / "));
     }
     let header = Header {
-        time,
         scenario_time: time_of(stem),
-        description,
-        modeling_authority_set: "urn:cimoxide:import:ucte".to_string(),
+        ..Header::new("ucte", description, options)
     };
     let files = b
         .finish(stem, &header, &NO_STATE)

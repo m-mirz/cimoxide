@@ -28,6 +28,7 @@
 
 pub mod build;
 pub mod cgmes24;
+pub mod dc;
 pub mod dgs;
 pub mod grid;
 pub mod matpower;

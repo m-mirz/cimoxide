@@ -13,8 +13,8 @@
 use std::collections::{BTreeMap, HashMap};
 
 use super::map::{End, Map};
+use crate::dc::{self, Operation};
 use crate::grid::UnionFind;
-use crate::psse::dc::{LEAST_LOSS, dc_node, dc_terminal};
 
 /// A converter with its sides, the AC one and the DC ones.
 struct Converter {
@@ -112,21 +112,11 @@ impl Map<'_> {
         let mut container: HashMap<usize, String> = HashMap::new();
         let mut units: Vec<String> = Vec::new();
         for c in &converters {
-            let (key, name) = (self.keys[c.object].clone(), self.name(c.object));
-            let b = &mut self.b;
-            let unit = b.add(
-                "DCConverterUnit",
-                &format!("{key}:unit"),
-                &format!("{name} unit"),
-            );
+            let key = format!("{}:unit", self.keys[c.object]);
+            let name = format!("{} unit", self.name(c.object));
             let at = &self.places[self.points[c.ac.point].term];
-            b.link(&unit, "DCConverterUnit.Substation", &at.substation);
-            let kind = match c.minus {
-                Some(_) => "monopolarMetallicReturn",
-                None => "monopolarGroundReturn",
-            };
-            let kind = format!("DCConverterOperatingModeKind.{kind}");
-            b.value(&unit, "DCConverterUnit.operationMode", &kind);
+            let metallic = c.minus.is_some();
+            let unit = dc::unit(&mut self.b, (&key, &name), &at.substation, metallic);
             for end in [Some(c.plus), c.minus].into_iter().flatten() {
                 let of = container.entry(self.points[end.point].term);
                 of.or_insert_with(|| unit.clone());
@@ -190,7 +180,7 @@ impl Map<'_> {
             let (key, name) = (format!("{}:cn", self.points[p].key), &self.points[p].name);
             let b = &mut self.b;
             let node = if root == p {
-                let [node, tn] = dc_node(b, &key, name, &own);
+                let [node, tn] = dc::node(b, &key, name, &own);
                 islands.entry(grid).or_default().push(tn.clone());
                 topological.insert(root, tn);
                 node
@@ -221,17 +211,10 @@ impl Map<'_> {
             let o = self.object(i);
             let circuits = o.int("nlnum").unwrap_or(1).max(1) as f64;
             let on = self.on(i, &[ends[0].1, ends[1].1]);
-            let id = self.b.add("DCLineSegment", &self.keys[i], &self.name(i));
             let kv = self.terms[self.points[ends[0].1.point].term].kv;
-            let b = &mut self.b;
-            b.link(&id, "Equipment.EquipmentContainer", &line_of[&at]);
-            b.flag(&id, "Equipment.inService", on);
-            b.num(&id, "DCLineSegment.resistance", ohms / circuits);
-            // Only transients need them.
-            b.num(&id, "DCLineSegment.inductance", 0.0);
-            b.num(&id, "DCLineSegment.capacitance", 0.0);
-            b.num(&id, "DCLineSegment.length", o.or("dline", 0.0));
-            b.num(&id, "DCConductingEquipment.ratedUdc", kv);
+            let of = (self.keys[i].as_str(), &*self.name(i));
+            let id = dc::segment(&mut self.b, of, &line_of[&at], ohms / circuits, kv, on);
+            self.b.num(&id, "DCLineSegment.length", o.or("dline", 0.0));
             self.ids.insert(i, id.clone());
             for (seq, (side, end)) in ends.into_iter().enumerate() {
                 self.dc_connect((i, &id), "DCTerminal", (side, seq + 1), end, on);
@@ -248,11 +231,7 @@ impl Map<'_> {
                 format!("{}:dc island", of.key),
                 format!("DC grid {}", of.name),
             );
-            let id = self.b.add("DCTopologicalIsland", &key, &name);
-            for tn in nodes {
-                self.b
-                    .link(&id, "DCTopologicalIsland.DCTopologicalNodes", &tn);
-            }
+            dc::island(&mut self.b, (&key, &name), &nodes);
         }
     }
 
@@ -288,7 +267,7 @@ impl Map<'_> {
     ) -> String {
         let (key, name) = (self.keys[i].clone(), self.name(i));
         let node = &self.nodes[end.point];
-        let t = dc_terminal(&mut self.b, class, (&key, seq), (id, &name), node, on);
+        let t = dc::terminal(&mut self.b, class, (&key, seq), (id, &name), node, on);
         self.terminals.insert((i, side), t.clone());
         t
     }
@@ -341,20 +320,11 @@ impl Map<'_> {
             };
             let kv = self.terms[self.points[end.point].term].kv;
             let of = container[&end.point].clone();
-            let id = self.ground(&self.keys[i].clone(), &self.name(i), &of, kv, true);
+            let (key, name) = (&self.keys[i], self.name(i));
+            let id = dc::ground(&mut self.b, (key, &name), &of, kv, true);
             self.ids.insert(i, id.clone());
             self.dc_connect((i, &id), "DCTerminal", (0, 1), end, true);
         }
-    }
-
-    fn ground(&mut self, key: &str, name: &str, container: &str, kv: f64, on: bool) -> String {
-        let b = &mut self.b;
-        let id = b.add("DCGround", key, name);
-        b.link(&id, "Equipment.EquipmentContainer", container);
-        b.flag(&id, "Equipment.inService", on);
-        b.num(&id, "DCGround.r", 0.0);
-        b.num(&id, "DCConductingEquipment.ratedUdc", kv);
-        id
     }
 
     fn converter(&mut self, c: &Converter, unit: &str) {
@@ -384,23 +354,16 @@ impl Map<'_> {
             Some(end) => self.dc_connect((i, &id), "ACDCConverterDCTerminal", (2, 3), end, on),
             None => {
                 let (key, name) = (format!("{key}:ground"), format!("{name} ground"));
-                let id_ground = self.ground(&key, &name, unit, rated, on);
                 let b = &mut self.b;
-                let node = dc_node(b, &format!("{key}:node"), &name, unit);
-                let of = (id_ground.as_str(), name.as_str());
-                dc_terminal(b, "DCTerminal", (&key, 1), of, &node, on);
+                let node = dc::grounded_node(b, (&key, &name), unit, rated, on);
                 let own = self.keys[i].clone();
                 let of = (id.as_str(), name.as_str());
-                dc_terminal(b, "ACDCConverterDCTerminal", (&own, 3), of, &node, on)
+                dc::terminal(b, "ACDCConverterDCTerminal", (&own, 3), of, &node, on)
             }
         };
         let b = &mut self.b;
-        for (t, polarity) in [(plus, "positive"), (minus, "negative")] {
-            let polarity = format!("DCPolarityKind.{polarity}");
-            b.value(&t, "ACDCConverterDCTerminal.polarity", &polarity);
-        }
-        let now = |v: f64| if on { v } else { 0.0 };
-        b.num(&id, "ACDCConverter.idleLoss", c.losses.max(LEAST_LOSS));
+        dc::polarity(b, &plus, "positive");
+        dc::polarity(b, &minus, "negative");
         for (attr, column) in [
             ("switchingLoss", "swtLossFactor"),
             ("resistiveLoss", "resLossFactor"),
@@ -412,8 +375,6 @@ impl Map<'_> {
             }
         }
         let base = (o.positive("Snom").or(o.positive("P_max"))).unwrap_or(p.hypot(q).max(1.0));
-        b.num(&id, "ACDCConverter.baseS", base);
-        b.num(&id, "ACDCConverter.ratedUdc", rated);
         let range = |low: &str, high: &str| {
             let given = |c: &str| o.num(c).filter(|v| v.abs() < 9999.0);
             given(low).zip(given(high)).filter(|(low, high)| low < high)
@@ -426,23 +387,20 @@ impl Map<'_> {
             b.num(&id, "ACDCConverter.minP", low);
             b.num(&id, "ACDCConverter.maxP", high);
         }
-        b.num(&id, "ACDCConverter.p", now(p));
-        b.num(&id, "ACDCConverter.q", now(q));
-        b.num(&id, "ACDCConverter.targetPpcc", p);
-        b.num(&id, "ACDCConverter.targetUdc", udc);
-        let amps = now((p - c.losses) / udc * 1e3);
-        b.num(&id, "ACDCConverter.idc", amps);
-        b.num(&id, "ACDCConverter.udc", udc);
-        b.num(
-            &id,
-            "ACDCConverter.poleLossP",
-            now(c.losses).max(LEAST_LOSS),
-        );
-        let vm = self.vm(c.ac.point);
+        let ac_volts = self.vm(c.ac.point) * kv;
+        let operation = Operation {
+            p,
+            q,
+            rated,
+            volts: udc,
+            amps: (p - c.losses) / udc * 1e3,
+            ac_volts,
+            base,
+            idle_loss: c.losses,
+            loss: c.losses,
+        };
         let b = &mut self.b;
-        b.num(&id, "ACDCConverter.uc", vm * kv);
-        b.num(&id, "VsConverter.uv", vm * kv);
-        b.num(&id, "VsConverter.delta", 0.0);
+        dc::converter_values(b, &id, &operation, on);
         let active = match held {
             Mode {
                 dc_voltage: true, ..
@@ -450,11 +408,6 @@ impl Map<'_> {
             Mode { angle: true, .. } => "phasePcc",
             _ => "pPcc",
         };
-        b.value(
-            &id,
-            "VsConverter.pPccControl",
-            &format!("VsPpccControlKind.{active}"),
-        );
         if held.angle {
             b.num(&id, "VsConverter.targetPhasePcc", o.or("phisetp", 0.0));
             self.references.extend(on.then_some(self.root[c.ac.point]));
@@ -465,18 +418,14 @@ impl Map<'_> {
         } else {
             "reactivePcc"
         };
-        b.value(
-            &id,
-            "VsConverter.qPccControl",
-            &format!("VsQpccControlKind.{reactive}"),
-        );
-        b.num(&id, "VsConverter.targetQpcc", q);
+        dc::source_values(b, &id, &operation, active, reactive);
         if held.ac_voltage {
             b.num(&id, "VsConverter.targetUpcc", o.or("usetp", 1.0) * kv);
         }
         let known =
             o.num("m:P:busac").is_some() || (!held.dc_voltage && !held.angle && !held.ac_voltage);
         if known || !on {
+            let now = |v: f64| if on { v } else { 0.0 };
             self.sv.flow.push((t, now(p), now(q)));
         }
     }

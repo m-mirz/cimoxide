@@ -44,7 +44,7 @@ Data flow: RDFS/SHACL → `cimgen` → `cimmodel` (class tables) + `cimvalidatio
 | `cimoxide/` | `cimoxide` | facade re-exporting the above |
 | `cimoxide-cli/` | `cimoxide-cli` (binary `cimox`) | CLI |
 | `cimview/` | `cimoxide-view` | a model set's grid and tree, with findings, as JSON for whatever draws them; its files' index and text edits across them |
-| `cimimport/` | `cimoxide-import` | other grid formats into CGMES 3.0, as text in and files out: MATPOWER `.m`, UCTE-DEF `.uct`, PSS/E `.raw` and PowerFactory `.dgs`, each a module whose `parse` reads and whose `map` builds, with `grid` and `build` shared, and CGMES 2.4.15 sets (`cgmes24`, on decoded datasets, only what the versions differ in); tests read the `benchmark-grids/` submodule |
+| `cimimport/` | `cimoxide-import` | other grid formats into CGMES 3.0, as text in and files out: MATPOWER `.m`, UCTE-DEF `.uct`, PSS/E `.raw` and PowerFactory `.dgs`, each a module whose `parse` reads and whose `map` builds, with `grid`, `dc` and `build` shared, and CGMES 2.4.15 sets (`cgmes24`, on decoded datasets, only what the versions differ in); tests read the `benchmark-grids/` submodule |
 | `cimoxide-lsp/` | `cimoxide-lsp` (binary `cimlsp`) | language server; VS Code extension in `editors/vscode/` |
 | `cimoxide-mcp/` | `cimoxide-mcp` (binary `cimmcp`) | MCP server for chat clients; bundled and registered by the extension |
 | `cimoxide-py/` | — | PyO3 bindings, outside the workspace |

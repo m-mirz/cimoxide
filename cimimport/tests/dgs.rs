@@ -298,7 +298,12 @@ fn machines_and_loads_take_what_they_are_set_to() {
     is(g1, "SynchronousMachine.r", 0.01 * 110.0 * 110.0 / 100.0);
     let control = g1.get_ref("RegulatingCondEq.RegulatingControl").unwrap();
     is(&ds.entries[control], "RegulatingControl.targetValue", 112.2);
-    named(&ds, "HydroGeneratingUnit", "G1");
+    let unit = named(&ds, "HydroGeneratingUnit", "G1");
+    says(
+        unit,
+        "HydroGeneratingUnit.energyConversionCapability",
+        "HydroEnergyConversionKind.generator",
+    );
     assert_eq!(flow(&ds, g1), Some([-48.0, -7.0]));
 
     // 16 MW at a power factor of 0.8, half of it; the apparent power is stale.

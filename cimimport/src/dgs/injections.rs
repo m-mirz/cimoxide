@@ -9,7 +9,10 @@
 
 use super::map::{End, Map};
 use super::parse::Object;
-use crate::grid::{band, load, load_response, machine_kind, positive, shunt_sections, terminal};
+use crate::grid::{
+    Machine, band, capability_curve, load, load_response, machine_values, positive, shunt_sections,
+    terminal,
+};
 use crate::psse::{motor, parse::InductionMachine};
 
 /// From here on, in MW or Mvar, a limit is none.
@@ -241,37 +244,24 @@ impl Map<'_> {
             };
             self.regulate(&id, end, o.num("usetp").filter(|_| holds), on);
             let b = &mut self.b;
-            let unit = b.add(class, &format!("{}:unit", self.keys[i]), &name);
-            b.link(&unit, "Equipment.EquipmentContainer", &place.substation);
-            b.flag(&unit, "Equipment.inService", on);
-            if class == "WindGeneratingUnit" {
-                let kind = "WindGenUnitKind.onshore";
-                b.value(&unit, "WindGeneratingUnit.windGenUnitType", kind);
-            }
-            b.num(&unit, "GeneratingUnit.maxOperatingP", pmax);
-            b.num(&unit, "GeneratingUnit.minOperatingP", pmin);
-            let share = if reference && on { 1.0 } else { 0.0 };
-            b.num(&unit, "GeneratingUnit.normalPF", share);
-            b.link(&id, "RotatingMachine.GeneratingUnit", &unit);
             // At least the highest output, which CGMES checks against it.
             let rated = mva.max(pmax.abs()).max(pmin.abs());
-            b.num(&id, "RotatingMachine.ratedS", rated);
             let kv = of("ugn").filter(|u| *u > 0.0).unwrap_or(place.kv);
-            b.num(&id, "RotatingMachine.ratedU", kv);
+            let machine = Machine {
+                unit: class,
+                substation: &place.substation,
+                in_service: on,
+                p_range: [pmin, pmax],
+                p,
+                q_range: [low, high],
+                q,
+                rated: [rated, kv],
+                reference: reference && on,
+            };
+            machine_values(b, &id, (&self.keys[i], &name), &machine);
             if cos <= 1.0 {
                 b.num(&id, "RotatingMachine.ratedPowerFactor", cos);
             }
-            b.num(&id, "RotatingMachine.p", -p);
-            b.num(&id, "RotatingMachine.q", -q);
-            b.num(&id, "SynchronousMachine.minQ", low);
-            b.num(&id, "SynchronousMachine.maxQ", high);
-            let (kind, mode) = machine_kind(pmin, pmax, p);
-            let kind = format!("SynchronousMachineKind.{kind}");
-            b.value(&id, "SynchronousMachine.type", &kind);
-            let mode = format!("SynchronousMachineOperatingMode.{mode}");
-            b.value(&id, "SynchronousMachine.operatingMode", &mode);
-            let priority = i64::from(reference && on);
-            b.int(&id, "SynchronousMachine.referencePriority", priority);
             if let Some((curve, ..)) = &curve {
                 b.link(
                     &id,
@@ -328,22 +318,14 @@ impl Map<'_> {
             return None;
         }
         let key = format!("{}:capability", self.keys[i]);
-        let b = &mut self.b;
-        let curve = b.add("ReactiveCapabilityCurve", &key, c.name());
-        b.value(&curve, "Curve.curveStyle", "CurveStyle.straightLineYValues");
-        b.value(&curve, "Curve.xUnit", "UnitSymbol.W");
-        b.value(&curve, "Curve.y1Unit", "UnitSymbol.VAr");
-        b.value(&curve, "Curve.y2Unit", "UnitSymbol.VAr");
-        let mut range = (f64::MAX, f64::MIN);
-        for k in 0..count {
-            let (least, most) = (low[k].min(high[k]) * n, low[k].max(high[k]) * n);
-            range = (range.0.min(least), range.1.max(most));
-            let point = b.add("CurveData", &format!("{key}:{}", k + 1), "");
-            b.link(&point, "CurveData.Curve", &curve);
-            b.num(&point, "CurveData.xvalue", p[k] * n);
-            b.num(&point, "CurveData.y1value", least);
-            b.num(&point, "CurveData.y2value", most);
-        }
+        let points: Vec<[f64; 3]> = (0..count)
+            .map(|k| [p[k], low[k].min(high[k]), low[k].max(high[k])].map(|v| v * n))
+            .collect();
+        let range = points.iter().fold((f64::MAX, f64::MIN), |range, p| {
+            (range.0.min(p[1]), range.1.max(p[2]))
+        });
+        let class = "ReactiveCapabilityCurve";
+        let curve = capability_curve(&mut self.b, class, &key, c.name(), points);
         Some((curve, range.0, range.1))
     }
 

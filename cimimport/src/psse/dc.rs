@@ -18,9 +18,10 @@ use std::f64::consts::PI;
 
 use super::parse::{Converter, DcLine, MultiTerminal, VoltageSourceConverter, VscLine};
 use crate::build::Builder;
+use crate::dc::{self, Operation};
 use crate::grid::{
-    Impedance, Layout, STAR, Steps, SvState, UnionFind, end_values, kv_text, positive,
-    ratio_changer, terminal, transformer_end,
+    Impedance, Layout, STAR, Steps, SvState, UnionFind, capability_curve, end_values, kv_text,
+    positive, ratio_changer, terminal, transformer_end,
 };
 
 /// What a converter holds.
@@ -276,9 +277,6 @@ pub struct Ac<'a> {
     pub behind: Vec<(String, usize, bool)>,
 }
 
-/// The least a converter loses, MW: CGMES has none without losses.
-pub const LEAST_LOSS: f64 = 1e-6;
-
 /// How many lines of which kind were written, and what was decided for them.
 #[derive(Default)]
 pub struct Told {
@@ -508,38 +506,6 @@ pub fn multi_terminal(
     write(b, sv, ac, network, told);
 }
 
-/// A `DCNode` with its topological node, at voltage level or line `container`.
-pub fn dc_node(b: &mut Builder, key: &str, name: &str, container: &str) -> [String; 2] {
-    let node = b.add("DCNode", key, name);
-    b.link(&node, "DCNode.DCEquipmentContainer", container);
-    let topological = b.add("DCTopologicalNode", &format!("{key}:tnode"), name);
-    b.link(
-        &topological,
-        "DCTopologicalNode.DCEquipmentContainer",
-        container,
-    );
-    b.link(&node, "DCNode.DCTopologicalNode", &topological);
-    [node, topological]
-}
-
-/// A terminal of `class` between DC `equipment` and a node.
-pub fn dc_terminal(
-    b: &mut Builder,
-    class: &str,
-    (key, seq): (&str, usize),
-    (equipment, name): (&str, &str),
-    [node, topological]: &[String; 2],
-    on: bool,
-) -> String {
-    let t = b.add(class, &format!("{key}:t{seq}"), &format!("{name} T{seq}"));
-    b.link(&t, &format!("{class}.DCConductingEquipment"), equipment);
-    b.link(&t, "DCBaseTerminal.DCNode", node);
-    b.link(&t, "DCBaseTerminal.DCTopologicalNode", topological);
-    b.int(&t, "ACDCTerminal.sequenceNumber", seq as i64);
-    b.flag(&t, "ACDCTerminal.connected", on);
-    t
-}
-
 fn write(b: &mut Builder, sv: &mut SvState, ac: &mut Ac, network: Network, told: &mut Told) {
     let Network {
         key,
@@ -560,22 +526,9 @@ fn write(b: &mut Builder, sv: &mut SvState, ac: &mut Ac, network: Network, told:
 
     let containers: Vec<String> = (units.iter().enumerate())
         .map(|(k, u)| {
-            let id = b.add(
-                "DCConverterUnit",
-                &format!("{key}:unit{}", k + 1),
-                &format!("{title} {} unit", u.name),
-            );
-            b.link(
-                &id,
-                "DCConverterUnit.Substation",
-                ac.layout.substation(u.bus),
-            );
-            b.value(
-                &id,
-                "DCConverterUnit.operationMode",
-                "DCConverterOperatingModeKind.monopolarGroundReturn",
-            );
-            id
+            let key = format!("{key}:unit{}", k + 1);
+            let name = format!("{title} {} unit", u.name);
+            dc::unit(b, (&key, &name), ac.layout.substation(u.bus), false)
         })
         .collect();
     // A bus is where its converter is, or else on the line.
@@ -584,7 +537,7 @@ fn write(b: &mut Builder, sv: &mut SvState, ac: &mut Ac, network: Network, told:
             let unit = units.iter().position(|u| u.at == i);
             let container = unit.map_or(&line, |k| &containers[k]);
             let key = format!("{key}:bus{}", i + 1);
-            dc_node(b, &key, &format!("{title} {bus}"), container)
+            dc::node(b, &key, &format!("{title} {bus}"), container)
         })
         .collect();
 
@@ -596,38 +549,18 @@ fn write(b: &mut Builder, sv: &mut SvState, ac: &mut Ac, network: Network, told:
             "" => title.clone(),
             own => format!("{title} {own}"),
         };
-        let id = b.add("DCLineSegment", &key, &name);
-        b.link(&id, "Equipment.EquipmentContainer", &line);
-        b.flag(&id, "Equipment.inService", on);
-        b.num(&id, "DCLineSegment.resistance", *ohms);
-        // Only transients need them.
-        b.num(&id, "DCLineSegment.inductance", 0.0);
-        b.num(&id, "DCLineSegment.capacitance", 0.0);
-        b.num(&id, "DCConductingEquipment.ratedUdc", rated);
+        let id = dc::segment(b, (&key, &name), &line, *ohms, rated, on);
         for (seq, at) in [(1, from), (2, to)] {
             let of = (id.as_str(), name.as_str());
-            dc_terminal(b, "DCTerminal", (&key, seq), of, &nodes[*at], on);
+            dc::terminal(b, "DCTerminal", (&key, seq), of, &nodes[*at], on);
         }
     }
 
     for (k, u) in units.iter().enumerate() {
         let (key, name) = (format!("{key}:converter{}", k + 1), &u.name);
         let name = format!("{title} {name}");
-        let ground_name = format!("{name} ground");
-        let ground_key = format!("{key}:ground");
-        let ground = dc_node(
-            b,
-            &format!("{ground_key}:node"),
-            &ground_name,
-            &containers[k],
-        );
-        let id = b.add("DCGround", &ground_key, &ground_name);
-        b.link(&id, "Equipment.EquipmentContainer", &containers[k]);
-        b.flag(&id, "Equipment.inService", on);
-        b.num(&id, "DCGround.r", 0.0);
-        b.num(&id, "DCConductingEquipment.ratedUdc", rated);
-        let of = (id.as_str(), ground_name.as_str());
-        dc_terminal(b, "DCTerminal", (&ground_key, 1), of, &ground, on);
+        let ground = (format!("{key}:ground"), format!("{name} ground"));
+        let ground = dc::grounded_node(b, (&ground.0, &ground.1), &containers[k], rated, on);
 
         let class = match u.kind {
             Kind::Commutated(..) => "CsConverter",
@@ -647,15 +580,10 @@ fn write(b: &mut Builder, sv: &mut SvState, ac: &mut Ac, network: Network, told:
         let t = terminal(b, &id, &key, 1, &node[0], &node[1], on);
         for (seq, node, polarity) in [(2, &nodes[u.at], "positive"), (3, &ground, "negative")] {
             let of = (id.as_str(), name.as_str());
-            let t = dc_terminal(b, "ACDCConverterDCTerminal", (&key, seq), of, node, on);
-            b.value(
-                &t,
-                "ACDCConverterDCTerminal.polarity",
-                &format!("DCPolarityKind.{polarity}"),
-            );
+            let t = dc::terminal(b, "ACDCConverterDCTerminal", (&key, seq), of, node, on);
+            dc::polarity(b, &t, polarity);
         }
 
-        let now = |v: f64| if on { v } else { 0.0 };
         // Losses are in MW, MW per A and ohms. The least one counts where the
         // others stay below it now.
         let [constant, linear, least] = u.losses;
@@ -665,24 +593,29 @@ fn write(b: &mut Builder, sv: &mut SvState, ac: &mut Ac, network: Network, told:
         } else {
             (constant, linear)
         };
-        b.num(&id, "ACDCConverter.idleLoss", (idle / 1e3).max(LEAST_LOSS));
         if positive(switching) {
             b.num(&id, "ACDCConverter.switchingLoss", switching / 1e3);
         }
-        b.num(&id, "ACDCConverter.ratedUdc", rated);
-        b.num(&id, "ACDCConverter.p", now(u.p));
-        b.num(&id, "ACDCConverter.q", now(q));
-        b.num(&id, "ACDCConverter.targetPpcc", u.p);
-        b.num(&id, "ACDCConverter.targetUdc", u.volts);
-        b.num(&id, "ACDCConverter.idc", now(u.current * 1e3));
-        b.num(&id, "ACDCConverter.udc", u.volts);
-        b.num(&id, "ACDCConverter.uc", valves);
-        let losses = now(loss(u.losses, u.current)).max(LEAST_LOSS);
-        b.num(&id, "ACDCConverter.poleLossP", losses);
+        let base = match &u.kind {
+            Kind::Source(c, _) if positive(c.rating) => c.rating,
+            Kind::Source(..) => u.p.abs().max(1.0),
+            Kind::Commutated(..) => u.p.hypot(q).max(1.0),
+        };
+        let operation = Operation {
+            p: u.p,
+            q,
+            rated,
+            volts: u.volts,
+            amps: u.current * 1e3,
+            ac_volts: valves,
+            base,
+            idle_loss: idle / 1e3,
+            loss: loss(u.losses, u.current),
+        };
+        dc::converter_values(b, &id, &operation, on);
 
         match &u.kind {
             Kind::Commutated(c, cosines) => {
-                b.num(&id, "ACDCConverter.baseS", u.p.hypot(q).max(1.0));
                 let rectifies = u.current > 0.0 || (u.current == 0.0 && k == 0);
                 let (mode, limits) = if rectifies {
                     ("rectifier", ["maxAlpha", "minAlpha"])
@@ -725,23 +658,10 @@ fn write(b: &mut Builder, sv: &mut SvState, ac: &mut Ac, network: Network, told:
                 b.num(&id, "CsConverter.targetGamma", gamma);
             }
             Kind::Source(c, held) => {
-                b.num(&id, "VsConverter.uv", valves);
-                b.num(&id, "VsConverter.delta", 0.0);
-                let rating = if positive(c.rating) {
-                    c.rating
-                } else {
-                    u.p.abs().max(1.0)
-                };
-                b.num(&id, "ACDCConverter.baseS", rating);
                 let holds = match u.hold {
                     Hold::Voltage(_) => "udc",
                     _ => "pPcc",
                 };
-                b.value(
-                    &id,
-                    "VsConverter.pPccControl",
-                    &format!("VsPpccControlKind.{holds}"),
-                );
                 let control = if let Some((other, kv)) = held {
                     if let Some(other) = other {
                         b.link(&id, "ACDCConverter.PccTerminal", other);
@@ -755,15 +675,15 @@ fn write(b: &mut Builder, sv: &mut SvState, ac: &mut Ac, network: Network, told:
                     // power goes, so the power itself is held.
                     "reactivePcc"
                 };
-                b.num(&id, "VsConverter.targetQpcc", q);
-                b.value(
-                    &id,
-                    "VsConverter.qPccControl",
-                    &format!("VsQpccControlKind.{control}"),
-                );
+                dc::source_values(b, &id, &operation, holds, control);
                 let [highest, lowest] = c.q_limits;
                 if held.is_some() && highest < 9999.0 && lowest > -9999.0 && highest >= lowest {
-                    capability(b, &key, &name, &id, rating, [highest, lowest]);
+                    // The limits do not depend on the active power. PSS/E's are of
+                    // what feeds the AC network, and so are a curve's.
+                    let key = format!("{key}:capability");
+                    let points = [-base, base].map(|p| [p, lowest, highest]);
+                    let curve = capability_curve(b, "VsCapabilityCurve", &key, &name, points);
+                    b.link(&id, "VsConverter.CapabilityCurve", &curve);
                 }
             }
         }
@@ -779,14 +699,9 @@ fn write(b: &mut Builder, sv: &mut SvState, ac: &mut Ac, network: Network, told:
             (0..buses.len()).map(|i| (islands.find(i), i)).collect();
         members.sort_unstable();
         for (n, island) in members.chunk_by(|a, b| a.0 == b.0).enumerate() {
-            let id = b.add(
-                "DCTopologicalIsland",
-                &format!("{key}:island{}", n + 1),
-                &title,
-            );
-            for (_, i) in island {
-                b.link(&id, "DCTopologicalIsland.DCTopologicalNodes", &nodes[*i][1]);
-            }
+            let key = format!("{key}:island{}", n + 1);
+            let nodes = island.iter().map(|(_, i)| &nodes[*i][1]);
+            dc::island(b, (&key, &title), nodes);
         }
     }
 }
@@ -894,32 +809,6 @@ fn transformer(
     ac.behind.push((tn.clone(), u.bus, on));
     let taken = x * (p * p + q * q) / (ideal * ideal);
     ([cn, tn], volts, q - taken)
-}
-
-/// Limits on the reactive power that do not depend on the active one, as a
-/// curve. PSS/E's are of what feeds the AC network, and so are a curve's.
-fn capability(
-    b: &mut Builder,
-    key: &str,
-    name: &str,
-    converter: &str,
-    rating: f64,
-    [highest, lowest]: [f64; 2],
-) {
-    let key = format!("{key}:capability");
-    let curve = b.add("VsCapabilityCurve", &key, name);
-    b.value(&curve, "Curve.curveStyle", "CurveStyle.straightLineYValues");
-    b.value(&curve, "Curve.xUnit", "UnitSymbol.W");
-    b.value(&curve, "Curve.y1Unit", "UnitSymbol.VAr");
-    b.value(&curve, "Curve.y2Unit", "UnitSymbol.VAr");
-    b.link(converter, "VsConverter.CapabilityCurve", &curve);
-    for (k, x) in [-rating, rating].into_iter().enumerate() {
-        let point = b.add("CurveData", &format!("{key}:{}", k + 1), "");
-        b.link(&point, "CurveData.Curve", &curve);
-        b.num(&point, "CurveData.xvalue", x);
-        b.num(&point, "CurveData.y1value", lowest);
-        b.num(&point, "CurveData.y2value", highest);
-    }
 }
 
 #[cfg(test)]

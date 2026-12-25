@@ -965,15 +965,8 @@ pub fn convert(file: &File, stem: &str, options: &Options) -> Result<Converted, 
         n => format!("{n} {text}"),
     });
     let notes = notes.collect();
-    let header = Header {
-        time: options
-            .time
-            .clone()
-            .unwrap_or_else(|| "1970-01-01T00:00:00Z".to_string()),
-        scenario_time: None,
-        description: format!("Converted from the DGS file {stem} by cimoxide-import"),
-        modeling_authority_set: "urn:cimoxide:import:dgs".to_string(),
-    };
+    let description = format!("Converted from the DGS file {stem} by cimoxide-import");
+    let header = Header::new("dgs", description, options);
     let files = map
         .b
         .finish(stem, &header, &codes)
