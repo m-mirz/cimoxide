@@ -788,3 +788,44 @@ fn convert_writes_a_model_set_of_its_own() {
     assert!(err && outside.contains("output"), "{outside}");
     std::fs::remove_dir_all(repo_root().join(&dir)).unwrap();
 }
+
+#[test]
+fn a_cgmes_2_4_set_is_said_to_be_one() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cgmes24");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("old.xml"),
+        r#"<rdf:RDF xmlns:cim="http://iec.ch/TC57/2013/CIM-schema-cim16#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><cim:BaseVoltage rdf:ID="_a"/></rdf:RDF>"#,
+    )
+    .unwrap();
+    let mut s = Server::start();
+    for tool in ["summary", "validate"] {
+        let old = s.ok(tool, json!({ "path": dir }));
+        assert!(old.contains("CGMES 2.4.15"), "{tool}: {old}");
+        let new = s.ok(tool, json!({ "path": MICROGRID }));
+        assert!(!new.contains("CGMES 2.4.15"), "{tool}: {new}");
+    }
+}
+
+#[test]
+fn a_cgmes_2_4_directory_converts_to_a_set_beside_it() {
+    let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cgmes24-convert");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(base.join("old")).unwrap();
+    std::fs::write(
+        base.join("old/g_EQ.xml"),
+        r#"<rdf:RDF xmlns:cim="http://iec.ch/TC57/2013/CIM-schema-cim16#" xmlns:md="http://iec.ch/TC57/61970-552/ModelDescription/1#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><md:FullModel rdf:about="urn:uuid:m"><md:Model.profile>http://entsoe.eu/CIM/EquipmentCore/3/1</md:Model.profile></md:FullModel><cim:BaseVoltage rdf:ID="_a"/></rdf:RDF>"#,
+    )
+    .unwrap();
+    let mut s = Server::start();
+    let source = base.join("old");
+    let said = s.ok("convert", json!({ "source": source }));
+    assert!(said.contains("from CGMES 2.4.15"), "{said}");
+    let new = s.ok("summary", json!({ "path": base.join("old-cgmes3") }));
+    assert!(
+        new.contains("BaseVoltage") && !new.contains("2.4.15"),
+        "{new}"
+    );
+    let (said, err) = s.call("convert", json!({ "source": source, "output": source }));
+    assert!(err && said.contains("own directory"), "{said}");
+}

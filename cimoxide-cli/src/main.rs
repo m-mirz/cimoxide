@@ -11,6 +11,37 @@ fn or_die<T, E: std::fmt::Display>(result: Result<T, E>, context: &str) -> T {
     })
 }
 
+/// Decode each file on its own, warning of those that are CGMES 2.4.15.
+fn decode_files(
+    paths: &[&std::path::Path],
+) -> Result<Vec<cimmodel::CimDataset>, Box<dyn std::error::Error>> {
+    let datasets = cimmodel::CimDataset::decode_files_parallel_separate(paths)?;
+    let old: Vec<String> = paths
+        .iter()
+        .zip(&datasets)
+        .filter(|(_, ds)| ds.is_cgmes_2_4())
+        .map(|(path, _)| path.display().to_string())
+        .collect();
+    if !old.is_empty() {
+        eprintln!(
+            "warning: CGMES 2.4.15, read as CGMES 3.0; what 3.0 renamed or dropped \
+             (types of limits, boundary data) is not understood; `cimox convert` turns it into 3.0: {}",
+            old.join(", ")
+        );
+    }
+    Ok(datasets)
+}
+
+fn merged(datasets: Vec<cimmodel::CimDataset>) -> cimmodel::CimDataset {
+    datasets
+        .into_iter()
+        .reduce(|mut a, b| {
+            a.merge(b);
+            a
+        })
+        .unwrap_or_default()
+}
+
 fn usage() -> ! {
     eprintln!("Usage:");
     eprintln!("  cimox import [--json] <xml-files...>");
@@ -20,6 +51,7 @@ fn usage() -> ! {
     eprintln!(
         "                [--no-breakers] [--no-name-grouping] [--time <2026-01-01T00:00:00Z>]"
     );
+    eprintln!("  cimox convert <CGMES 2.4.15 xml-files...> --out <dir/> [--zip]");
     eprintln!("  cimox convert --to json <xml-files...> [--out <output.json>]");
     eprintln!("  cimox convert --to xml  <input.json>   [--out <output.xml>]");
     eprintln!("  cimox convert --to xml  <input.json>   --profile EQ,SSH [--out <dir/>]");
@@ -139,6 +171,17 @@ fn main() {
         );
         usage();
     }
+    // A CGMES 2.4.15 set converts to 3.0 when nothing else is asked.
+    let xml = |p: &PathBuf| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("xml"));
+    if to_format.as_deref().is_none_or(|f| f == "cgmes")
+        && profile_str.is_none()
+        && import == cimimport::Options::default()
+        && !input_files.is_empty()
+        && input_files.iter().all(xml)
+    {
+        cmd_cgmes24(&input_files, out_path.as_deref(), zip);
+        return;
+    }
     if zip || !import.breakers || !import.name_grouping || import.time.is_some() {
         eprintln!(
             "error: --zip, --no-breakers, --no-name-grouping and --time are for MATPOWER, UCTE-DEF and PSS/E files"
@@ -225,6 +268,64 @@ fn cmd_import_convert(
     }
 }
 
+/// A CGMES 2.4.15 model set converted to CGMES 3.0, into `out`, or into one
+/// `cgmes3.zip` there. The files keep their names, so `out` must be said, and
+/// must not be where they are.
+fn cmd_cgmes24(files: &[PathBuf], out: Option<&std::path::Path>, zip: bool) {
+    let texts: Vec<(String, String)> = files
+        .iter()
+        .map(|f| {
+            let name = f.display().to_string();
+            let text = or_die(std::fs::read_to_string(f), &format!("error reading {name}"));
+            (name, text)
+        })
+        .collect();
+    let set: Vec<(&str, &str)> = texts
+        .iter()
+        .map(|(n, t)| (n.as_str(), t.as_str()))
+        .collect();
+    let model = or_die(cimimport::cgmes24(&set), "error converting to CGMES 3.0");
+    let Some(dir) = out else {
+        eprintln!("error: --out <dir/> is required: the converted files keep their names");
+        usage();
+    };
+    or_die(
+        std::fs::create_dir_all(dir),
+        &format!("error creating directory {}", dir.display()),
+    );
+    for note in &model.notes {
+        eprintln!("note: {note}");
+    }
+    if zip {
+        let path = dir.join("cgmes3.zip");
+        or_die(
+            write_zip(&path, &model.files),
+            &format!("error writing {}", path.display()),
+        );
+        println!("{}", path.display());
+        return;
+    }
+    let sources: Vec<PathBuf> = files.iter().filter_map(|f| f.canonicalize().ok()).collect();
+    for (name, _) in &model.files {
+        let path = dir.join(name);
+        if path.canonicalize().is_ok_and(|p| sources.contains(&p)) {
+            eprintln!(
+                "error: {} is a file being converted; choose another --out",
+                path.display()
+            );
+            process::exit(1);
+        }
+    }
+    for (name, xml) in &model.files {
+        let path = dir.join(name);
+        or_die(
+            std::fs::write(&path, xml),
+            &format!("error writing {}", path.display()),
+        );
+        println!("{}", path.display());
+    }
+}
+
 /// `files` as `(name, text)` in a deflated zip at `path`.
 fn write_zip(path: &std::path::Path, files: &[(String, String)]) -> Result<(), String> {
     use std::io::Write as _;
@@ -243,10 +344,7 @@ fn write_zip(path: &std::path::Path, files: &[(String, String)]) -> Result<(), S
 
 fn cmd_to_json(xml_files: &[PathBuf], out: Option<&std::path::Path>) {
     let paths: Vec<&std::path::Path> = xml_files.iter().map(PathBuf::as_path).collect();
-    let ds = or_die(
-        cimmodel::CimDataset::decode_files_parallel(&paths),
-        "error decoding XML",
-    );
+    let ds = or_die(decode_files(&paths).map(merged), "error decoding XML");
     let json = cimmodel::convert::dataset_to_json(&ds);
     let text = or_die(
         serde_json::to_string_pretty(&json),
@@ -349,10 +447,7 @@ fn cmd_import(args: &[String]) {
 
     // Decode all files in parallel, collecting per-file counts before merging.
     let paths: Vec<&std::path::Path> = input_files.iter().map(PathBuf::as_path).collect();
-    let datasets = or_die(
-        cimmodel::CimDataset::decode_files_parallel_separate(&paths),
-        "error decoding input",
-    );
+    let datasets = or_die(decode_files(&paths), "error decoding input");
 
     let mut per_file: Vec<FileResult> = Vec::new();
     let mut combined = cimmodel::CimDataset::new();
@@ -500,10 +595,7 @@ fn cmd_validate(args: &[String]) {
 
     // Decode each file separately (in parallel) to enable per-profile pre-merge validation.
     let paths: Vec<&std::path::Path> = input_files.iter().map(PathBuf::as_path).collect();
-    let datasets = or_die(
-        cimmodel::CimDataset::decode_files_parallel_separate(&paths),
-        "error decoding input",
-    );
+    let datasets = or_die(decode_files(&paths), "error decoding input");
 
     let solved_override = if force_solved {
         Some(true)
@@ -737,10 +829,7 @@ fn cmd_query(args: &[String]) {
     }
 
     let paths: Vec<&std::path::Path> = input_files.iter().map(PathBuf::as_path).collect();
-    let dataset = or_die(
-        cimmodel::CimDataset::decode_files_parallel(&paths),
-        "error decoding input",
-    );
+    let dataset = or_die(decode_files(&paths).map(merged), "error decoding input");
     let store = or_die(
         cimsparql::CimStore::from_dataset(&dataset),
         "error building RDF graph",

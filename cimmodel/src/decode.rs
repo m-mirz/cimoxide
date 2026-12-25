@@ -30,6 +30,9 @@ pub fn is_cim(text: &str) -> bool {
     .any(|marker| head.contains(marker))
 }
 
+/// The namespace of CGMES 2.4.15's classes.
+const CIM16: &str = "http://iec.ch/TC57/2013/CIM-schema-cim16#";
+
 /// How a dataset's files wrote one field of one class
 /// ([`CimDataset::field_forms`]). Each part is the first the files showed;
 /// a field written two ways keeps the first.
@@ -112,6 +115,21 @@ impl CimDataset {
             foreign: FastMap::default(),
             differences: Vec::new(),
         }
+    }
+
+    /// Whether any object was written as CGMES 2.4.15. The decoder finds its
+    /// classes in the 3.0 tables by name alone, so it is read as 3.0, and what
+    /// 3.0 renamed or dropped is held under a key no profile writes.
+    ///
+    /// Told by the objects, not by the namespaces declared: NC files name
+    /// CIM16 in their headers, and reference data declares it, to refer to it.
+    pub fn is_cgmes_2_4(&self) -> bool {
+        self.type_ns.values().any(|ns| same_ns(ns, CIM16))
+            || self.differences.iter().any(|d| {
+                [&d.forward, &d.reverse, &d.preconditions]
+                    .iter()
+                    .any(|ds| ds.is_cgmes_2_4())
+            })
     }
 
     /// Decode an RDF/XML string into a CimDataset, using the provided type registry.

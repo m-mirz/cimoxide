@@ -21,6 +21,10 @@ cimox convert --to xml <input.json> [--profile EQ,SSH] [--out <output.xml|dir/>]
 cimox convert <case.m | file.uct ...> [--out <dir/>] [--zip]
               [--no-breakers] [--no-name-grouping] [--time <2026-01-01T00:00:00Z>]
 
+# Convert a CGMES 2.4.15 model set, boundary files included, to CGMES 3.0. mRIDs and file names
+# stay; what changed or has no place in 3.0 goes to stderr. Dynamics files are left out.
+cimox convert <xml-files...> --out <dir/> [--zip]
+
 # Run SHACL + SPARQL validation
 cimox validate [--profiles EQ,SSH,...] [--solved] [--not-solved]
                [--common] [--quality] [--silence rule1,rule2]
@@ -91,7 +95,7 @@ for `convert`, which writes a converted model set into the workspace:
 | `validate` | the findings of `cimox validate`, by rule, filterable |
 | `sparql` | a SPARQL query over the merged CGMES data |
 | `describe_class` | a class's, attribute's, enumeration's or enumeration value's definition from the ENTSO-E vocabulary, and what a class carries |
-| `convert` | a MATPOWER case, UCTE-DEF file or PSS/E `.raw` or `.rawx` file converted to CGMES, written as a model set of its own, with the conversion's notes |
+| `convert` | a MATPOWER case, UCTE-DEF file, PSS/E `.raw` or `.rawx` file or CGMES 2.4.15 model set converted to CGMES 3.0, written as a model set of its own, with the conversion's notes |
 
 A model set is decoded once and kept until one of its files changes. `--dir <path>` (else
 `CIMOXIDE_MODEL_DIR`, else the working directory) is where relative paths resolve. The VS Code
@@ -121,7 +125,7 @@ see [`cimoxide-mcp/README.md`](cimoxide-mcp/README.md).
 | `cimoxide` | Facade re-exporting `cimmodel` (as `model`), `cimvalidation`, `cimimport` (as `import`) and `cimsparql` |
 | `cimoxide-cli` | The command-line tool, `cimox` |
 | `cimview` | A model set's grid and tree, with findings, as JSON for whatever draws them |
-| `cimimport` | Other grid formats into CGMES 3.0 (EQ, SSH, TP, SV, and SC for PSS/E machines with short-circuit data): MATPOWER `.m` cases, UCTE-DEF `.uct` files and PSS/E `.raw` and `.rawx` files |
+| `cimimport` | Other grid formats into CGMES 3.0 (EQ, SSH, TP, SV, and SC for PSS/E machines with short-circuit data): MATPOWER `.m` cases, UCTE-DEF `.uct` files, PSS/E `.raw` and `.rawx` files and CGMES 2.4.15 model sets |
 | `cimoxide-lsp` | `cimlsp`, the language server; its VS Code extension is `editors/vscode/` |
 | `cimoxide-mcp` | `cimmcp`, the MCP server for chat clients |
 | `cimoxide-py` | Python bindings (PyO3, built with `maturin`, outside the Cargo workspace) |

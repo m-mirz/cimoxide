@@ -155,3 +155,58 @@ fn what_cannot_be_converted_is_refused() {
     std::fs::write(&file, "not a UCTE file\n").unwrap();
     refused(&["convert", file.to_str().unwrap()], "error converting");
 }
+
+#[test]
+fn cgmes_2_4_files_are_named_in_a_warning() {
+    let dir = out("cgmes24");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = |name: &str, ns: &str| {
+        let path = dir.join(name);
+        let xml = format!(
+            r#"<rdf:RDF xmlns:cim="http://iec.ch/TC57/{ns}#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><cim:BaseVoltage rdf:ID="_{name}"/></rdf:RDF>"#
+        );
+        std::fs::write(&path, xml).unwrap();
+        path.display().to_string()
+    };
+    let old = file("old.xml", "2013/CIM-schema-cim16");
+    let new = file("new.xml", "CIM100");
+    for command in [&["convert", "--to", "json"][..], &["import"], &["validate"]] {
+        let run = cimox(&[command, &[&old, &new]].concat());
+        let said = text(&run.stderr);
+        assert!(said.contains("CGMES 2.4.15"), "{command:?}: {said}");
+        assert!(
+            said.contains("old.xml") && !said.contains("new.xml"),
+            "{said}"
+        );
+        let run = cimox(&[command, &[new.as_str()]].concat());
+        assert!(!text(&run.stderr).contains("2.4.15"), "{command:?}");
+    }
+}
+
+#[test]
+fn a_cgmes_2_4_set_becomes_3_0() {
+    let dir = out("cgmes24-set");
+    std::fs::create_dir_all(&dir).unwrap();
+    let eq = dir.join("g_EQ.xml");
+    std::fs::write(
+        &eq,
+        r#"<rdf:RDF xmlns:cim="http://iec.ch/TC57/2013/CIM-schema-cim16#" xmlns:md="http://iec.ch/TC57/61970-552/ModelDescription/1#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><md:FullModel rdf:about="urn:uuid:m"><md:Model.profile>http://entsoe.eu/CIM/EquipmentCore/3/1</md:Model.profile></md:FullModel><cim:BaseVoltage rdf:ID="_a"/></rdf:RDF>"#,
+    )
+    .unwrap();
+    let eq = eq.to_str().unwrap();
+
+    // The files keep their names, so where they go must be said, and differ.
+    let run = cimox(&["convert", eq]);
+    assert!(!run.status.success());
+    assert!(text(&run.stderr).contains("--out"), "{}", text(&run.stderr));
+    let run = cimox(&["convert", eq, "--out", dir.to_str().unwrap()]);
+    assert!(!run.status.success());
+    assert!(text(&run.stderr).contains("being converted"));
+    assert!(std::fs::read_to_string(eq).unwrap().contains("cim16"));
+
+    let to = dir.join("new");
+    let run = cimox(&["convert", eq, "--out", to.to_str().unwrap()]);
+    assert!(run.status.success(), "{}", text(&run.stderr));
+    let new = std::fs::read_to_string(to.join("g_EQ.xml")).unwrap();
+    assert!(new.contains("CoreEquipment-EU/3.0") && !new.contains("cim16"));
+}
