@@ -433,6 +433,23 @@ fn every_file_converts_and_validates() {
 }
 
 #[test]
+fn a_case_converts_alike_from_raw_and_rawx() {
+    for name in [
+        "IEEE_14_bus_completed_rev35",
+        "IEEE_14_bus_nodeBreaker_rev35",
+        "twoSubstations_rev35",
+    ] {
+        let raw = convert(&format!("{name}.raw"));
+        let rawx = convert(&format!("{name}.rawx"));
+        for ((file, a), (_, b)) in raw.files.iter().zip(&rawx.files) {
+            assert!(a == b, "{file} differs");
+        }
+        assert_eq!(raw.files.len(), rawx.files.len(), "{name}");
+        assert_eq!(raw.notes, rawx.notes, "{name}");
+    }
+}
+
+#[test]
 fn converting_twice_gives_the_same_files() {
     for name in FILES {
         let (a, b) = (convert(name), convert(name));

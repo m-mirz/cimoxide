@@ -390,12 +390,14 @@ pub fn branch_class(z: &Impedance) -> &'static str {
 }
 
 /// The values of the branch `id` of [`branch_class`], its base voltage `bv`,
-/// and a `Line` of its own in `region` to hold it.
+/// and a `Line` of its own in `region` to hold it. `km` is a line's length, 0
+/// where the source has none.
 pub fn branch_values(
     b: &mut Builder,
     id: &str,
     (key, name): (&str, &str),
     z: &Impedance,
+    km: f64,
     bv: &str,
     region: &str,
 ) {
@@ -406,14 +408,19 @@ pub fn branch_values(
     if class == "ACLineSegment" {
         b.num(id, "ACLineSegment.bch", z.b);
         b.num(id, "ACLineSegment.gch", z.g);
-        b.num(id, "Conductor.length", 0.0);
+        b.num(id, "Conductor.length", km);
     }
     let line = b.add("Line", &format!("{key}:line"), name);
     b.link(&line, "Line.Region", region);
     b.link(id, "Equipment.EquipmentContainer", &line);
 }
 
-/// A winding of the transformer `of`, its end `n`, rated `u` kV.
+/// How a winding is connected where the source does not say.
+pub const STAR: (&str, i64) = ("Y", 0);
+
+/// A winding of the transformer `of`, its end `n`, rated `u` kV, with how it is
+/// connected (`Y`, `Yn`, `D`) and its phase angle clock.
+#[allow(clippy::too_many_arguments)]
 pub fn transformer_end(
     b: &mut Builder,
     (key, name): (&str, &str),
@@ -422,6 +429,7 @@ pub fn transformer_end(
     terminal: &str,
     bv: &str,
     u: f64,
+    connection: (&str, i64),
 ) -> String {
     let id = b.add(
         "PowerTransformerEnd",
@@ -433,12 +441,13 @@ pub fn transformer_end(
     b.link(&id, "TransformerEnd.BaseVoltage", bv);
     b.int(&id, "TransformerEnd.endNumber", n as i64);
     b.num(&id, "PowerTransformerEnd.ratedU", u);
+    let (kind, clock) = connection;
     b.value(
         &id,
         "PowerTransformerEnd.connectionKind",
-        "WindingConnection.Y",
+        &format!("WindingConnection.{kind}"),
     );
-    b.int(&id, "PowerTransformerEnd.phaseAngleClock", 0);
+    b.int(&id, "PowerTransformerEnd.phaseAngleClock", clock);
     id
 }
 
@@ -549,6 +558,51 @@ fn tap_steps(b: &mut Builder, id: &str, u: f64, steps: Steps) {
     b.int(id, "TapChanger.neutralStep", steps.neutral);
     b.int(id, "TapChanger.normalStep", steps.at);
     b.num(id, "TapChanger.neutralU", u);
+}
+
+/// A deviation as `TapChangerTablePoint`s have it: percent, without the rounding
+/// that would keep a step like the present one from having none.
+pub fn percent(factor: f64) -> f64 {
+    ((factor - 1.0) * 1e11).round() / 1e9
+}
+
+/// What a step of a tap changer's table does: its ratio, its angle in degrees,
+/// and the percent by which it changes r, x, g and b.
+#[derive(Clone, Copy, Debug)]
+pub struct Point {
+    pub ratio: f64,
+    pub angle: f64,
+    pub change: [f64; 4],
+}
+
+/// The table of a phase tap changer (`shifts`) or a ratio one, whose `points`
+/// begin at step `low`.
+pub fn tap_table(
+    b: &mut Builder,
+    (key, name): (&str, &str),
+    shifts: bool,
+    low: i64,
+    points: impl IntoIterator<Item = Point>,
+) -> String {
+    let class = if shifts {
+        "PhaseTapChangerTable"
+    } else {
+        "RatioTapChangerTable"
+    };
+    let table = b.add(class, key, name);
+    for (step, point) in (low..).zip(points) {
+        let id = b.add(&format!("{class}Point"), &format!("{key}:{step}"), "");
+        b.link(&id, &format!("{class}Point.{class}"), &table);
+        b.int(&id, "TapChangerTablePoint.step", step);
+        b.num(&id, "TapChangerTablePoint.ratio", point.ratio);
+        if shifts {
+            b.num(&id, "PhaseTapChangerTablePoint.angle", point.angle);
+        }
+        for (attr, change) in ["r", "x", "g", "b"].into_iter().zip(point.change) {
+            b.num(&id, &format!("TapChangerTablePoint.{attr}"), change);
+        }
+    }
+    table
 }
 
 /// One step either way of `degrees`, set at `degrees`: a range whose largest
@@ -688,7 +742,7 @@ pub fn voltage_limits(
 /// What a machine is, by the range of its output (`pmin`, `pmax`, positive
 /// producing), as CGMES ties the two together, and what it does now, by its
 /// output `p`: its `SynchronousMachineKind` and `SynchronousMachineOperatingMode`.
-pub fn machine_kind(pmin: f64, pmax: f64, p: f64) -> (&'static str, &'static str) {
+fn machine_kind([pmin, pmax]: [f64; 2], p: f64) -> (&'static str, &'static str) {
     match (pmin < 0.0, pmax > 0.0) {
         (false, true) => ("generator", "generator"),
         (true, true) if p < 0.0 => ("generatorOrMotor", "motor"),
@@ -696,6 +750,93 @@ pub fn machine_kind(pmin: f64, pmax: f64, p: f64) -> (&'static str, &'static str
         (true, false) => ("motor", "motor"),
         (false, false) => ("condenser", "condenser"),
     }
+}
+
+/// A synchronous machine and what drives it. Power is positive producing, in
+/// MW and Mvar.
+pub struct Machine<'a> {
+    /// The class of its `GeneratingUnit`.
+    pub unit: &'a str,
+    /// Where the unit is.
+    pub substation: &'a str,
+    pub in_service: bool,
+    /// Lowest and highest active power.
+    pub p_range: [f64; 2],
+    pub p: f64,
+    /// Lowest and highest reactive power.
+    pub q_range: [f64; 2],
+    pub q: f64,
+    /// MVA and kV.
+    pub rated: [f64; 2],
+    /// Whether it takes the imbalance of its grid.
+    pub reference: bool,
+}
+
+/// The unit of the `SynchronousMachine` `id`, whose key and name are given, and
+/// the values of both. Returns the unit.
+pub fn machine_values(b: &mut Builder, id: &str, (key, name): (&str, &str), m: &Machine) -> String {
+    let unit = b.add(m.unit, &format!("{key}:unit"), name);
+    b.link(&unit, "Equipment.EquipmentContainer", m.substation);
+    b.flag(&unit, "Equipment.inService", m.in_service);
+    // Both are required, and no source says them.
+    match m.unit {
+        "HydroGeneratingUnit" => b.value(
+            &unit,
+            "HydroGeneratingUnit.energyConversionCapability",
+            "HydroEnergyConversionKind.generator",
+        ),
+        "WindGeneratingUnit" => b.value(
+            &unit,
+            "WindGeneratingUnit.windGenUnitType",
+            "WindGenUnitKind.onshore",
+        ),
+        _ => {}
+    }
+    b.num(&unit, "GeneratingUnit.minOperatingP", m.p_range[0]);
+    b.num(&unit, "GeneratingUnit.maxOperatingP", m.p_range[1]);
+    let share = if m.reference { 1.0 } else { 0.0 };
+    b.num(&unit, "GeneratingUnit.normalPF", share);
+
+    b.link(id, "RotatingMachine.GeneratingUnit", &unit);
+    b.num(id, "RotatingMachine.ratedS", m.rated[0]);
+    b.num(id, "RotatingMachine.ratedU", m.rated[1]);
+    b.num(id, "SynchronousMachine.minQ", m.q_range[0]);
+    b.num(id, "SynchronousMachine.maxQ", m.q_range[1]);
+    let (kind, mode) = machine_kind(m.p_range, m.p);
+    let kind = format!("SynchronousMachineKind.{kind}");
+    b.value(id, "SynchronousMachine.type", &kind);
+    let mode = format!("SynchronousMachineOperatingMode.{mode}");
+    b.value(id, "SynchronousMachine.operatingMode", &mode);
+    // Load sign: a machine producing has negative p and q.
+    b.num(id, "RotatingMachine.p", -m.p);
+    b.num(id, "RotatingMachine.q", -m.q);
+    let priority = i64::from(m.reference);
+    b.int(id, "SynchronousMachine.referencePriority", priority);
+    unit
+}
+
+/// A capability curve of `class`: at each active power, the lowest and the
+/// highest reactive power.
+pub fn capability_curve(
+    b: &mut Builder,
+    class: &str,
+    key: &str,
+    name: &str,
+    points: impl IntoIterator<Item = [f64; 3]>,
+) -> String {
+    let curve = b.add(class, key, name);
+    b.value(&curve, "Curve.curveStyle", "CurveStyle.straightLineYValues");
+    b.value(&curve, "Curve.xUnit", "UnitSymbol.W");
+    b.value(&curve, "Curve.y1Unit", "UnitSymbol.VAr");
+    b.value(&curve, "Curve.y2Unit", "UnitSymbol.VAr");
+    for (k, [p, lowest, highest]) in points.into_iter().enumerate() {
+        let point = b.add("CurveData", &format!("{key}:{}", k + 1), "");
+        b.link(&point, "CurveData.Curve", &curve);
+        b.num(&point, "CurveData.xvalue", p);
+        b.num(&point, "CurveData.y1value", lowest);
+        b.num(&point, "CurveData.y2value", highest);
+    }
+    curve
 }
 
 /// A control holding the voltage at `terminal` at `kv`.
@@ -718,6 +859,51 @@ pub fn voltage_control(b: &mut Builder, key: &str, name: &str, terminal: &str, k
     id
 }
 
+/// A control's terminal, and its target in the middle of `band`, highest and
+/// lowest. A `discrete` control leaves what is within the band alone; one that
+/// moves continuously has none in CGMES.
+pub fn band(
+    b: &mut Builder,
+    control: &str,
+    terminal: &str,
+    band: [f64; 2],
+    unit: &str,
+    discrete: bool,
+) {
+    let [high, low] = band;
+    b.link(control, "RegulatingControl.Terminal", terminal);
+    b.num(control, "RegulatingControl.targetValue", (high + low) / 2.0);
+    b.flag(control, "RegulatingControl.discrete", discrete);
+    if discrete {
+        let width = (high - low).abs();
+        b.num(control, "RegulatingControl.targetDeadband", width);
+    }
+    b.value(control, "RegulatingControl.targetValueUnitMultiplier", unit);
+}
+
+/// What moves a tap changer to keep `mode`, `voltage`, `activePower` or
+/// `reactivePower`, at `terminal` within `limits`, highest and lowest, in kV, MW
+/// or Mvar.
+pub fn tap_control(
+    b: &mut Builder,
+    (key, name): (&str, &str),
+    mode: &str,
+    terminal: &str,
+    limits: [f64; 2],
+    enabled: bool,
+) -> String {
+    let id = b.add("TapChangerControl", key, name);
+    let kind = format!("RegulatingControlModeKind.{mode}");
+    b.value(&id, "RegulatingControl.mode", &kind);
+    let unit = match mode {
+        "voltage" => "UnitMultiplier.k",
+        _ => "UnitMultiplier.M",
+    };
+    band(b, &id, terminal, limits, unit, true);
+    b.flag(&id, "RegulatingControl.enabled", enabled);
+    id
+}
+
 /// A load of `p` and `q` at one bus, or, as CGMES has no negative loads, an
 /// `EquivalentInjection` for it.
 pub fn load(b: &mut Builder, key: &str, name: &str, vl: &str, p: f64, q: f64) -> String {
@@ -726,7 +912,6 @@ pub fn load(b: &mut Builder, key: &str, name: &str, vl: &str, p: f64, q: f64) ->
         b.num(&id, "EquivalentInjection.p", p);
         b.num(&id, "EquivalentInjection.q", q);
         b.flag(&id, "EquivalentInjection.regulationCapability", false);
-        b.flag(&id, "EquivalentInjection.regulationStatus", false);
         id
     } else {
         let id = b.add("EnergyConsumer", key, name);
@@ -736,6 +921,25 @@ pub fn load(b: &mut Builder, key: &str, name: &str, vl: &str, p: f64, q: f64) ->
     };
     b.link(&id, "Equipment.EquipmentContainer", vl);
     b.flag(&id, "Equipment.inService", true);
+    id
+}
+
+/// How a load follows its voltage: the shares of constant power, current and
+/// impedance in its P and in its Q.
+pub fn load_response(b: &mut Builder, key: &str, p: [f64; 3], q: [f64; 3]) -> String {
+    let percent = |v: [f64; 3]| {
+        let of = v.map(|v| format!("{:.0}", v * 100.0));
+        of.join("/")
+    };
+    let name = format!("ZIP P {} Q {}", percent(p), percent(q));
+    let id = b.add("LoadResponseCharacteristic", key, &name);
+    b.flag(&id, "LoadResponseCharacteristic.exponentModel", false);
+    for (power, shares) in [("p", p), ("q", q)] {
+        for (kind, share) in ["Power", "Current", "Impedance"].into_iter().zip(shares) {
+            let attr = format!("LoadResponseCharacteristic.{power}Constant{kind}");
+            b.num(&id, &attr, share);
+        }
+    }
     id
 }
 

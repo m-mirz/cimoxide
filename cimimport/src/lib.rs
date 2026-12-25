@@ -1,11 +1,12 @@
 //! Importers from other power-grid formats into CGMES 3.0: MATPOWER cases
-//! ([`matpower`]), UCTE-DEF files ([`ucte()`]) and PSS/E power flow data
-//! ([`psse()`]), and from CGMES 2.4.15 ([`cgmes24()`]).
+//! ([`matpower`]), UCTE-DEF files ([`ucte()`]), PSS/E power flow data ([`psse()`])
+//! and PowerFactory's DGS files ([`dgs()`]), and from CGMES 2.4.15 ([`cgmes24()`]).
 //!
 //! A conversion takes a file's contents and gives the model's files as text,
-//! EQ, SSH, TP and, where the source holds a state, SV, with what it had to
-//! decide on the case's behalf as [`Converted::notes`]. Nothing here touches the filesystem, so the same code
-//! runs in the CLI, the language server and in WebAssembly.
+//! EQ, SSH, TP and, where the source has them, SV, SC, GL and DL, with what it
+//! had to decide on the case's behalf as [`Converted::notes`]. Nothing here
+//! touches the filesystem, so the same code runs in the CLI, the language server
+//! and in WebAssembly.
 //!
 //! The objects' mRIDs are v5 UUIDs of the case's name and each object's place
 //! in it (`bus:14`, `branch:4-7:2`): converting a case again gives the same
@@ -27,12 +28,15 @@
 
 pub mod build;
 pub mod cgmes24;
+pub mod dc;
+pub mod dgs;
 pub mod grid;
 pub mod matpower;
 pub mod psse;
 pub mod ucte;
 
 pub use cgmes24::Cgmes24Error;
+pub use dgs::DgsError;
 pub use matpower::MatpowerError;
 pub use psse::PsseError;
 pub use ucte::UcteError;
@@ -41,7 +45,8 @@ pub use ucte::UcteError;
 #[derive(Clone, Debug)]
 pub struct Converted {
     /// `(file name, RDF/XML)`, one per profile: EQ, SSH, TP and, from a
-    /// source with a state, SV; from CGMES 2.4.15, those of the source.
+    /// source with a state, SV, as well as SC, GL and DL where it has their data;
+    /// from CGMES 2.4.15, those of the source.
     pub files: Vec<(String, String)>,
     /// What the conversion invented, assumed or left out, one sentence each.
     pub notes: Vec<String>,
@@ -101,6 +106,14 @@ pub fn psse(file_name: &str, bytes: &[u8], options: &Options) -> Result<Converte
     psse::map::convert(&case, stem(file_name), options)
 }
 
+/// Converts the PowerFactory DGS file `bytes`, read from the file `file_name`,
+/// whose stem names the model's files. Bytes, not text: older versions write
+/// Latin-1.
+pub fn dgs(file_name: &str, bytes: &[u8], options: &Options) -> Result<Converted, DgsError> {
+    let file = dgs::parse::parse(bytes)?;
+    dgs::map::convert(&file, stem(file_name), options)
+}
+
 /// Converts a CGMES 2.4.15 model set, `(file name, RDF/XML)` each, to CGMES
 /// 3.0. A set, not a file: a limit's value goes from the EQ file to the SSH
 /// file, and a boundary node's data comes from two. Files keep their names;
@@ -122,6 +135,8 @@ pub enum Format {
     Ucte,
     /// PSS/E power flow data, `.raw` or `.rawx`.
     Psse,
+    /// A PowerFactory DGS file, `.dgs`.
+    Dgs,
 }
 
 impl Format {
@@ -134,6 +149,8 @@ impl Format {
             Some(Self::Ucte)
         } else if name.ends_with(".raw") || name.ends_with(".rawx") {
             Some(Self::Psse)
+        } else if name.ends_with(".dgs") {
+            Some(Self::Dgs)
         } else {
             None
         }
@@ -145,6 +162,7 @@ impl Format {
             Self::Matpower => "MATPOWER",
             Self::Ucte => "UCTE-DEF",
             Self::Psse => "PSS/E",
+            Self::Dgs => "PowerFactory DGS",
         }
     }
 }
@@ -162,6 +180,7 @@ pub enum ConvertError {
     Matpower(MatpowerError),
     Ucte(UcteError),
     Psse(PsseError),
+    Dgs(DgsError),
 }
 
 impl std::fmt::Display for ConvertError {
@@ -169,11 +188,13 @@ impl std::fmt::Display for ConvertError {
         match self {
             ConvertError::Unknown(name) => write!(
                 f,
-                "{name} is no MATPOWER case (.m), UCTE-DEF file (.uct) or PSS/E file (.raw)"
+                "{name} is no MATPOWER case (.m), UCTE-DEF file (.uct), PSS/E file (.raw) or \
+                 PowerFactory file (.dgs)"
             ),
             ConvertError::Matpower(e) => write!(f, "{e}"),
             ConvertError::Ucte(e) => write!(f, "{e}"),
             ConvertError::Psse(e) => write!(f, "{e}"),
+            ConvertError::Dgs(e) => write!(f, "{e}"),
         }
     }
 }
@@ -194,6 +215,7 @@ pub fn convert(
             .map_err(ConvertError::Matpower),
         Some(Format::Ucte) => ucte(file_name, bytes, options).map_err(ConvertError::Ucte),
         Some(Format::Psse) => psse(file_name, bytes, options).map_err(ConvertError::Psse),
+        Some(Format::Dgs) => dgs(file_name, bytes, options).map_err(ConvertError::Dgs),
         None => Err(ConvertError::Unknown(file_name.to_string())),
     }
 }

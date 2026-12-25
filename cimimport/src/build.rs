@@ -14,6 +14,8 @@ use cimmodel::registry::type_registry;
 use cimmodel::{CimDataset, Element, FieldValue};
 use sha1::{Digest, Sha1};
 
+use crate::Options;
+
 /// Namespace of the converters' v5 UUIDs.
 const UUID_NAMESPACE: [u8; 16] = [
     0x5c, 0x1f, 0x0e, 0x7a, 0x52, 0x3d, 0x4b, 0x9f, 0x8e, 0x21, 0x6a, 0xd4, 0x0b, 0x77, 0xc3, 0x19,
@@ -37,6 +39,19 @@ pub struct Header {
     pub scenario_time: Option<String>,
     pub description: String,
     pub modeling_authority_set: String,
+}
+
+impl Header {
+    /// The header of a model made from a file of `format`, a word of its own.
+    pub fn new(format: &str, description: String, options: &Options) -> Self {
+        let time = options.time.clone();
+        Self {
+            time: time.unwrap_or_else(|| "1970-01-01T00:00:00Z".to_string()),
+            scenario_time: None,
+            description,
+            modeling_authority_set: format!("urn:cimoxide:import:{format}"),
+        }
+    }
 }
 
 pub struct Builder {
@@ -187,9 +202,9 @@ impl Builder {
     }
 
     /// The model's files, one per profile of `codes` ([`PROFILES`],
-    /// [`SHORT_CIRCUIT`] or [`NO_STATE`]), each with its header; each depends on
-    /// the one before it (SV on TP, TP on SSH, SSH on EQ), but SC on EQ, and is
-    /// named `<stem>_<profile>.xml`.
+    /// [`SHORT_CIRCUIT`], [`NO_STATE`] or others), each with its header; each depends on
+    /// the one before it (SV on TP, TP on SSH, SSH on EQ), but SC, GL and DL on
+    /// EQ, and is named `<stem>_<profile>.xml`.
     pub fn finish(
         mut self,
         stem: &str,
@@ -229,7 +244,8 @@ impl Builder {
                 &header.modeling_authority_set,
             );
             self.text(&id, "Model.version", "1");
-            let on = if code == "SC" { &equipment } else { &previous };
+            let beside = matches!(code, "SC" | "GL" | "DL");
+            let on = if beside { &equipment } else { &previous };
             if let Some(on) = on {
                 self.link(&id, "Model.DependentOn", on);
             }

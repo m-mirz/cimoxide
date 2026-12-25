@@ -167,12 +167,12 @@ pub fn definitions() -> Value {
         },
         {
             "name": "convert",
-            "title": "Convert MATPOWER, UCTE-DEF, PSS/E or CGMES 2.4.15 to CGMES 3.0",
-            "description": "Convert a MATPOWER case (`.m`), a UCTE-DEF file (`.uct`), a PSS/E file (`.raw`, versions 32, 33 and 35, or `.rawx`) or a directory of CGMES 2.4.15 files to CGMES 3.0 and write its profiles (EQ, SSH, TP, and SV from \
-    MATPOWER and PSS/E, which hold a state) into a directory, a model set of its own that every other tool then reads by `path`. Returns the files written \
+            "title": "Convert MATPOWER, UCTE-DEF, PSS/E, PowerFactory or CGMES 2.4.15 to CGMES 3.0",
+            "description": "Convert a MATPOWER case (`.m`), a UCTE-DEF file (`.uct`), a PSS/E file (`.raw`, versions 32, 33 and 35, or `.rawx`), a PowerFactory DGS file (`.dgs`) or a directory of CGMES 2.4.15 files to CGMES 3.0 and write its profiles (EQ, SSH, TP, and where the file has \
+    their data SV, SC, GL and DL) into a directory, a model set of its own that every other tool then reads by `path`. Returns the files written \
     and the notes: what the conversion invented, assumed or left out (substations it grouped, breakers it added, data CGMES has no place for).",
             "inputSchema": { "type": "object", "properties": {
-                "source": { "type": "string", "description": "The `.m`, `.uct`, `.raw` or `.rawx` file, or the directory of a CGMES 2.4.15 model set, relative to the workspace." },
+                "source": { "type": "string", "description": "The `.m`, `.uct`, `.raw`, `.rawx` or `.dgs` file, or the directory of a CGMES 2.4.15 model set, relative to the workspace." },
                 "output": { "type": "string", "description": "Directory to write into, relative to the workspace and inside it. Default: one named after the source, beside it (`grids/case14.m` → `grids/case14/`; a CGMES 2.4.15 set `grids/be/` → `grids/be-cgmes3/`)." },
                 "breakers": { "type": "boolean", "description": "A breaker at each end of each branch, so a branch can be switched (default true)." },
                 "name_grouping": { "type": "boolean", "description": "MATPOWER and PSS/E: buses whose names differ only in a trailing number, and which a branch joins, in one substation (default true)." },
@@ -1164,11 +1164,11 @@ fn deliver(
     Ok(msg)
 }
 
-/// A MATPOWER, UCTE-DEF or PSS/E file, or a CGMES 2.4.15 model set, converted to
+/// A MATPOWER, UCTE-DEF, PSS/E or DGS file, or a CGMES 2.4.15 model set, converted to
 /// CGMES 3.0, its profiles written into a directory of their own.
 fn convert(session: &mut Session, args: &Value) -> Result<String, String> {
     let source = str_arg(args, "source").ok_or(
-        "`source` is required: a `.m`, `.uct`, `.raw` or `.rawx` file, or a directory of CGMES 2.4.15 files",
+        "`source` is required: a `.m`, `.uct`, `.raw`, `.rawx` or `.dgs` file, or a directory of CGMES 2.4.15 files",
     )?;
     let path = session.resolve(Some(source));
     let shown = session.relative(&path);
@@ -1176,7 +1176,7 @@ fn convert(session: &mut Session, args: &Value) -> Result<String, String> {
     let format = cimimport::Format::of(&shown);
     if !set && format.is_none() {
         return Err(format!(
-            "{shown} is no MATPOWER case (`.m`), UCTE-DEF file (`.uct`), PSS/E file (`.raw`, `.rawx`) or directory of CGMES 2.4.15 files"
+            "{shown} is no MATPOWER case (`.m`), UCTE-DEF file (`.uct`), PSS/E file (`.raw`, `.rawx`), PowerFactory DGS file (`.dgs`) or directory of CGMES 2.4.15 files"
         ));
     }
     if !set && !path.is_file() {

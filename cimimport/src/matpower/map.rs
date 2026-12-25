@@ -53,9 +53,9 @@ use super::parse::*;
 use crate::build::{Builder, Header};
 pub use crate::grid::station_name;
 use crate::grid::{
-    Bus, End, Impedance, Layout, SvState, UnionFind, branch_class, branch_end, branch_values,
-    end_values, fixed_shift, islands, limit_type, linear_shunt, load, machine_kind, phase_changer,
-    positive, ratings, terminal, transformer_end, voltage_control,
+    Bus, End, Impedance, Layout, Machine, STAR, SvState, UnionFind, branch_class, branch_end,
+    branch_values, end_values, fixed_shift, islands, limit_type, linear_shunt, load,
+    machine_values, phase_changer, positive, ratings, terminal, transformer_end, voltage_control,
 };
 use crate::{Converted, Options};
 
@@ -464,7 +464,7 @@ pub fn convert(
             let of = (br.key.as_str(), br.name.as_str());
             let mut end = |n: usize, at: usize, u: f64| {
                 let (bus, t) = &terminals[at];
-                transformer_end(&mut b, of, &eq, n, t, layout.bv(*bus), u)
+                transformer_end(&mut b, of, &eq, n, t, layout.bv(*bus), u, STAR)
             };
             let end1 = end(1, e1, u1);
             let end2 = end(2, e2, u2);
@@ -495,6 +495,7 @@ pub fn convert(
                 &eq,
                 (&br.key, &br.name),
                 &z,
+                0.0,
                 layout.bv(br.from),
                 layout.area(br.from),
             );
@@ -588,79 +589,45 @@ pub fn convert(
             Some("nuclear") => "NuclearGeneratingUnit",
             _ => "ThermalGeneratingUnit",
         };
-        let unit = b.add(unit_class, &format!("{key}:unit"), &name);
-        b.link(&unit, "Equipment.EquipmentContainer", layout.substation(at));
-        b.flag(&unit, "Equipment.inService", g[GEN_STATUS] > 0.0);
-        match unit_class {
-            "HydroGeneratingUnit" => b.value(
-                &unit,
-                "HydroGeneratingUnit.energyConversionCapability",
-                "HydroEnergyConversionKind.generator",
-            ),
-            "WindGeneratingUnit" => b.value(
-                &unit,
-                "WindGeneratingUnit.windGenUnitType",
-                "WindGenUnitKind.onshore",
-            ),
-            _ => {}
-        }
         let (pmax, pmin) = (col(g, PMAX, g[PG].max(0.0)), col(g, PMIN, 0.0));
-        let pmin = pmin.min(pmax);
-        let (kind, mode) = machine_kind(pmin, pmax, g[PG]);
-        b.num(&unit, "GeneratingUnit.maxOperatingP", pmax);
-        b.num(&unit, "GeneratingUnit.minOperatingP", pmin);
-        // MATPOWER's slack is one bus: its machines take the whole imbalance.
-        b.num(
-            &unit,
-            "GeneratingUnit.normalPF",
-            if gen_online[k] && slack[at] { 1.0 } else { 0.0 },
-        );
-        if let Some(fuel) = &fuel {
-            b.text(&unit, "IdentifiedObject.description", fuel);
-        }
-
-        let sm = b.add("SynchronousMachine", &key, &name);
-        b.text(
-            &sm,
-            "IdentifiedObject.description",
-            &format!("MATPOWER gen {}", k + 1),
-        );
-        b.link(&sm, "Equipment.EquipmentContainer", layout.vl(at));
-        b.link(&sm, "RotatingMachine.GeneratingUnit", &unit);
         let mbase = col(g, MBASE, 0.0);
         // At least the unit's maximum output, which CGMES checks against it.
         let rated = if mbase > 0.0 { mbase } else { base_mva };
         if rated < pmax {
             raised += 1;
         }
-        b.num(&sm, "RotatingMachine.ratedS", rated.max(pmax));
-        b.num(&sm, "RotatingMachine.ratedU", kv[at]);
-        b.num(&sm, "SynchronousMachine.maxQ", g[QMAX]);
-        b.num(&sm, "SynchronousMachine.minQ", g[QMIN]);
-        b.value(
+        // MATPOWER's slack is one bus: its machines take the whole imbalance.
+        let reference = gen_online[k] && slack[at];
+
+        let sm = b.add("SynchronousMachine", &key, &name);
+        let machine = Machine {
+            unit: unit_class,
+            substation: layout.substation(at),
+            in_service: g[GEN_STATUS] > 0.0,
+            p_range: [pmin.min(pmax), pmax],
+            p: g[PG],
+            q_range: [g[QMIN], g[QMAX]],
+            q: g[QG],
+            rated: [rated.max(pmax), kv[at]],
+            reference,
+        };
+        let unit = machine_values(&mut b, &sm, (&key, &name), &machine);
+        if let Some(fuel) = &fuel {
+            b.text(&unit, "IdentifiedObject.description", fuel);
+        }
+
+        b.text(
             &sm,
-            "SynchronousMachine.type",
-            &format!("SynchronousMachineKind.{kind}"),
+            "IdentifiedObject.description",
+            &format!("MATPOWER gen {}", k + 1),
         );
-        b.value(
-            &sm,
-            "SynchronousMachine.operatingMode",
-            &format!("SynchronousMachineOperatingMode.{mode}"),
-        );
-        // Load sign: a machine producing has negative p and q.
-        b.num(&sm, "RotatingMachine.p", -g[PG]);
-        b.num(&sm, "RotatingMachine.q", -g[QG]);
+        b.link(&sm, "Equipment.EquipmentContainer", layout.vl(at));
         b.flag(&sm, "Equipment.inService", g[GEN_STATUS] > 0.0);
         let regulating = gen_online[k] && control.contains_key(&at);
         if let Some(rc) = control.get(&at) {
             b.link(&sm, "RegulatingCondEq.RegulatingControl", rc);
         }
         b.flag(&sm, "RegulatingCondEq.controlEnabled", regulating);
-        b.int(
-            &sm,
-            "SynchronousMachine.referencePriority",
-            i64::from(gen_online[k] && slack[at]),
-        );
         let t = terminal(&mut b, &sm, &key, 1, &node[at], &tnode[at], gen_online[k]);
         sv.status.push((sm.clone(), gen_online[k]));
         let on = |v: f64| if gen_online[k] { v } else { 0.0 };
@@ -753,15 +720,8 @@ pub fn convert(
     }
     notes.extend(ignored_columns(case));
 
-    let header = Header {
-        time: options
-            .time
-            .clone()
-            .unwrap_or_else(|| "1970-01-01T00:00:00Z".to_string()),
-        scenario_time: None,
-        description: format!("Converted from the MATPOWER case {seed} by cimoxide-import"),
-        modeling_authority_set: "urn:cimoxide:import:matpower".to_string(),
-    };
+    let description = format!("Converted from the MATPOWER case {seed} by cimoxide-import");
+    let header = Header::new("matpower", description, options);
     let files = b
         .finish(stem, &header, &crate::build::PROFILES)
         .map_err(|e| MatpowerError::Unsupported(format!("writing the model: {e}")))?;

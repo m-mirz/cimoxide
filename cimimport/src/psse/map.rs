@@ -57,10 +57,10 @@ use super::motor;
 use super::parse::{Case, Correction, PsseError, Transformer, Winding};
 use crate::build::{Builder, Header};
 use crate::grid::{
-    self, End, Impedance, Layout, Steps, SvState, UnionFind, branch_class, branch_end,
-    branch_values, end_values, fixed_shift, islands, limit_type, linear_shunt, machine_kind,
-    phase_changer, phase_table, positive, ratings, ratio_changer, shunt_sections, terminal,
-    transformer_end, voltage_control,
+    self, End, Impedance, Layout, Machine, Point, STAR, Steps, SvState, UnionFind, branch_class,
+    branch_end, branch_values, end_values, fixed_shift, islands, limit_type, linear_shunt,
+    machine_values, percent, phase_changer, phase_table, positive, ratings, ratio_changer,
+    shunt_sections, tap_table, terminal, transformer_end, voltage_control,
 };
 use crate::{Converted, Options};
 
@@ -289,43 +289,25 @@ fn times(a: Z, b: Z) -> Z {
     [a[0] * b[0] - a[1] * b[1], a[0] * b[1] + a[1] * b[0]]
 }
 
-/// The points of a tap changer's table, `point` giving the ratio or the angle
-/// of each step and the impedance there. The deviations are from `now`, percent.
+/// The points of a tap changer's table, `point` giving the ratio and the angle
+/// of each step and the impedance there. The deviations are from `now`.
 fn table_points(
-    b: &mut Builder,
-    key: &str,
-    (class, owner): (&str, &str),
     steps: Steps,
     now: Z,
-    point: impl Fn(i64) -> (f64, Z),
-) {
-    for step in steps.low..=steps.high {
-        let (value, z) = point(step);
-        let id = b.add(class, &format!("{key}:step{step}"), "");
-        b.int(&id, "TapChangerTablePoint.step", step);
-        let angle = class == "PhaseTapChangerTablePoint";
-        b.num(
-            &id,
-            "TapChangerTablePoint.ratio",
-            if angle { 1.0 } else { value },
-        );
-        if angle {
-            b.num(&id, "PhaseTapChangerTablePoint.angle", value);
+    point: impl Fn(i64) -> (f64, f64, Z),
+) -> impl Iterator<Item = Point> {
+    (steps.low..=steps.high).map(move |step| {
+        let (ratio, angle, z) = point(step);
+        let [r, x] = [0, 1].map(|i| match now[i] {
+            0.0 => 0.0,
+            now => percent(z[i] / now),
+        });
+        Point {
+            ratio,
+            angle,
+            change: [r, x, 0.0, 0.0],
         }
-        for (i, attr) in ["r", "x"].into_iter().enumerate() {
-            let percent = if now[i] == 0.0 {
-                0.0
-            } else {
-                // Without the rounding of the present step, which is 0.
-                ((z[i] / now[i] - 1.0) * 1e11).round() / 1e9
-            };
-            b.num(&id, &format!("TapChangerTablePoint.{attr}"), percent);
-        }
-        b.num(&id, "TapChangerTablePoint.g", 0.0);
-        b.num(&id, "TapChangerTablePoint.b", 0.0);
-        let table = class.trim_end_matches("Point");
-        b.link(&id, &format!("{class}.{table}"), owner);
-    }
+    })
 }
 
 /// Keys, each used once: PSS/E tells what is alike by an identifier, and a file
@@ -820,7 +802,7 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
                 for (n, k) in order.into_iter().enumerate() {
                     let (bus, t) = &terminals[k];
                     let bv = layout.bv(*bus);
-                    let end = transformer_end(&mut b, of, &eq, n + 1, t, bv, kv[*bus]);
+                    let end = transformer_end(&mut b, of, &eq, n + 1, t, bv, kv[*bus], STAR);
                     let values = if n == 0 {
                         let z_base = kv[*bus] * kv[*bus] / base_mva;
                         Impedance {
@@ -835,7 +817,15 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
                     end_values(&mut b, &end, &values);
                 }
             } else {
-                branch_values(&mut b, &eq, of, &z, layout.bv(l.from), layout.area(l.from));
+                branch_values(
+                    &mut b,
+                    &eq,
+                    of,
+                    &z,
+                    0.0,
+                    layout.bv(l.from),
+                    layout.area(l.from),
+                );
                 if group[l.from] == group[l.to] {
                     *inside.entry(group[l.from]).or_default() += 1;
                 }
@@ -986,6 +976,7 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
                 &terminals[k],
                 layout.bv(w.at[k]),
                 rated[k],
+                STAR,
             );
             let z_base = now[k] * now[k] / base_mva;
             let values = if order.len() == 3 {
@@ -1039,10 +1030,7 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
                 );
                 if let Some(table) = tables[k].filter(|table| !of_angle(winding, table)) {
                     let key = format!("{key}:tap table");
-                    let owner = b.add("RatioTapChangerTable", &key, &w.name);
-                    b.link(&id, "RatioTapChanger.RatioTapChangerTable", &owner);
-                    let of = ("RatioTapChangerTablePoint", owner.as_str());
-                    table_points(&mut b, &key, of, steps, normal.z[k], |s| {
+                    let points = table_points(steps, normal.z[k], |s| {
                         let ratio = neutral + s as f64 * step;
                         // The end with the impedance has it in ohms at its own
                         // voltage, which moves with the tap.
@@ -1051,8 +1039,10 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
                             false => 1.0,
                         };
                         let z = times(plain[k], factor(table, ratio));
-                        (ratio / neutral, z.map(|v| v * ohms))
+                        (ratio / neutral, 0.0, z.map(|v| v * ohms))
                     });
+                    let table = tap_table(&mut b, (&key, &w.name), false, steps.low, points);
+                    b.link(&id, "RatioTapChanger.RatioTapChangerTable", &table);
                 }
                 if matches!(control, Some((1 | 2, _))) {
                     changer = Some(id);
@@ -1064,12 +1054,11 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
                 let controlled = enabled && control.is_some();
                 let id = if let Some(table) = tables[k].filter(|table| of_angle(winding, table)) {
                     let key = format!("{key}:shift table");
-                    let owner = b.add("PhaseTapChangerTable", &key, &w.name);
-                    let points = ("PhaseTapChangerTablePoint", owner.as_str());
-                    table_points(&mut b, &key, points, steps, normal.z[k], |s| {
+                    let points = table_points(steps, normal.z[k], |s| {
                         let degrees = s as f64 * step;
-                        (degrees, times(plain[k], factor(table, degrees)))
+                        (1.0, degrees, times(plain[k], factor(table, degrees)))
                     });
+                    let owner = tap_table(&mut b, (&key, &w.name), true, steps.low, points);
                     let on_load = control.is_some();
                     phase_table(
                         &mut b, of, &end, rated[k], steps, &owner, on_load, controlled, &mut sv,
@@ -1226,31 +1215,13 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
             m.pb
         };
         let pmin = pmin.min(pmax);
-        let wind = m.wmod != 0;
-        let class = if wind {
+        let class = if m.wmod != 0 {
             "WindGeneratingUnit"
         } else {
             "ThermalGeneratingUnit"
         };
-        let unit = b.add(class, &format!("{key}:unit"), &name);
-        b.link(&unit, "Equipment.EquipmentContainer", layout.substation(i));
-        b.flag(&unit, "Equipment.inService", m.on);
-        if wind {
-            b.value(
-                &unit,
-                "WindGeneratingUnit.windGenUnitType",
-                "WindGenUnitKind.onshore",
-            );
-        }
-        b.num(&unit, "GeneratingUnit.maxOperatingP", pmax);
-        b.num(&unit, "GeneratingUnit.minOperatingP", pmin);
         // The swing bus's machines take the whole imbalance.
         let reference = on && swing[i];
-        b.num(
-            &unit,
-            "GeneratingUnit.normalPF",
-            if reference { 1.0 } else { 0.0 },
-        );
 
         let sm = b.add("SynchronousMachine", &key, &name);
         // At least the unit's maximum output, which CGMES checks against it.
@@ -1263,24 +1234,18 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
         }
         b.text(&sm, "IdentifiedObject.description", &description);
         b.link(&sm, "Equipment.EquipmentContainer", layout.vl(i));
-        b.link(&sm, "RotatingMachine.GeneratingUnit", &unit);
-        b.num(&sm, "RotatingMachine.ratedS", rated);
-        b.num(&sm, "RotatingMachine.ratedU", kv[i]);
-        b.num(&sm, "SynchronousMachine.maxQ", m.qt.max(m.qb));
-        b.num(&sm, "SynchronousMachine.minQ", m.qb.min(m.qt));
-        let (kind, mode) = machine_kind(pmin, pmax, m.pg);
-        b.value(
-            &sm,
-            "SynchronousMachine.type",
-            &format!("SynchronousMachineKind.{kind}"),
-        );
-        b.value(
-            &sm,
-            "SynchronousMachine.operatingMode",
-            &format!("SynchronousMachineOperatingMode.{mode}"),
-        );
-        b.num(&sm, "RotatingMachine.p", -m.pg);
-        b.num(&sm, "RotatingMachine.q", -m.qg);
+        let machine = Machine {
+            unit: class,
+            substation: layout.substation(i),
+            in_service: m.on,
+            p_range: [pmin, pmax],
+            p: m.pg,
+            q_range: [m.qb.min(m.qt), m.qt.max(m.qb)],
+            q: m.qg,
+            rated: [rated, kv[i]],
+            reference,
+        };
+        machine_values(&mut b, &sm, (&key, &name), &machine);
         b.flag(&sm, "Equipment.inService", m.on);
         let held = holds[k].and_then(|of| control.get(&of));
         if let Some((rc, _)) = held {
@@ -1290,11 +1255,6 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
             }
         }
         b.flag(&sm, "RegulatingCondEq.controlEnabled", on && held.is_some());
-        b.int(
-            &sm,
-            "SynchronousMachine.referencePriority",
-            i64::from(reference),
-        );
         let (cn, tn) = (&layout.node[i], &layout.tnode[i]);
         let t = terminal(&mut b, &sm, &key, 1, cn, tn, on);
         sv.status.push((sm.clone(), on));
@@ -1370,7 +1330,7 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
                     following += 1;
                     let text = format!("{p:?} {q:?}");
                     let response = responses.entry(text.clone()).or_insert_with(|| {
-                        load_response(&mut b, &format!("load response:{text}"), p, q)
+                        grid::load_response(&mut b, &format!("load response:{text}"), p, q)
                     });
                     b.link(&id, "EnergyConsumer.LoadResponse", response);
                 }
@@ -1491,7 +1451,7 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
             let mode = "RegulatingControlModeKind.voltage";
             b.value(&rc, "RegulatingControl.mode", mode);
             let at = &layout.busbar_terminal[of];
-            band(
+            grid::band(
                 &mut b,
                 &rc,
                 at,
@@ -1814,22 +1774,12 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
 
     let title = case.titles.iter().filter(|t| !t.is_empty());
     let title = title.map(String::as_str).collect::<Vec<_>>().join(" / ");
-    let header = Header {
-        time: options
-            .time
-            .clone()
-            .unwrap_or_else(|| "1970-01-01T00:00:00Z".to_string()),
-        scenario_time: None,
-        description: format!(
-            "Converted from the PSS/E file {stem}{} by cimoxide-import",
-            if title.is_empty() {
-                String::new()
-            } else {
-                format!(" ({title})")
-            }
-        ),
-        modeling_authority_set: "urn:cimoxide:import:psse".to_string(),
+    let title = match title.as_str() {
+        "" => title,
+        _ => format!(" ({title})"),
     };
+    let description = format!("Converted from the PSS/E file {stem}{title} by cimoxide-import");
+    let header = Header::new("psse", description, options);
     let profiles: &[&str] = if short_circuit > 0 {
         &crate::build::SHORT_CIRCUIT
     } else {
@@ -1851,28 +1801,6 @@ fn equal_steps(steps: &[f64]) -> bool {
     })
 }
 
-/// A control's terminal, and its target in the middle of `band`, highest and
-/// lowest. A `discrete` control leaves what is within the band alone; one that
-/// moves continuously has none in CGMES.
-fn band(
-    b: &mut Builder,
-    control: &str,
-    terminal: &str,
-    band: [f64; 2],
-    unit: &str,
-    discrete: bool,
-) {
-    let [high, low] = band;
-    b.link(control, "RegulatingControl.Terminal", terminal);
-    b.num(control, "RegulatingControl.targetValue", (high + low) / 2.0);
-    b.flag(control, "RegulatingControl.discrete", discrete);
-    if discrete {
-        let width = (high - low).abs();
-        b.num(control, "RegulatingControl.targetDeadband", width);
-    }
-    b.value(control, "RegulatingControl.targetValueUnitMultiplier", unit);
-}
-
 /// The control of a winding's tap changer: what it controls (1 a voltage, 2
 /// reactive and 3 active power) and its id. `own` is the winding's terminal,
 /// `busbar` a bus's, with its base voltage.
@@ -1885,42 +1813,21 @@ fn tap_control<'a>(
     busbar: impl Fn(usize) -> (&'a str, f64),
 ) -> Option<(i64, String)> {
     let kind = w.control.abs();
-    let (mode, terminal, kv, unit) = match kind {
+    let (mode, terminal, kv) = match kind {
         1 => {
             let (terminal, kv) = busbar(find(w.controlled)?);
-            ("voltage", terminal, kv, "UnitMultiplier.k")
+            ("voltage", terminal, kv)
         }
-        2 => ("reactivePower", own, 1.0, "UnitMultiplier.M"),
-        3 | 5 => ("activePower", own, 1.0, "UnitMultiplier.M"),
+        2 => ("reactivePower", own, 1.0),
+        3 | 5 => ("activePower", own, 1.0),
         _ => return None,
     };
     // Without a range there is no tap changer to control.
     if !positive(w.range[0] - w.range[1]) || w.positions < 2 {
         return None;
     }
-    let id = b.add("TapChangerControl", &format!("{key}:control"), name);
-    let mode = format!("RegulatingControlModeKind.{mode}");
-    b.value(&id, "RegulatingControl.mode", &mode);
-    band(b, &id, terminal, w.band.map(|v| v * kv), unit, true);
-    b.flag(&id, "RegulatingControl.enabled", w.control > 0);
+    let key = format!("{key}:control");
+    let limits = w.band.map(|v| v * kv);
+    let id = grid::tap_control(b, (&key, name), mode, terminal, limits, w.control > 0);
     Some((kind, id))
-}
-
-/// How a load follows its voltage: the shares of constant power, current and
-/// impedance in its P and in its Q.
-fn load_response(b: &mut Builder, key: &str, p: [f64; 3], q: [f64; 3]) -> String {
-    let percent = |v: [f64; 3]| {
-        let of = v.map(|v| format!("{:.0}", v * 100.0));
-        of.join("/")
-    };
-    let name = format!("ZIP P {} Q {}", percent(p), percent(q));
-    let id = b.add("LoadResponseCharacteristic", key, &name);
-    b.flag(&id, "LoadResponseCharacteristic.exponentModel", false);
-    for (power, shares) in [("p", p), ("q", q)] {
-        for (kind, share) in ["Power", "Current", "Impedance"].into_iter().zip(shares) {
-            let attr = format!("LoadResponseCharacteristic.{power}Constant{kind}");
-            b.num(&id, &attr, share);
-        }
-    }
-    id
 }
