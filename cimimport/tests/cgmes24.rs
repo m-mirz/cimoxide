@@ -1,6 +1,6 @@
 //! CGMES 2.4.15 into 3.0, on a small grid that has each thing the versions
 //! differ in: a boundary node, limits, a machine's sequence impedances, a
-//! transformer with its impedance at end 2, a source, a switch.
+//! transformer with its impedance at end 2, a source, a switch, a DC line.
 
 use cimmodel::{CimDataset, Element};
 
@@ -260,6 +260,41 @@ fn a_boundary_node_becomes_a_boundary_point() {
     );
     assert!(!tp.entries.contains_key("_y_tn"));
     assert!(set.noted("Boundary topological nodes left out"));
+}
+
+#[test]
+fn a_dc_line_gets_its_totals_and_dc_terminals_their_numbers() {
+    let body = r##"
+<cim:DCConverterUnit rdf:ID="_unit"/>
+<cim:VsConverter rdf:ID="_vsc"><cim:Equipment.EquipmentContainer rdf:resource="#_unit"/></cim:VsConverter>
+<cim:Terminal rdf:ID="_ac"><cim:ACDCTerminal.sequenceNumber>1</cim:ACDCTerminal.sequenceNumber><cim:Terminal.ConductingEquipment rdf:resource="#_vsc"/></cim:Terminal>
+<cim:ACDCConverterDCTerminal rdf:ID="_plus"><cim:ACDCConverterDCTerminal.DCConductingEquipment rdf:resource="#_vsc"/></cim:ACDCConverterDCTerminal>
+<cim:ACDCConverterDCTerminal rdf:ID="_minus"><cim:ACDCConverterDCTerminal.DCConductingEquipment rdf:resource="#_vsc"/></cim:ACDCConverterDCTerminal>
+<cim:PerLengthDCLineParameter rdf:ID="_km"><cim:PerLengthDCLineParameter.resistance>0.02</cim:PerLengthDCLineParameter.resistance><cim:PerLengthDCLineParameter.inductance>0.001</cim:PerLengthDCLineParameter.inductance></cim:PerLengthDCLineParameter>
+<cim:DCLineSegment rdf:ID="_dcl"><cim:DCLineSegment.length>100</cim:DCLineSegment.length><cim:DCLineSegment.inductance>0.3</cim:DCLineSegment.inductance><cim:DCLineSegment.PerLengthParameter rdf:resource="#_km"/></cim:DCLineSegment>
+<cim:DCLineSegment rdf:ID="_short"><cim:DCLineSegment.PerLengthParameter rdf:resource="#_km"/></cim:DCLineSegment>
+<cim:DCTerminal rdf:ID="_end"><cim:DCTerminal.DCConductingEquipment rdf:resource="#_dcl"/></cim:DCTerminal>"##;
+    let set = Set::of(&[("G_EQ.xml", doc("eq", &["EquipmentCore/3/1"], &[], body))]);
+    let line = |id: &str, key: &str| {
+        let e = set.get("G_EQ.xml", id);
+        e.get_f64(&format!("DCLineSegment.{key}"))
+    };
+    assert_eq!(line("_dcl", "resistance"), Some(2.0));
+    // The file's own total stays.
+    assert_eq!(line("_dcl", "inductance"), Some(0.3));
+    assert_eq!(line("_short", "resistance"), None);
+    assert!(set.noted("DC lines whose per-length parameters or length are missing"));
+    assert!(set.file("G_EQ.xml").foreign.is_empty());
+
+    let number = |id: &str| {
+        let e = set.get("G_EQ.xml", id);
+        e.get_f64("ACDCTerminal.sequenceNumber").unwrap() as i64
+    };
+    assert_eq!(number("_ac"), 1);
+    let mut dc = [number("_plus"), number("_minus")];
+    dc.sort_unstable();
+    assert_eq!(dc, [2, 3]);
+    assert_eq!(number("_end"), 1);
 }
 
 #[test]
