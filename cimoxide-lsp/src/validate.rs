@@ -58,6 +58,8 @@ pub struct ModelSet {
     pub defs: HashMap<String, (usize, usize)>,
     /// The grid at substation level, with each object's findings counted.
     pub grid: cimview::grid::Grid,
+    /// Its diagrams as drawn.
+    pub pages: Vec<cimview::page::Page>,
     /// The set's objects by container, area and class, with their findings.
     pub tree: cimview::tree::Tree,
     /// The state its SV publishes, over the grid ([`cimview::state::overlay`]), if it has one.
@@ -253,6 +255,7 @@ pub fn validate(
         {
             let model = cimview::grid::Model::new(&datasets);
             set.grid = cimview::grid::build(&model);
+            set.pages = cimview::page::build(&model, &set.grid);
             set.tree = cimview::tree::build(&model);
             set.state = cimview::state::overlay(&model, &set.grid);
         }

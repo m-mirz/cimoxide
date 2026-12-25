@@ -45,8 +45,8 @@ export interface Reveal {
 
 const GRID_REQUEST = "cimoxide/grid";
 const SUBSTATION_REQUEST = "cimoxide/substation";
-/** What the webview may ask of the server while editing inside a substation. */
-const EDITING_REQUESTS = new Set(["cimoxide/reroute", "cimoxide/diagram", "cimoxide/palette", "cimoxide/topology"]);
+/** What the webview may ask of the server: a diagram as drawn; the rest, editing inside a substation. */
+const REQUESTS = new Set(["cimoxide/page", "cimoxide/reroute", "cimoxide/diagram", "cimoxide/palette", "cimoxide/topology"]);
 
 /** One panel per model set, by directory. */
 const panels = new Map<string, GridPanel>();
@@ -132,9 +132,9 @@ class GridPanel {
 <title>Grid</title>
 </head>
 <body>
-<div id="bar"><button id="back" title="Back to the grid (Escape)">&larr; Grid</button><select id="layout" title="Layout"></select><select id="colour" title="Colour by" style="display:none"><option value="voltage">Voltage level</option><option value="state">State (SV)</option></select><select id="values" title="The SV's values beside what they describe: all, those that need attention (loaded from 80 %, 5 % off nominal), or none" style="display:none"><option value="exceptions">Values: exceptions</option><option value="all">Values: all</option><option value="off">Values: off</option></select><input id="search" type="search" placeholder="Find a substation"><span id="edit"></span><span id="summary"></span></div>
+<div id="bar"><button id="back" title="Back to the grid (Escape)">&larr; Grid</button><select id="layout" title="Layout"></select><label id="drawn" title="The diagram as drawn, substations and all, instead of a box for each substation" style="display:none"><input type="checkbox">As drawn</label><select id="colour" title="Colour by" style="display:none"><option value="voltage">Voltage level</option><option value="state">State (SV)</option></select><select id="values" title="The SV's values beside what they describe: all, those that need attention (loaded from 80 %, 5 % off nominal), or none" style="display:none"><option value="exceptions">Values: exceptions</option><option value="all">Values: all</option><option value="off">Values: off</option></select><input id="search" type="search" placeholder="Find a substation"><span id="edit"></span><span id="summary"></span></div>
 <div id="palette" style="display:none"></div>
-<div id="main"><div id="graph"></div><div id="info"></div></div>
+<div id="main"><div id="stage"><div id="graph"></div><div id="page"></div></div><div id="info"></div></div>
 <script nonce="${nonce}" src="${script}"></script>
 </body>
 </html>`;
@@ -204,13 +204,13 @@ class GridPanel {
   }
 
   /**
-   * An editing request from the webview, for the server: the edit it answers applied (left
+   * A request from the webview, for the server: the edit it answers, if any, applied (left
    * unsaved, as VS Code's refactorings are), the rest replied. What it added is opened once the
    * set is validated again.
    */
   private async ask(n: number, method: string, params: Record<string, unknown>): Promise<void> {
     const reply = (value: unknown, error?: string) => this.panel.webview.postMessage({ type: "reply", n, value, error });
-    if (!EDITING_REQUESTS.has(method)) {
+    if (!REQUESTS.has(method)) {
       reply(null, `no request ${method}`);
       return;
     }

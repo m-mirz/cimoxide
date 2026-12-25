@@ -73,10 +73,18 @@ Language support for ENTSO-E **CGMES** and **Network Code (NC)** RDF/XML, powere
   horizontal, vertical or at 45°, routed round other substations, with lines that share a stretch
   (double circuits among them) drawn side by side. Substations are boxes in their highest voltage's
   colour; lines are wider the higher their voltage (legend in the side panel). Labels that would
-  crowd a more important one are hidden until you zoom in; hover anything for its name and values.
+  crowd a more important one are hidden until you zoom in (Shift with the wheel zooms faster, Ctrl and
+  Shift slower); hover anything for its name and values.
   Select one for its voltage levels, equipment and findings; double-click a line to open where it
   is written. Drag to pan, or pan with the middle or right button over anything. Findings are the
   *CIM Model* view's to show, not the drawing's.
+- **Diagrams as drawn** — a diagram of the set's Diagram Layout that draws substations out (busbars,
+  breakers, transformers, machines), next to others that are a single symbol, is shown as drawn: the
+  whole page at once, as control rooms show a grid, with names and symbols appearing as you zoom in.
+  Of several diagrams, the one with the most substations opens first. *As drawn* switches between that and a box for each substation; it starts on for a diagram that draws
+  out more than one. Colours and values are the grid's (voltage levels, or the SV's state). Search finds
+  anything drawn; select an object for its values and *Show inside*, double-click it to open where it is
+  written.
 - **Inside a substation** — double-click a substation to see its single-line diagram: equipment in
   single-line symbols (after IEC 60617, as the CIM Model view's icons are), busbars, bays and
   connectivity nodes by voltage level, switches drawn open or closed, out-of-service equipment

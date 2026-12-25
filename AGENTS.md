@@ -308,6 +308,14 @@ non-SSH file whose profile carries the class (the parent's own first), after the
 there of an object the parent holds, plus an empty `rdf:about` in the SSH file when the class is
 in SSH. No mandatory fields: the findings ask for them, and the quick fixes add them.
 
+A DL diagram as drawn is `cimview::page` (`cimoxide/page`): every object with its points as the diagram has
+them, against the grid's `Layout` of the same diagram, which has one node for each substation. A page is built
+with the grid, while the set's objects are at hand, and served one at a time; `cimoxide/grid` lists under
+`pages` those that draw anything inside a substation. A symbol's direction and size come from where its wires
+end, as `DiagramObject.rotation` is often left at zero. The page is `src/webview/page.ts`, on a canvas of its
+own: thousands of polylines that join no two nodes are no graph for Cytoscape. They are stroked in one path for
+each style, and labels are chosen when the view comes to rest.
+
 Converting (`cimoxide/convert`, `src/convert.rs`; the extension's `src/convert.ts`) runs `cimimport` on a
 file, or on the CGMES 2.4.15 set a file is of, into the directory the client names, on a thread of its own as
 a large grid takes seconds. Files already there come back as `exist` with nothing written, for the client to

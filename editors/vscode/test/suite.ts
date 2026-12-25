@@ -333,6 +333,22 @@ test("files chosen form a set of their own, from which their folder's set gives 
   assert.deepStrictEqual(JSON.parse(fs.readFileSync(api.chosen.setFile, "utf8")).files, []);
 });
 
+test("a diagram that draws substations out is served as drawn", async () => {
+  type Pages = { layouts: { id: string; name: string }[]; pages: Record<string, number> };
+  // Once the folder's set, from which the test before took files, has them all again.
+  const id = await until("the diagram drawing three substations out", async () => {
+    const grid = await api.request<Pages>("cimoxide/grid", { uri: eq.toString() });
+    // By name: the test inside a substation saved another.
+    const found = grid.layouts.find((l) => l.name === "Diagram: Assembled")?.id as string;
+    return grid.pages[found] === 3 ? found : undefined;
+  });
+  const page = await api.request<{ name: string; items: { class: string; location?: { uri: string } }[] }>("cimoxide/page", { uri: eq.toString(), id });
+  assert.strictEqual(page.name, "Diagram: Assembled");
+  const line = page.items.find((it) => it.class === "ACLineSegment");
+  assert.ok(line?.location?.uri.includes("_EQ_"), "a line says where it is written");
+  assert.strictEqual(await api.request("cimoxide/page", { uri: eq.toString(), id: "dl:none" }), null);
+});
+
 /** `f` run with VS Code's messages answered by `answer`, and what they said. */
 async function answering(answer: (message: string, items: unknown[]) => string | undefined, f: () => Thenable<unknown>): Promise<string[]> {
   const said: string[] = [];

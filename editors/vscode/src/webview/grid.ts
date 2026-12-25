@@ -1,11 +1,14 @@
 // The grid view's page: draws `cimoxide/grid` with Cytoscape.js, coloured by
 // each substation's and line's worst finding, in VS Code's theme colours; and,
-// double-clicking a substation, what it holds (`cimoxide/substation`).
+// double-clicking a substation, what it holds (`cimoxide/substation`). A
+// diagram that draws substations out is shown as drawn (`cimoxide/page`, page.ts).
 
 import cytoscape, { Core, ElementDefinition, NodeSingular, EdgeSingular } from "cytoscape";
 import { Symbol, symbolOf, symbolSvg } from "../symbols";
 import { keepDecluttered } from "./declutter";
+import { Page, PageItem, PageView } from "./page";
 import { panFromNodes, panWithOtherButtons } from "./pan";
+import { cytoscapeWheel, zoomOf, zoomSpeeds } from "./wheel";
 
 type ValuesShown = "all" | "exceptions" | "off";
 declare function acquireVsCodeApi(): { postMessage(msg: unknown): void; getState(): { valuesShown?: ValuesShown } | undefined; setState(state: { valuesShown?: ValuesShown }): void };
@@ -93,6 +96,8 @@ interface Grid {
   auto: Layout | null;
   /** The state the set's SV publishes, over the grid; `null` without one. */
   state?: Overlay | null;
+  /** The diagrams that can be shown as drawn, by layout id: how many substations each draws out. */
+  pages?: Record<string, number>;
 }
 
 /** A state of the grid, by what the grid draws: as a power flow overlays it. */
@@ -174,7 +179,10 @@ style.textContent = `
   #back:hover { background: var(--vscode-button-secondaryHoverBackground); }
   #summary { color: var(--vscode-descriptionForeground); }
   #main { flex: 1; display: flex; min-height: 0; }
-  #graph { flex: 1; min-width: 0; }
+  #stage { flex: 1; min-width: 0; position: relative; }
+  #graph, #page { position: absolute; inset: 0; }
+  #page { display: none; background: var(--vscode-editor-background); }
+  #drawn { white-space: nowrap; }
   #info { width: 280px; overflow: auto; padding: 8px 12px; border-left: 1px solid var(--vscode-panel-border); }
   #info h3 { margin: 4px 0 2px; font-size: 1.1em; }
   #info .sub { color: var(--vscode-descriptionForeground); margin-bottom: 8px; }
@@ -355,6 +363,7 @@ function paintState(): void {
   });
   // Data removed does not restyle what was matched on it (`edge[flowLabel]`, `[pf]`).
   cy.style().update();
+  pageView.repaint();
   const pick = document.getElementById("colour") as HTMLSelectElement;
   pick.style.display = grid?.state ? "" : "none";
   pick.value = colourBy;
@@ -700,6 +709,7 @@ function showInside(s: Inside, target: NodeSingular | EdgeSingular | undefined):
 
 function show(target: NodeSingular | EdgeSingular | undefined): void {
   if (inside) showInside(inside, target);
+  else if (shownPage) showPageItem(pageView.current);
   else if (grid) showGrid(grid, target);
 }
 
@@ -763,13 +773,21 @@ function scene(): { layouts: Layout[]; auto?: Layout; ids: string[]; pairs: [str
   };
 }
 
-/** The layout to draw: the one picked, else the TSO's diagram, else the map, else automatic. */
+/** Diagrams, then maps, each by name, numbers in it as numbers: a set may have hundreds. */
+function byName(layouts: Layout[]): Layout[] {
+  return [...layouts].sort((a, b) => a.kind.localeCompare(b.kind) || a.name.localeCompare(b.name, undefined, { numeric: true }));
+}
+
+/** The layout to draw: the one picked, else the TSO's diagram that places the most, else the map, else automatic. */
 function choice(layouts: Layout[]): string {
   const picked = inside ? chosen.inside : chosen.grid;
   if (picked && (picked === "auto" || layouts.some((l) => l.id === picked))) {
     return picked;
   }
-  return (layouts.find((l) => l.kind === "diagram") ?? layouts[0])?.id ?? "auto";
+  const placed = (l: Layout) => Object.keys(l.nodes).length;
+  const diagrams = byName(layouts.filter((l) => l.kind === "diagram"));
+  const most = diagrams.length ? diagrams.reduce((a, b) => (placed(b) > placed(a) ? b : a)) : layouts[0];
+  return most?.id ?? "auto";
 }
 
 /** Screen coordinates of a layout's positions and routes, scaled to the scene's size. */
@@ -941,7 +959,7 @@ function paint(l: Layout, routed: { id: string; key: string }[], drawn: boolean,
 /** The layout picker: shown when the scene has a diagram or locations. */
 function picker(layouts: Layout[]): void {
   const select = document.getElementById("layout") as HTMLSelectElement;
-  const options = [...layouts.map((l) => [l.id, l.name]), ["auto", "Automatic"]];
+  const options = [...byName(layouts).map((l) => [l.id, l.name]), ["auto", "Automatic"]];
   select.innerHTML = options.map(([v, n]) => `<option value="${escape(v)}">${escape(n)}</option>`).join("");
   select.value = choice(layouts);
   select.style.display = layouts.length ? "" : "none";
@@ -977,6 +995,7 @@ function draw(previous?: Shown): void {
     paintState();
     const selected = cy.$(":selected").first();
     show(selected.nonempty() ? (selected as NodeSingular | EdgeSingular) : undefined);
+    void showPage();
     return;
   }
   cy?.destroy();
@@ -1064,16 +1083,143 @@ function draw(previous?: Shown): void {
   paintState();
   const selected = cy.$(":selected").first();
   show(selected.nonempty() ? (selected as NodeSingular | EdgeSingular) : undefined);
+  void showPage();
 }
 
+// A diagram as drawn: over the grid, which stays as it is underneath.
+
+/** Whether the user wants diagrams as drawn; until they say, those that draw out several substations. */
+let asDrawn: boolean | undefined;
+/** The page shown, and what to select on it once it is there. */
+let shownPage: string | undefined;
+let pageSelect: string | undefined;
+
+const pageBox = document.getElementById("page") as HTMLElement;
+const drawnBox = document.getElementById("drawn") as HTMLElement;
+const pageView = new PageView(pageBox, {
+  colour(it) {
+    const grey = colour("--vscode-descriptionForeground", "#8b8b8b");
+    if (shownState()) {
+      const o = grid?.state as Overlay;
+      const own = pageState(it, o)?.band;
+      // A switch has no flow of its own, a load no limit: their node's voltage.
+      const b = it.node && it.points.length === 1 && (!own || own === "unknown") ? stateOf(it.node, "junction", o)?.band : own;
+      return b && STATE_COLOURS[b] ? { colour: colour(...STATE_COLOURS[b]) } : { colour: grey, faint: true };
+    }
+    const b = BANDS.find(([name]) => name === band(it.kV));
+    return { colour: b ? colour(b[2], b[3]) : grey };
+  },
+  width: (it) => LINE_WIDTH[band(it.kV)],
+  value(it) {
+    const o = valuesShown === "off" ? null : grid?.state;
+    // A wire's are its node's.
+    const v = o && !/Terminal$/.test(it.class) ? pageState(it, o) : null;
+    if (!o || !v || (valuesShown !== "all" && v.band !== "warn" && v.band !== "bad")) return null;
+    const p = it.start ? o.flows[it.id as string]?.ends.find((e) => e.terminal === it.start)?.p : undefined;
+    return { text: v.text, along: p === undefined || Math.abs(p) < 1e-3 ? null : p > 0 };
+  },
+  rank: (it) => Math.min(9, (it.kV ?? 0) / 100),
+  theme: () => ({
+    text: colour("--vscode-foreground", "#cccccc"),
+    background: colour("--vscode-editor-background", "#1e1e1e"),
+    focus: colour("--vscode-focusBorder", "#007fd4"),
+    font: colour("--vscode-font-family", "sans-serif"),
+  }),
+  select: showPageItem,
+  open(it) {
+    if (it.class === "Substation" && it.substation) enter(it.substation);
+    else if (it.location) vscode.postMessage({ type: "open", location: it.location });
+  },
+  hover(it, x, y) {
+    if (!it?.label) {
+      hoverBox.style.display = "none";
+      return;
+    }
+    const about = `<div>${escape(it.class)}${it.kV === undefined ? "" : ` · ${it.kV} kV`}</div>`;
+    hoverBox.innerHTML = `<strong>${escape(it.label)}</strong>${about}` + stateLines(it.id as string).slice(0, 4).map((l) => `<div>${escape(l)}</div>`).join("");
+    hoverBox.style.left = `${x + 14}px`;
+    hoverBox.style.top = `${y + 14}px`;
+    hoverBox.style.display = "block";
+  },
+});
+
+/** What a page's item shows of a state. */
+function pageState(it: PageItem, o: Overlay): { band: string; text: string } | null {
+  if (it.node && /Terminal$/.test(it.class)) return stateOf(it.node, "junction", o);
+  if (!it.id) return null;
+  if (/Node$/.test(it.class) || it.class === "BusbarSection") return stateOf(it.id, "junction", o);
+  return stateOf(it.id, it.class === "Substation" ? "substation" : "symbol", o);
+}
+
+/** The diagram to show as drawn, if any. */
+function wantedPage(): string | undefined {
+  if (inside || !grid) return undefined;
+  const id = choice(grid.layouts);
+  const substations = grid.pages?.[id];
+  return substations && (asDrawn ?? substations > 1) ? id : undefined;
+}
+
+/** Shows the diagram picked as drawn, or the grid; as it now is, after a validation. */
+async function showPage(): Promise<void> {
+  const id = wantedPage();
+  drawnBox.style.display = !inside && grid?.pages?.[choice(grid.layouts)] ? "" : "none";
+  (drawnBox.firstElementChild as HTMLInputElement).checked = !!id;
+  pageBox.style.display = id ? "block" : "none";
+  shownPage = id;
+  if (!inside) (document.getElementById("search") as HTMLInputElement).placeholder = id ? "Find anything drawn" : "Find a substation";
+  if (!id) return;
+  const page = await ask<Page | null>("cimoxide/page", { id });
+  // Another picked meanwhile.
+  if (!page || shownPage !== id) return;
+  pageView.show(page);
+  if (pageSelect) {
+    const select = pageSelect;
+    pageSelect = undefined;
+    selectOnPage(select);
+  } else showPageItem(pageView.current);
+}
+
+/** Selects `id` on the page; on the grid instead if the page does not draw it. */
+function selectOnPage(id: string): void {
+  if (pageView.select(id.replace(/^e:/, "").split("#")[0])) return;
+  asDrawn = false;
+  void showPage();
+  select(id);
+}
+
+function showPageItem(it: PageItem | undefined): void {
+  if (!it) {
+    panel(`<div class="sub">Select anything drawn. Double-click a substation's symbol to see inside it, anything else to open where it is written.</div>` + legend(), null);
+    return;
+  }
+  const sub = it.substation ? grid?.nodes.find((n) => n.id === it.substation) : undefined;
+  const state = [it.open === true ? "open" : it.open === false ? "closed" : "", it.inService === false ? "out of service" : "", it.connected === false ? "disconnected" : ""];
+  const about = [it.class, it.kV === undefined ? "" : `${it.kV} kV`, it.class === "Substation" ? "" : sub?.label ?? "", ...state].filter((x) => x);
+  panel(
+    `<h3>${escape(it.label)}</h3><div class="sub">${about.map(escape).join(" · ")}</div>` + stateHtml(/Terminal$/.test(it.class) && it.node ? it.node : (it.id as string)),
+    it.location,
+    sub ? [[`Show inside ${sub.label}`, () => enter(sub.id)]] : [],
+  );
+}
+
+drawnBox.addEventListener("change", () => {
+  asDrawn = (drawnBox.firstElementChild as HTMLInputElement).checked;
+  void showPage();
+  if (!shownPage) show(undefined);
+});
+
 // Restyle when the colour theme changes.
-new MutationObserver(() => cy?.style(stylesheet())).observe(document.body, { attributes: true, attributeFilter: ["class"] });
+new MutationObserver(() => {
+  cy?.style(stylesheet());
+  pageView.repaint();
+}).observe(document.body, { attributes: true, attributeFilter: ["class"] });
 
 (document.getElementById("layout") as HTMLSelectElement).addEventListener("change", (e) => {
   const value = (e.target as HTMLSelectElement).value;
   if (inside) chosen.inside = value;
   else chosen.grid = value;
   arrange();
+  void showPage();
 });
 
 (document.getElementById("colour") as HTMLSelectElement).addEventListener("change", (e) => {
@@ -1133,6 +1279,10 @@ window.addEventListener("keydown", (e) => {
 (document.getElementById("search") as HTMLInputElement).addEventListener("input", (e) => {
   if (!cy) return;
   const q = (e.target as HTMLInputElement).value.trim().toLowerCase();
+  if (shownPage) {
+    pageView.search(q);
+    return;
+  }
   cy.elements().removeClass("dim");
   if (!q) return;
   const hits = cy.nodes().filter((n) => String(n.data("label")).toLowerCase().includes(q));
@@ -1172,7 +1322,10 @@ window.addEventListener("message", (e) => {
     stopEditing(false);
     if (grid) draw();
   } else if (e.data?.type === "select") {
-    select(String(e.data.id));
+    if (shownPage) {
+      pageSelect = String(e.data.id);
+      void showPage();
+    } else select(String(e.data.id));
   }
 });
 
@@ -1559,6 +1712,13 @@ function released(node: NodeSingular): void {
 const graphBox = document.getElementById("graph") as HTMLElement;
 // The middle or right button pans, over anything.
 panWithOtherButtons(graphBox, () => cy);
+// Not by Cytoscape's own measure, which depends on how the wheel was first turned.
+cytoscapeWheel(graphBox, () => cy);
+zoomSpeeds(pageBox, (factor, e) => {
+  e.preventDefault();
+  const decades = zoomOf(e, factor);
+  if (decades) pageView.zoomBy(10 ** decades, e.clientX, e.clientY);
+});
 /** The scene's coordinates of a point on the screen. */
 function sceneAt(clientX: number, clientY: number): Point {
   const core = cy as Core;

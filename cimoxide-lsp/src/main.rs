@@ -59,8 +59,13 @@ const REVALIDATE: &str = "cimoxide.revalidate";
 
 /// `cimoxide/grid` `{ "uri" }`: the grid of the document's model set as last
 /// validated ([`cimview::grid::Grid::json`]), with the state its SV publishes under `state`
-/// ([`cimview::state::overlay`], `null` without one); `null` before its first validation.
+/// ([`cimview::state::overlay`], `null` without one), and under `pages` how many substations each
+/// diagram that can be asked for with [`PAGE`] draws out; `null` before its first validation.
 const GRID: &str = "cimoxide/grid";
+
+/// `cimoxide/page` `{ "uri", "id" }`: diagram `id` as drawn ([`cimview::page::Page::json`]);
+/// `null` if the set has none such.
+const PAGE: &str = "cimoxide/page";
 
 /// `cimoxide/substation` `{ "uri", "id" }`: what substation `id` of the
 /// document's model set holds ([`cimview::grid::Grid::inside_json`]), or `null`.
@@ -896,8 +901,33 @@ fn handle_request(state: &Shared, jobs: &Sender<SetKey>, req: Request) -> Respon
             Ok(set.map_or(serde_json::Value::Null, |s| {
                 let mut grid = s.grid.json(&*s);
                 grid["state"] = s.state.clone().unwrap_or_default();
+                grid["pages"] = (s.pages.iter())
+                    .map(|p| (p.id.clone(), serde_json::json!(p.substations)))
+                    .collect::<serde_json::Map<_, _>>()
+                    .into();
                 grid
             }))
+        }
+        PAGE => {
+            #[derive(serde::Deserialize)]
+            struct Params {
+                uri: Url,
+                id: String,
+            }
+            let p: Params = match serde_json::from_value(req.params) {
+                Ok(p) => p,
+                Err(e) => return error(id, ErrorCode::InvalidParams, e.to_string()),
+            };
+            let set = p.uri.to_file_path().ok().and_then(|f| {
+                let st = state.lock().unwrap();
+                st.set_of(&f)
+            });
+            Ok(set
+                .and_then(|s| {
+                    let page = s.pages.iter().find(|page| page.id == p.id)?;
+                    Some(page.json(&s.grid, &*s))
+                })
+                .unwrap_or(serde_json::Value::Null))
         }
         SUBSTATION => {
             #[derive(serde::Deserialize)]

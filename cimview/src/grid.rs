@@ -239,7 +239,7 @@ impl Gather {
 
 /// Each object's points by class, `(owner, sequence, x, y)`, sorted, and the
 /// owner of each point list: a DiagramObject's or a Location's.
-fn points<'a>(
+pub(crate) fn points<'a>(
     m: &Model<'a>,
     class: &str,
     owner_key: &str,
@@ -271,7 +271,7 @@ fn points<'a>(
 }
 
 /// Whether a diagram's y grows upwards, and its layout's name.
-fn diagram_flip(m: &Model, diagram: &str) -> (bool, String) {
+pub(crate) fn diagram_flip(m: &Model, diagram: &str) -> (bool, String) {
     let flip_y = m
         .objects
         .get(diagram)
@@ -606,7 +606,7 @@ impl<'a> Model<'a> {
         self.text(mrid, key)?.trim().parse().ok()
     }
 
-    fn flag(&self, mrid: &str, key: &str) -> Option<bool> {
+    pub(crate) fn flag(&self, mrid: &str, key: &str) -> Option<bool> {
         self.text(mrid, key).map(|t| t.trim() == "true")
     }
 
@@ -620,7 +620,7 @@ impl<'a> Model<'a> {
     }
 
     /// A terminal's connectivity node, else its topological node.
-    fn terminal_node(&self, terminal: &str) -> Option<&'a str> {
+    pub(crate) fn terminal_node(&self, terminal: &str) -> Option<&'a str> {
         self.reference(terminal, "Terminal.ConnectivityNode")
             .or_else(|| self.reference(terminal, "Terminal.TopologicalNode"))
     }
@@ -644,7 +644,7 @@ impl<'a> Model<'a> {
         self.objects.get_key_value(mrid_of(target)).map(|(k, _)| *k)
     }
 
-    fn name(&self, mrid: &str) -> String {
+    pub(crate) fn name(&self, mrid: &str) -> String {
         self.text(mrid, "IdentifiedObject.name")
             .filter(|n| !n.is_empty())
             .unwrap_or(mrid)
@@ -1415,6 +1415,11 @@ impl Grid {
                 None => self.elsewhere.add(&v.severity),
             }
         }
+    }
+
+    /// The node or edge object `id` is on.
+    pub(crate) fn place(&self, id: &str) -> Option<Place> {
+        self.placed.get(id).copied()
     }
 
     /// Where the view shows object `id`: `select`, the node or edge it is
