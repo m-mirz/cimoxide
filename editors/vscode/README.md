@@ -41,11 +41,9 @@ Language support for ENTSO-E **CGMES** and **Network Code (NC)** RDF/XML, powere
   ![The CIM Model view of MicroGrid, down through a substation and voltage level to a generator, with findings counts and equipment symbols](https://github.com/user-attachments/assets/f1760cf4-dcb3-45f8-bd86-5211a6c826cd)
 - **Rename and delete** — *Rename Symbol* (F2) on an `rdf:ID`, `rdf:about` or `rdf:resource`, or
   *Rename mRID…* in the *CIM Model* view, renames the mRID in every file of the model set:
-  definitions, descriptions, references and an `IdentifiedObject.mRID` that writes it; the files it
-  changes open for review. *Delete* in the view removes an object from every file with the
+  definitions, descriptions, references and an `IdentifiedObject.mRID` that writes it. *Delete* in the view removes an object from every file with the
   references to it and its drawing in diagrams, or with everything it holds (a voltage level's bays, equipment, terminals, …):
-  once confirmed, it is made and saved in every file at once, so no file is left half-deleted. Both
-  change the files as written and nothing else.
+  it asks first. Both change the files as written and nothing else.
 - **Add an object** — *Add…* on an object in the *CIM Model* view: pick a class among those it can hold (equipment, bays and connectivity nodes in a voltage
   level; terminals, ends, limit sets on equipment, …) and a name. The object is written with a new
   UUID, its mRID, name and container, in the file whose profile carries it, after what the
@@ -114,8 +112,7 @@ Language support for ENTSO-E **CGMES** and **Network Code (NC)** RDF/XML, powere
   its wires and lines follow. In the detailed view, dragging a frame moves the whole substation, and
   Shift with a drag or click selects several items to move together. *Save* writes what was moved into the
   diagram shown and leaves the rest of it as it was; an automatic layout or a map is saved with *Save as
-  diagram*, as a new one, into a new DL file if the set has none. The file is left unsaved and undoable,
-  as VS Code's refactorings are. What the grid holds is edited in the *CIM Model* view: what is added or
+  diagram*, as a new one, into a new DL file if the set has none. What the grid holds is edited in the *CIM Model* view: what is added or
   deleted there shows in the drawing after the next validation.
 
 - **Converting to CGMES 3.0** — *Convert to CGMES* on a MATPOWER case (`.m`), UCTE-DEF file (`.uct`),
@@ -142,7 +139,12 @@ Language support for ENTSO-E **CGMES** and **Network Code (NC)** RDF/XML, powere
 has no hover, completion, quick fixes or rename; a notice says so when one opens. Their model set is
 still validated, and the *CIM Model* view browses, fixes (*Fix…*), renames, deletes and adds in
 them as in any other, as does saving a layout in the grid view: their edits are computed from the files on
-disk and written straight to them, which VS Code cannot undo (the status bar says so).
+disk and written straight to them, which VS Code cannot undo.
+
+**Edits are saved**: whatever the extension changes (a rename, a quick fix, an addition or deletion, a
+layout) is written to disk at once, in every file it touches, together with any changes of yours not yet
+saved there. Files of up to 50 MB can still be undone in their editor; otherwise, go back with your
+version control.
 
 **CIM XML**: CGMES and NC files open as their own language, *CIM XML*, highlighted as XML, so
 extensions for XML in general (schema validation, formatting, …) leave them alone. They are `.xml`

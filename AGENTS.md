@@ -269,8 +269,8 @@ validated with `validate_files` + `combined_config`, as `cimox validate` does, o
 thread with a 300 ms debounce, on open and save, and on `workspace/didChangeWatchedFiles` (the
 extension watches `**/*.xml`) for a set validated or open: VS Code hands no file over 50 MB to an
 extension, so the server sees neither its opening nor its saving, nor that of a file an edit
-changed unopened. The tree's edits then open the files they changed (`openEdited`), as an edit
-leaves an unopened file unsaved and unseen. The decoder keeps no positions, so `cimview::index` makes its
+changed unopened. The extension saves every edit of the server's (`src/applyEdit.ts`), those VS Code makes
+itself too (the editor's rename and quick fixes), as one left unsaved in an unopened file goes unseen. The decoder keeps no positions, so `cimview::index` makes its
 own quick-xml pass per document (ranges of elements, fields, `rdf:resource` values; mRID =
 text after the last `#`, as in `decode.rs`), in `cimview::text`'s positions (UTF-16 columns, as
 LSP's; `cimoxide-lsp/src/index.rs` converts). A per-file finding is placed only in the file it
@@ -286,8 +286,7 @@ deleting are text edits over the set's files as they are now: an open
 buffer, else the file on disk with the set's index of it (`cimview::edit`, files named by their URLs,
 which `src/edit.rs` makes LSP workspace edits of). An mRID is the end of
 the value written, so only that suffix is replaced; a deletion takes whole lines; the extension asks once
-(a modal with the counts), makes it and saves every file it changed, as one left unsaved would
-leave references to what is gone. The tree's *Fix…* and *Rename mRID…* go through
+(a modal with the counts), then makes it. The tree's *Fix…* and *Rename mRID…* go through
 `cimoxide/fixes` (the quick fixes' core, `fixes` in `main.rs`, for an object's findings, kept per
 object in `ModelSet::findings`, and `edit::reference_fixes` for references to nothing or to what the
 set lacks, which no finding reports) and `cimoxide/rename`, from the files on disk, so they work where

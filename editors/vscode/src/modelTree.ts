@@ -28,7 +28,7 @@ import { LanguageClient, WorkspaceEdit as LspWorkspaceEdit } from "vscode-langua
 import { applyEdit, SYNC_LIMIT } from "./applyEdit";
 import { ChosenSet } from "./modelSet";
 import { Reveal, revealInGrid } from "./gridView";
-import { activeFile, isXmlLanguage, Location, openAt, openEdited, validateSet } from "./open";
+import { activeFile, isXmlLanguage, Location, openAt, validateSet } from "./open";
 import { symbolOf } from "./symbols";
 import { messageOf, plural } from "./text";
 
@@ -404,25 +404,15 @@ export function registerModelTree(context: ExtensionContext, client: () => Langu
     const found = await c.sendRequest<{ edit: unknown; label: string; objects: number; references: number } | null>(
       DELETE_REQUEST, { uri: tree.uri.toString(), id: e.id, dependents });
     if (!found) return;
-    // Confirmed, then made and saved in every file at once: a deletion left
-    // unsaved in some of its files would leave references to what is gone.
     const go = await window.showWarningMessage(
       `${found.label}?`,
       { modal: true, detail: `${found.objects} object(s) and ${found.references} reference(s) to them are removed, and the files saved.` },
       "Delete",
     );
     if (go !== "Delete") return;
-    const changed = await applyEdit(c, found.edit as LspWorkspaceEdit);
-    if (!changed) {
+    if (!(await applyEdit(c, found.edit as LspWorkspaceEdit))) {
       window.showErrorMessage(`cimoxide: VS Code did not make the deletion (${found.label}).`);
-      return;
     }
-    const unsaved: string[] = [];
-    for (const uri of changed) {
-      const doc = workspace.textDocuments.find((d) => d.uri.toString() === uri.toString());
-      if (doc?.isDirty && !(await doc.save())) unsaved.push(uri.path.split("/").pop() ?? uri.toString());
-    }
-    if (unsaved.length) window.showErrorMessage(`cimoxide: the deletion is not saved in ${unsaved.join(", ")}; save them, or the model set is left half-deleted.`);
   };
   // Adding asks for the class, from those the containment puts in the
   // object, then for a name; the server writes the object, and validation
@@ -466,7 +456,7 @@ export function registerModelTree(context: ExtensionContext, client: () => Langu
     if (!newName || newName === e.id) return;
     try {
       const edit = await c.sendRequest<LspWorkspaceEdit>(RENAME_REQUEST, { uri: tree.uri.toString(), id: e.id, newName });
-      await openEdited((await applyEdit(c, edit, true)) ?? []);
+      await applyEdit(c, edit);
     } catch (err) {
       window.showErrorMessage(`cimoxide: ${messageOf(err)}`);
     }
@@ -484,9 +474,8 @@ export function registerModelTree(context: ExtensionContext, client: () => Langu
     }
     const pick = await window.showQuickPick(found.map((f) => ({ label: f.title, detail: f.detail, f })), { placeHolder: `Fix ${e.class} ${e.label}` });
     if (!pick) return;
-    const changed = (await applyEdit(c, pick.f.edit)) ?? [];
+    await applyEdit(c, pick.f.edit);
     if (pick.f.select) await openAt(pick.f.uri, pick.f.select);
-    else await openEdited(changed);
   };
   const reveal = async (e: Entry | undefined, inside: boolean): Promise<void> => {
     const c = client();

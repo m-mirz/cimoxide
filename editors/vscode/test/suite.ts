@@ -180,6 +180,7 @@ test("a quick fix adds a missing field and selects its value", async () => {
   await commands.executeCommand(fix.command.command, ...(fix.command.arguments ?? []));
   const editor = window.activeTextEditor;
   assert.strictEqual(editor && editor.document.getText(editor.selection), "0");
+  assert.ok(!doc.isDirty && fs.readFileSync(eq.fsPath, "utf8").includes("<cim:ACLineSegment.r>0</cim:ACLineSegment.r>"), "the fix saved");
 });
 
 test("the tree's fixes and rename come from the server, for files of any size", async () => {
@@ -212,6 +213,15 @@ test("rename changes an mRID in every file that names it", async () => {
   const edit = await commands.executeCommand<WorkspaceEdit>("vscode.executeDocumentRenameProvider", eq, at, "_renamed-line");
   const files = edit.entries().map(([u]) => path.basename(u.fsPath));
   assert.ok(files.length >= 4, files.join(", "));
+  // Made, as VS Code then does, it is saved, and no longer waits for a change like it; and back.
+  const id = doc.lineAt(at.line).text.match(/rdf:ID="([^"]+)"/)?.[1];
+  assert.ok(id);
+  const written = (name: string) => edit.entries().every(([u]) => fs.readFileSync(u.fsPath, "utf8").includes(name));
+  assert.ok(await workspace.applyEdit(edit));
+  await until("the rename on disk", async () => written("_renamed-line"));
+  const back = await commands.executeCommand<WorkspaceEdit>("vscode.executeDocumentRenameProvider", eq, at, id);
+  assert.ok(await workspace.applyEdit(back));
+  await until("the first name on disk again", async () => written(id));
 });
 
 /** A server's workspace edit of plain changes, applied. */
@@ -287,11 +297,12 @@ test("a file over 50 MB, which VS Code keeps from the server, takes edits one af
     assert.ok(await api.apply(added.edit), "the edit made");
     return added.id;
   };
-  // Two in a row, as one adds in the tree, before anything is saved.
+  // Two in a row, as one adds in the tree.
   const first = await add();
   const second = await add();
-  await workspace.saveAll(false);
   const written = fs.readFileSync(nl.fsPath, "utf8");
+  const ssh = fs.readFileSync(file("_NL_SSH_").fsPath, "utf8");
+  assert.ok(ssh.includes(first) && ssh.includes(second), "the SSH file, which VS Code changed, saved too");
   const counts = [first, second].map((id) => written.split(`rdf:ID="${id}"`).length - 1);
   const at = written.indexOf(`rdf:ID="${first}"`);
   assert.deepStrictEqual(counts, [1, 1], `written ${counts} times; first ${first}, second ${second}; around the first: ${JSON.stringify(written.slice(Math.max(0, at - 300), at + 900))}`);
@@ -302,10 +313,6 @@ test("a file over 50 MB, which VS Code keeps from the server, takes edits one af
     const ids = new Set(now?.items.map((it) => it.id));
     return ids.has(first) && ids.has(second) ? true : undefined;
   }, 30000);
-  // VS Code opens NL's SSH file, which the edits also changed, in an editor of its own, up to a
-  // second later on a slow machine: closed here, or the tree follows it in the tests after.
-  const shown = () => window.tabGroups.all.some((g) => g.tabs.some((t) => (t.input as { uri?: Uri })?.uri?.path.includes("_NL_SSH_")));
-  for (const end = Date.now() + 10000; !shown() && Date.now() < end; ) await new Promise((r) => setTimeout(r, 100));
   await commands.executeCommand("workbench.action.closeAllEditors");
 });
 

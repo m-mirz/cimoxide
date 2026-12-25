@@ -183,8 +183,8 @@ class GridPanel {
   }
 
   /**
-   * A request from the webview, for the server: the edit it answers, if any, applied (left
-   * unsaved, as VS Code's refactorings are), the rest replied.
+   * A request from the webview, for the server: the edit it answers, if any, made and saved, the
+   * rest replied. The set is validated on that, and the drawing follows.
    */
   private async ask(n: number, method: string, params: Record<string, unknown>): Promise<void> {
     const reply = (value: unknown, error?: string) => this.panel.webview.postMessage({ type: "reply", n, value, error });
@@ -201,8 +201,6 @@ class GridPanel {
         }
         const { edit: _, ...rest } = answer;
         reply(rest);
-        // The drawing follows, whether or not the file is saved.
-        void validateSet(this.client, this.uri);
         return;
       }
       reply(answer);

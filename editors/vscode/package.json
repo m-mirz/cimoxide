@@ -149,11 +149,6 @@
         "icon": "$(add)"
       },
       {
-        "command": "cimoxide.openEdited",
-        "title": "Open edited files",
-        "category": "cimoxide"
-      },
-      {
         "command": "cimoxide.model.fix",
         "title": "Fix…",
         "category": "cimoxide",
@@ -329,10 +324,6 @@
         },
         {
           "command": "cimoxide.model.add",
-          "when": "false"
-        },
-        {
-          "command": "cimoxide.openEdited",
           "when": "false"
         },
         {
