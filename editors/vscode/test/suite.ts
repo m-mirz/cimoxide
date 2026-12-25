@@ -333,6 +333,80 @@ test("files chosen form a set of their own, from which their folder's set gives 
   assert.deepStrictEqual(JSON.parse(fs.readFileSync(api.chosen.setFile, "utf8")).files, []);
 });
 
+/** `f` run with VS Code's messages answered by `answer`, and what they said. */
+async function answering(answer: (message: string, items: unknown[]) => string | undefined, f: () => Thenable<unknown>): Promise<string[]> {
+  const said: string[] = [];
+  const own = window as unknown as Record<string, unknown>;
+  const names = ["showInformationMessage", "showWarningMessage", "showErrorMessage"];
+  const before = names.map((n) => own[n]);
+  for (const n of names) {
+    own[n] = async (message: string, ...items: unknown[]) => (said.push(message), answer(message, items));
+  }
+  try {
+    await f();
+  } finally {
+    names.forEach((n, i) => (own[n] = before[i]));
+  }
+  return said;
+}
+
+const gridTabs = () => window.tabGroups.all.flatMap((g) => g.tabs).filter((t) => t.input instanceof TabInputWebview).length;
+
+test("a MATPOWER case is converted into a folder beside it, which asks before it replaces", async () => {
+  const dir = path.join(data, "cases");
+  fs.mkdirSync(dir);
+  const from = path.join(dir, "two.m");
+  fs.writeFileSync(from, `function mpc = two
+mpc.version = '2';
+mpc.baseMVA = 100;
+mpc.bus = [1 3 0 0 0 0 1 1 0 110 1 1.1 0.9; 2 1 10 5 0 0 1 1 0 110 1 1.1 0.9];
+mpc.gen = [1 10 5 50 -50 1 100 1 50 0];
+mpc.branch = [1 2 0.01 0.1 0 100 0 0 0 0 1 -360 360];
+`);
+  const uri = Uri.file(from);
+  const tabs = gridTabs();
+  let said = await answering(() => undefined, () => commands.executeCommand("cimoxide.convert", uri, [uri]));
+  assert.match(said.join(), /^Converted two\.m from MATPOWER: 4 files in cases.two, \d+ notes?\.$/);
+  const eqFile = path.join(dir, "two", "two_EQ.xml");
+  assert.ok(fs.existsSync(eqFile));
+  // The grid is offered, not opened.
+  await new Promise((r) => setTimeout(r, 1000));
+  assert.strictEqual(gridTabs(), tabs, "a grid opened");
+
+  fs.writeFileSync(eqFile, "mine");
+  said = await answering(() => undefined, () => commands.executeCommand("cimoxide.convert", uri));
+  assert.match(said.join(), /^4 files of the conversion of two\.m already exist/);
+  assert.strictEqual(fs.readFileSync(eqFile, "utf8"), "mine");
+  said = await answering((_, items) => (items.includes("Replace") ? "Replace" : undefined), () => commands.executeCommand("cimoxide.convert", uri));
+  assert.strictEqual(said.length, 2, said.join(" | "));
+  assert.notStrictEqual(fs.readFileSync(eqFile, "utf8"), "mine");
+
+  fs.writeFileSync(from, "disp('hello')");
+  said = await answering(() => undefined, () => commands.executeCommand("cimoxide.convert", uri));
+  assert.match(said.join(), /two\.m not converted/);
+});
+
+test("the warning of a CGMES 2.4.15 file offers to convert its set", async () => {
+  const dir = path.join(data, "old");
+  fs.mkdirSync(dir);
+  const old = Uri.file(path.join(dir, "a_EQ.xml"));
+  fs.writeFileSync(old.fsPath, `<?xml version="1.0" encoding="UTF-8"?>
+<rdf:RDF xmlns:cim="http://iec.ch/TC57/2013/CIM-schema-cim16#" xmlns:md="http://iec.ch/TC57/61970-552/ModelDescription/1#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+<md:FullModel rdf:about="urn:uuid:eq"><md:Model.profile>http://entsoe.eu/CIM/EquipmentCore/3/1</md:Model.profile></md:FullModel>
+<cim:BaseVoltage rdf:ID="_bv"><cim:BaseVoltage.nominalVoltage>10</cim:BaseVoltage.nominalVoltage></cim:BaseVoltage>
+</rdf:RDF>
+`);
+  await window.showTextDocument(old);
+  const warning = await until("the warning", () => languages.getDiagnostics(old).find((d) => d.code === "cgmes-2.4.15"));
+  const actions = await commands.executeCommand<CodeAction[]>("vscode.executeCodeActionProvider", old, warning.range);
+  const convert = actions.find((a) => a.title === "Convert the model set to CGMES 3.0")?.command;
+  assert.ok(convert, actions.map((a) => a.title).join(", "));
+  const said = await answering(() => undefined, () => commands.executeCommand(convert.command, ...(convert.arguments ?? [])));
+  assert.match(said.join(), /^Converted a_EQ\.xml from CGMES 2\.4\.15: 1 file in old-cgmes3/);
+  assert.ok(fs.readFileSync(path.join(data, "old-cgmes3", "a_EQ.xml"), "utf8").includes("CoreEquipment-EU/3.0"));
+  await commands.executeCommand("workbench.action.closeActiveEditor");
+});
+
 // Last: it removes a voltage level and what it holds, which the tests before look at.
 test("the tree's delete, confirmed, is made and saved in every file, none left open unsaved", async () => {
   // The folder's set again, after the test before: revalidated first. The tree shows the set of

@@ -159,6 +159,7 @@ dependencies = [
 name = "cimoxide-lsp"
 version = "0.8.2"
 dependencies = [
+ "cimoxide-import",
  "cimoxide-model",
  "cimoxide-validation",
  "cimoxide-view",

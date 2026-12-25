@@ -47,6 +47,11 @@
         "icon": "$(type-hierarchy)"
       },
       {
+        "command": "cimoxide.convert",
+        "title": "Convert to CGMES",
+        "category": "cimoxide"
+      },
+      {
         "command": "cimoxide.modelSet.choose",
         "title": "Choose model set files…",
         "category": "cimoxide",
@@ -191,6 +196,11 @@
         }
       ],
       "explorer/context": [
+        {
+          "command": "cimoxide.convert",
+          "when": "resourceScheme == file && resourceExtname =~ /^\\.(m|uct|raw|rawx|dgs)$/i",
+          "group": "cimoxide@0"
+        },
         {
           "command": "cimoxide.modelSet.use",
           "when": "resourceExtname == .xml",
