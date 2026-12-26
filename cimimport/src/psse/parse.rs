@@ -23,6 +23,12 @@ use crate::source::{Fields, SourceRecord, Value};
 pub enum PsseError {
     /// A file whose first record is no PSS/E header.
     NotRaw(String),
+    /// A `.seq` file that does not begin as sequence data do.
+    NotSeq(String),
+    /// A `.dyr` file whose records are none of dynamic data.
+    NotDyr(String),
+    /// What is wrong with a file beside the power flow data, by its name.
+    Added(String, Box<PsseError>),
     /// A version of the format that is not read.
     Version(String),
     /// A record that does not hold what its section asks for.
@@ -45,6 +51,9 @@ impl fmt::Display for PsseError {
                 f,
                 "not a PSS/E power flow file: {why} (camera images are called .raw too)"
             ),
+            PsseError::NotSeq(why) => write!(f, "not PSS/E sequence data: {why}"),
+            PsseError::NotDyr(why) => write!(f, "not PSS/E dynamic data: {why}"),
+            PsseError::Added(name, e) => write!(f, "{name}: {e}"),
             PsseError::Version(version) => write!(
                 f,
                 "PSS/E version {version} is not read; versions 32, 33 and 35 are"
@@ -133,11 +142,11 @@ impl Record {
         self.given(i).unwrap_or_default().to_string()
     }
 
-    fn num(&self, i: usize, default: f64) -> Result<f64, PsseError> {
+    pub(super) fn num(&self, i: usize, default: f64) -> Result<f64, PsseError> {
         Ok(self.maybe(i)?.unwrap_or(default))
     }
 
-    fn maybe(&self, i: usize) -> Result<Option<f64>, PsseError> {
+    pub(super) fn maybe(&self, i: usize) -> Result<Option<f64>, PsseError> {
         let Some(text) = self.given(i) else {
             return Ok(None);
         };
@@ -146,7 +155,7 @@ impl Record {
             .ok_or_else(|| self.error(format!("column {} is no number: {text}", self.column(i))))
     }
 
-    fn int(&self, i: usize, default: i64) -> Result<i64, PsseError> {
+    pub(super) fn int(&self, i: usize, default: i64) -> Result<i64, PsseError> {
         let v = self.num(i, default as f64)?;
         if v.fract() != 0.0 || v.abs() > 1e15 {
             return Err(self.error(format!("column {} is no whole number: {v}", self.column(i))));
@@ -161,7 +170,7 @@ impl Record {
     }
 
     /// A bus number that has to be there.
-    fn own_bus(&self, i: usize) -> Result<u64, PsseError> {
+    pub(super) fn own_bus(&self, i: usize) -> Result<u64, PsseError> {
         match self.bus(i)? {
             0 => Err(self.error(format!("column {} has no bus number", self.column(i)))),
             bus => Ok(bus),
@@ -169,13 +178,13 @@ impl Record {
     }
 
     /// An identifier, `1` where none is given.
-    fn id(&self, i: usize) -> String {
+    pub(super) fn id(&self, i: usize) -> String {
         self.given(i).unwrap_or("1").to_string()
     }
 
     /// The values given, named by the record's own columns, or else by
     /// `columns`: `.rawx` has a name for each, a `.raw` file for none.
-    fn named(&self, columns: &[&str]) -> Fields {
+    pub(super) fn named(&self, columns: &[&str]) -> Fields {
         let columns = self.columns.unwrap_or(columns);
         let given = self.fields.iter().enumerate();
         given
@@ -189,6 +198,17 @@ impl Record {
             })
             .chain(self.more.iter().cloned())
             .collect()
+    }
+
+    /// Refuses a record with more than `columns` values: what is in them would
+    /// be read as something else.
+    pub(super) fn at_most(&self, columns: usize) -> Result<(), PsseError> {
+        match self.fields.len() {
+            n if n > columns => Err(self.error(format!(
+                "{n} values, and PSS/E has {columns}: the file is of another program"
+            ))),
+            _ => Ok(()),
+        }
     }
 
     fn is_end(&self) -> bool {
@@ -660,7 +680,7 @@ pub(super) enum Reader {
 impl Reader {
     /// The records of the next section, without the `0` that ends it. After the
     /// end of the file every section is empty: a file may stop after any.
-    fn section(&mut self, name: &'static str) -> Vec<Record> {
+    pub(super) fn section(&mut self, name: &'static str) -> Vec<Record> {
         let (records, ended) = match self {
             Self::Lines { records, ended } => (records, ended),
             Self::Tables { sections, .. } => {
@@ -793,12 +813,16 @@ impl Header {
     }
 }
 
-pub fn parse(bytes: &[u8]) -> Result<Case, PsseError> {
-    // Names are not always UTF-8; the rest is ASCII either way.
-    let text = match std::str::from_utf8(bytes) {
+/// Names are not always UTF-8; the rest is ASCII either way.
+pub(super) fn decoded(bytes: &[u8]) -> String {
+    match std::str::from_utf8(bytes) {
         Ok(text) => text.trim_start_matches('\u{feff}').to_string(),
         Err(_) => bytes.iter().map(|&b| char::from(b)).collect(),
-    };
+    }
+}
+
+pub fn parse(bytes: &[u8]) -> Result<Case, PsseError> {
+    let text = decoded(bytes);
     // By the content, not the name: no `.raw` file begins with a brace.
     let (header, reader) = if text.trim_start().starts_with('{') {
         rawx::read(&text)?
@@ -808,25 +832,54 @@ pub fn parse(bytes: &[u8]) -> Result<Case, PsseError> {
     case(header, reader)
 }
 
-/// The header and the records of a `.raw` file.
-fn lines(text: &str) -> Result<(Header, Reader), PsseError> {
-    let mut lines = text
-        .lines()
+/// The lines of `text` that are not comments, by their number.
+fn data_lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    text.lines()
         .enumerate()
         .map(|(i, line)| (i + 1, line))
-        .filter(|(_, line)| !line.trim_start().starts_with("@!"));
+        .filter(|(_, line)| !line.trim_start().starts_with("@!"))
+}
 
-    let header = lines
+fn record(line: usize, section: &'static str, text: &str) -> Record {
+    Record {
+        line,
+        section,
+        columns: None,
+        fields: split(text),
+        more: Vec::new(),
+    }
+}
+
+fn reader<'a>(lines: impl Iterator<Item = (usize, &'a str)>) -> Reader {
+    let records: Vec<Record> = lines
+        .map(|(line, text)| record(line, "", text))
+        .filter(|r| !r.fields.is_empty())
+        .collect();
+    Reader::Lines {
+        records: records.into_iter(),
+        ended: false,
+    }
+}
+
+/// The first record of a `.seq` file, which has no titles, and the others.
+pub(super) fn sequence_lines(bytes: &[u8]) -> Result<(Record, Reader), PsseError> {
+    let text = decoded(bytes);
+    let mut lines = data_lines(&text);
+    let (line, first) = lines
+        .by_ref()
+        .find(|(_, line)| !line.trim().is_empty())
+        .ok_or_else(|| PsseError::NotSeq("it is empty".into()))?;
+    Ok((record(line, "header", first), reader(lines)))
+}
+
+/// The header and the records of a `.raw` file.
+fn lines(text: &str) -> Result<(Header, Reader), PsseError> {
+    let mut lines = data_lines(text);
+    let (line, first) = lines
         .by_ref()
         .find(|(_, line)| !line.trim().is_empty())
         .ok_or_else(|| PsseError::NotRaw("it is empty".into()))?;
-    let header = Record {
-        line: header.0,
-        section: "header",
-        columns: None,
-        fields: split(header.1),
-        more: Vec::new(),
-    };
+    let header = record(line, "header", first);
     let mut header = Header::of(&header, Default::default())?;
     let mut title = || {
         lines
@@ -836,20 +889,7 @@ fn lines(text: &str) -> Result<(Header, Reader), PsseError> {
     };
     header.titles = [title(), title()];
 
-    let records: Vec<Record> = lines
-        .map(|(line, text)| Record {
-            line,
-            section: "",
-            columns: None,
-            fields: split(text),
-            more: Vec::new(),
-        })
-        .filter(|r| !r.fields.is_empty())
-        .collect();
-    let reader = Reader::Lines {
-        records: records.into_iter(),
-        ended: false,
-    };
+    let reader = reader(lines);
     Ok((header, reader))
 }
 

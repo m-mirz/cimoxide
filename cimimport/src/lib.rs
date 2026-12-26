@@ -3,7 +3,7 @@
 //! and PowerFactory's DGS files ([`dgs()`]), and from CGMES 2.4.15 ([`cgmes24()`]).
 //!
 //! A conversion takes a file's contents and gives the model's files as text,
-//! EQ, SSH, TP and, where the source has them, SV, SC, GL and DL, with what it
+//! EQ, SSH, TP and, where the source has them, SV, SC, GL, DL and DY, with what it
 //! had to decide on the case's behalf as [`Converted::notes`]; [`read`] gives the
 //! model's objects instead, without a detour through text. Nothing here
 //! touches the filesystem, so the same code runs in the CLI, the language server
@@ -51,7 +51,7 @@ pub use ucte::UcteError;
 #[derive(Clone, Debug)]
 pub struct Converted {
     /// `(file name, RDF/XML)`, one per profile: EQ, SSH, TP and, from a
-    /// source with a state, SV, as well as SC, GL and DL where it has their data;
+    /// source with a state, SV, as well as SC, GL, DL and DY where it has their data;
     /// from CGMES 2.4.15, those of the source.
     pub files: Vec<(String, String)>,
     /// What the conversion invented, assumed or left out, one sentence each.
@@ -233,6 +233,10 @@ pub fn convertible(file_name: &str) -> bool {
 pub enum ConvertError {
     /// The file name names no format a converter reads.
     Unknown(String),
+    /// A file that does not add to the other one, or not beside another.
+    Added(String, String),
+    /// A file that adds to another, without the other.
+    Alone(String),
     Matpower(MatpowerError),
     Ucte(UcteError),
     Psse(PsseError),
@@ -247,6 +251,19 @@ impl std::fmt::Display for ConvertError {
                 "{name} is no MATPOWER case (.m), UCTE-DEF file (.uct), PSS/E file (.raw) or \
                  PowerFactory file (.dgs)"
             ),
+            ConvertError::Added(added, to) => write!(
+                f,
+                "{added} cannot be added to {to}: a PSS/E power flow file (.raw) takes one file of \
+                 sequence data (.seq) and one of dynamic data (.dyr)"
+            ),
+            ConvertError::Alone(name) => {
+                let what = adding(name).map_or("data", |k| ADDING[k].1);
+                write!(
+                    f,
+                    "{name} is {what}, which add to a PSS/E power flow file (.raw): name that file \
+                     too"
+                )
+            }
             ConvertError::Matpower(e) => write!(f, "{e}"),
             ConvertError::Ucte(e) => write!(f, "{e}"),
             ConvertError::Psse(e) => write!(f, "{e}"),
@@ -296,8 +313,131 @@ pub fn read(file_name: &str, bytes: &[u8], options: &Options) -> Result<Model, C
     }
 }
 
+/// The kinds of files that add to another: their extension, and what they have.
+const ADDING: [(&str, &str); 2] = [("seq", "sequence data"), ("dyr", "dynamic data")];
+
+/// The files that add to `file_name` and mean nothing without it, of those that
+/// `exist`: PSS/E's sequence and dynamic data, called as the power flow data are.
+pub fn beside(file_name: &str, exist: impl Fn(&str) -> bool) -> Vec<String> {
+    let Some((whole, _)) = file_name.rsplit_once('.').filter(|_| takes(file_name)) else {
+        return Vec::new();
+    };
+    let of = |extension: &str| {
+        let names = [extension.to_string(), extension.to_uppercase()];
+        let mut names = names
+            .map(|extension| format!("{whole}.{extension}"))
+            .into_iter();
+        names.find(|name| exist(name))
+    };
+    ADDING
+        .iter()
+        .filter_map(|(extension, _)| of(extension))
+        .collect()
+}
+
+/// Whether there are files that add to one of `file_name`'s format.
+fn takes(file_name: &str) -> bool {
+    Format::of(file_name) == Some(Format::Psse)
+}
+
+/// Whether `file_name` names a file that adds to another ([`beside`]).
+pub fn adds(file_name: &str) -> bool {
+    adding(file_name).is_some()
+}
+
+/// Which of [`ADDING`] `file_name` names.
+fn adding(file_name: &str) -> Option<usize> {
+    let (_, extension) = file_name.rsplit_once('.')?;
+    let of = |(name, _): &(&str, &str)| name.eq_ignore_ascii_case(extension);
+    ADDING.iter().position(of)
+}
+
+/// `files` as models to convert: each with the files that add to it, by its
+/// stem, or to the only one that takes any, whatever they are called.
+pub fn gather(files: &[String]) -> Result<Vec<(String, Vec<String>)>, ConvertError> {
+    let (added, files): (Vec<&String>, Vec<&String>) = files.iter().partition(|f| adds(f));
+    let mut out: Vec<(String, Vec<String>)> =
+        files.iter().map(|f| (f.to_string(), Vec::new())).collect();
+    for name in added {
+        let whole = |file: &str| file.rsplit_once('.').map(|(whole, _)| whole.to_lowercase());
+        let of = out
+            .iter()
+            .position(|(file, _)| takes(file) && whole(file) == whole(name))
+            .or_else(|| {
+                let mut those = (0..out.len()).filter(|&i| takes(&out[i].0));
+                those.next().filter(|_| those.next().is_none())
+            });
+        match of {
+            Some(i) => out[i].1.push(name.clone()),
+            None => return Err(ConvertError::Alone(name.clone())),
+        }
+    }
+    Ok(out)
+}
+
+/// As [`read`], with the files `added` that add to it, `(file name, bytes)`
+/// each: a PSS/E case's sequence and dynamic data. One that does not go with the
+/// format, or a second of a kind, is refused.
+pub fn read_with(
+    file_name: &str,
+    bytes: &[u8],
+    added: &[(&str, &[u8])],
+    options: &Options,
+) -> Result<Model, ConvertError> {
+    if added.is_empty() {
+        return read(file_name, bytes, options);
+    }
+    let mut files: [Option<(&str, &[u8])>; ADDING.len()] = [None; ADDING.len()];
+    for &(name, bytes) in added {
+        let place = adding(name).filter(|&k| takes(file_name) && files[k].is_none());
+        let place = place.ok_or_else(|| ConvertError::Added(name.into(), file_name.into()))?;
+        files[place] = Some((name, bytes));
+    }
+    let [sequence, dynamics] = files;
+    let model = || {
+        let case = psse::parse::parse(bytes)?;
+        let of = |name: &str, e| PsseError::Added(name.to_string(), Box::new(e));
+        let read =
+            |(name, bytes)| psse::sequence::parse(bytes, case.version).map_err(|e| of(name, e));
+        let sequence = sequence.map(read).transpose()?;
+        let read = |(name, bytes)| psse::dynamics::parse(bytes).map_err(|e| of(name, e));
+        let dynamics = dynamics.map(read).transpose()?;
+        let added = (sequence.as_ref(), dynamics.as_ref());
+        psse::map::convert_with(&case, added, stem(file_name), options)
+    };
+    let mut model = model().map_err(ConvertError::Psse)?;
+    let what = [
+        "the negative and the zero sequence are those of",
+        "the dynamic data are those of",
+    ];
+    let from = files.into_iter().zip(what);
+    let from = from.filter_map(|(file, what)| Some(format!("{what} {}", base_name(file?.0))));
+    model.notes.splice(..0, from);
+    Ok(model)
+}
+
+/// As [`convert`], with the files `added` that add to it, as [`read_with`].
+pub fn convert_with(
+    file_name: &str,
+    bytes: &[u8],
+    added: &[(&str, &[u8])],
+    options: &Options,
+) -> Result<Converted, ConvertError> {
+    if added.is_empty() {
+        return convert(file_name, bytes, options);
+    }
+    let model = read_with(file_name, bytes, added, options)?;
+    model
+        .write()
+        .map_err(|e| ConvertError::Psse(PsseError::Unsupported(format!("writing the model: {e}"))))
+}
+
+fn base_name(file_name: &str) -> &str {
+    file_name.rsplit(['/', '\\']).next().unwrap_or(file_name)
+}
+
 /// `case14` for `dir/case14.m`.
 fn stem(file_name: &str) -> &str {
-    let base = file_name.rsplit(['/', '\\']).next().unwrap_or(file_name);
+    let base = base_name(file_name);
     base.rsplit_once('.').map_or(base, |(stem, _)| stem)
 }

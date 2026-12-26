@@ -11,6 +11,10 @@ pub struct Params {
     /// The file to convert: of a format of [`cimimport::Format`], or one of a
     /// CGMES 2.4.15 set.
     pub uri: Url,
+    /// Files that add to it, as [`cimimport::adds`] says; if none, one beside it
+    /// of the same name.
+    #[serde(default)]
+    pub added: Vec<Url>,
     /// Where the files go. A directory, as the client knows the workspace.
     pub out: Url,
     /// Replace files of the same names.
@@ -44,7 +48,20 @@ pub fn convert(p: &Params, set: impl FnOnce() -> Vec<(PathBuf, Arc<str>)>) -> Re
     let (from, mut model, sources) = match cimimport::Format::of(&name) {
         Some(format) => {
             let bytes = std::fs::read(&source).map_err(|e| format!("reading {name}: {e}"))?;
-            let model = cimimport::convert(&name, &bytes, &cimimport::Options::default())
+            let mut added = (p.added.iter())
+                .map(|u| Ok(path(u)?.to_string_lossy().into_owned()))
+                .collect::<Result<Vec<_>, String>>()?;
+            if added.is_empty() {
+                added = cimimport::beside(&name, |name| Path::new(name).is_file());
+            }
+            let read = |name: String| match std::fs::read(&name) {
+                Ok(bytes) => Ok((name, bytes)),
+                Err(e) => Err(format!("reading {name}: {e}")),
+            };
+            let added = (added.into_iter().map(read)).collect::<Result<Vec<_>, String>>()?;
+            let added: Vec<_> = added.iter().map(|(n, b)| (n.as_str(), &b[..])).collect();
+            let options = cimimport::Options::default();
+            let model = cimimport::convert_with(&name, &bytes, &added, &options)
                 .map_err(|e| e.to_string())?;
             (format.name(), model, vec![source.clone()])
         }
@@ -137,6 +154,7 @@ mod tests {
     fn params(source: &Path, out: &Path, overwrite: bool) -> Params {
         Params {
             uri: Url::from_file_path(source).unwrap(),
+            added: Vec::new(),
             out: Url::from_file_path(out).unwrap(),
             overwrite,
         }
