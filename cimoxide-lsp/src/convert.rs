@@ -41,7 +41,7 @@ pub fn convert(p: &Params, set: impl FnOnce() -> Vec<(PathBuf, Arc<str>)>) -> Re
     };
     let (source, out) = (path(&p.uri)?, path(&p.out)?);
     let name = source.to_string_lossy();
-    let (from, model, sources) = match cimimport::Format::of(&name) {
+    let (from, mut model, sources) = match cimimport::Format::of(&name) {
         Some(format) => {
             let bytes = std::fs::read(&source).map_err(|e| format!("reading {name}: {e}"))?;
             let model = cimimport::convert(&name, &bytes, &cimimport::Options::default())
@@ -61,6 +61,15 @@ pub fn convert(p: &Params, set: impl FnOnce() -> Vec<(PathBuf, Arc<str>)>) -> Re
             ("CGMES 2.4.15", model, sources)
         }
     };
+    // A set's directory has several files; a file's gives the name of the model's.
+    let stem = match from {
+        "CGMES 2.4.15" => "cgmes3".into(),
+        _ => source.file_stem().unwrap_or_default().to_string_lossy(),
+    };
+    let names = sources.iter().filter_map(|p| p.file_name());
+    let names: Vec<_> = names.map(|n| n.to_string_lossy()).collect();
+    let kept = model.source.file(&stem, &names.join(", "));
+    model.files.extend(kept);
     write(&out, from, model, &sources, p.overwrite)
 }
 
@@ -159,6 +168,21 @@ mod tests {
         std::fs::copy(&eq, out.join("other_EQ.xml")).unwrap();
         let again = convert(&params(&case, &out, true), none).unwrap();
         assert_eq!(again.others, 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn what_is_left_out_is_written_beside_the_model() {
+        let dir = dir("source");
+        let (case, out) = (dir.join("two.m"), dir.join("two"));
+        let costs = "mpc.gencost = [\n2 0 0 3 0.01 20 0;\n];\n";
+        std::fs::write(&case, format!("{CASE}{costs}")).unwrap();
+        let none = || panic!("a case is no set");
+        let done = convert(&params(&case, &out, false), none).unwrap();
+        assert_eq!((done.files.len(), done.others), (5, 0));
+        assert!(done.files[0].path().ends_with("two_EQ.xml"));
+        let kept = std::fs::read_to_string(out.join("two.source.json")).unwrap();
+        assert!(kept.contains("\"table\":\"gencost\""), "{kept}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -748,6 +748,7 @@ fn convert_writes_a_model_set_of_its_own() {
     }
     assert!(text.contains(&format!("`path: \"{out}\"`")), "{text}");
     assert!(text.contains("- mpc.gencost not converted"), "{text}");
+    assert!(text.contains("case14.source.json"), "{text}");
     let summary = s.ok("summary", json!({ "path": out }));
     assert!(summary.contains("BusbarSection"), "{summary}");
     let (again, err) = s.call(
