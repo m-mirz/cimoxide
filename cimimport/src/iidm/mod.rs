@@ -1,0 +1,9 @@
+//! IIDM, the network model of PowSyBl in its XML form (`.xiidm`, `.iidm`), as
+//! CGMES models.
+
+pub mod branches;
+pub mod injections;
+pub mod map;
+pub mod parse;
+
+pub use parse::IidmError;

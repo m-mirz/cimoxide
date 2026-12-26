@@ -58,7 +58,7 @@ use crate::{Model, Options, SourceRecord};
 const UNLIMITED_Q: f64 = 9999.0;
 
 /// The seed of X-nodes' mRIDs, the same for every file.
-const XNODE_SEED: &str = "ucte-xnode";
+pub(crate) const XNODE_SEED: &str = "ucte-xnode";
 
 /// The code without the blank a 7-character code is padded with.
 fn code(c: &str) -> &str {

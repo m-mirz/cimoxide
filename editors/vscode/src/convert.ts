@@ -11,7 +11,7 @@ import { activeTabFile } from "./open";
 import { messageOf, plural } from "./text";
 
 /** The formats, by extension, as `cimimport::Format` has them; package.json's menu lists them too. */
-const FORMATS = ["m", "uct", "raw", "rawx", "dgs"];
+const FORMATS = ["m", "uct", "raw", "rawx", "dgs", "xiidm", "iidm"];
 /** Files that add to a PSS/E one, as `cimimport::adds` has them. */
 const ADDED = ["seq", "dyr"];
 /** The code of the server's warning that a file is CGMES 2.4.15. */
@@ -74,7 +74,7 @@ async function pick(): Promise<Uri[]> {
   const picked = await window.showOpenDialog({
     canSelectMany: true,
     defaultUri: active ? Uri.file(path.dirname(active.fsPath)) : workspace.workspaceFolders?.[0]?.uri,
-    filters: { "MATPOWER, UCTE-DEF, PSS/E, PowerFactory DGS, CGMES 2.4.15": [...FORMATS, ...ADDED, "xml"] },
+    filters: { "MATPOWER, UCTE-DEF, PSS/E, PowerFactory DGS, IIDM, CGMES 2.4.15": [...FORMATS, ...ADDED, "xml"] },
     openLabel: "Convert",
     title: "Convert to CGMES 3.0",
   });

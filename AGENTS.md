@@ -44,7 +44,7 @@ Data flow: RDFS/SHACL → `cimgen` → `cimmodel` (class tables) + `cimvalidatio
 | `cimoxide/` | `cimoxide` | facade re-exporting the above |
 | `cimoxide-cli/` | `cimoxide-cli` (binary `cimox`) | CLI |
 | `cimview/` | `cimoxide-view` | a model set's grid and tree, with findings, as JSON for whatever draws them; its files' index and text edits across them |
-| `cimimport/` | `cimoxide-import` | other grid formats into CGMES 3.0, a file's contents in and the model's files out (`convert`) or its objects (`read`, the same model without serialising it): MATPOWER `.m`, UCTE-DEF `.uct`, PSS/E `.raw` (with the `.seq` and `.dyr` that add to it, `read_with`) and PowerFactory `.dgs`, each a module whose `parse` reads and whose `map` builds, with `grid`, `dc` and `build` shared, and CGMES 2.4.15 sets (`cgmes24`, on decoded datasets, only what the versions differ in); what the source has and CGMES can't hold comes back as data, `Converted::source` (`source.rs`), which the CLI and the servers write to `<stem>.source.json` beside the model, by the source's own names, noted and kept in one call (`leave_out`, `Report::lose`, `Map::lose`); tests read the `benchmark-grids/` submodule |
+| `cimimport/` | `cimoxide-import` | other grid formats into CGMES 3.0, a file's contents in and the model's files out (`convert`) or its objects (`read`, the same model without serialising it): MATPOWER `.m`, UCTE-DEF `.uct`, PSS/E `.raw` (with the `.seq` and `.dyr` that add to it, `read_with`), PowerFactory `.dgs` and PowSyBl IIDM `.xiidm` (versions 1.0 to 1.19, which `iidm::parse` brings to one set of names; ids that are UUIDs stay as mRIDs), each a module whose `parse` reads and whose `map` builds, with `grid`, `dc` and `build` shared, and CGMES 2.4.15 sets (`cgmes24`, on decoded datasets, only what the versions differ in); what the source has and CGMES can't hold comes back as data, `Converted::source` (`source.rs`), which the CLI and the servers write to `<stem>.source.json` beside the model, by the source's own names, noted and kept in one call (`leave_out`, `Report::lose`, `Map::lose`); tests read the `benchmark-grids/` submodule |
 | `cimoxide-lsp/` | `cimoxide-lsp` (binary `cimlsp`) | language server; VS Code extension in `editors/vscode/` |
 | `cimoxide-mcp/` | `cimoxide-mcp` (binary `cimmcp`) | MCP server for chat clients; bundled and registered by the extension |
 | `cimoxide-py/` | — | PyO3 bindings, outside the workspace |
@@ -398,7 +398,7 @@ a `FileDecorationProvider` on the items' `cimoxide-tree:` resource URIs, which c
 
 `cimmcp`: MCP over stdio as newline-delimited JSON-RPC, hand-written in `src/main.rs` (no
 async runtime, no MCP SDK). Tools in `src/tools.rs`, output plain text with a `limit`; all read
-but `convert` (a MATPOWER, UCTE, PSS/E or DGS file through `cimimport::convert`, a CGMES 2.4.15 directory through `cimimport::cgmes24`, its profiles written into a
+but `convert` (a MATPOWER, UCTE, PSS/E, DGS or IIDM file through `cimimport::convert`, a CGMES 2.4.15 directory through `cimimport::cgmes24`, its profiles written into a
 directory of their own, by default named after the source beside it) and `export` and `edit`, which write `to_xml_for_profile`/`to_xml` output to a file inside the
 workspace (never over one unless `overwrite`, never over a model set's own file), or return it
 when short; `format: "json"` writes instead every object of `entries` and `foreign`, as

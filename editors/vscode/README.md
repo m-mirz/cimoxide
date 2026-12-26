@@ -116,7 +116,7 @@ Language support for ENTSO-E **CGMES** and **Network Code (NC)** RDF/XML, powere
   deleted there shows in the drawing after the next validation.
 
 - **Converting to CGMES 3.0** — *Convert to CGMES 3.0* on a MATPOWER case (`.m`), UCTE-DEF file (`.uct`),
-  PSS/E file (`.raw`, `.rawx`) or PowerFactory DGS file (`.dgs`) in the Explorer, or from the command
+  PSS/E file (`.raw`, `.rawx`), PowerFactory DGS file (`.dgs`) or PowSyBl IIDM file (`.xiidm`, `.iidm`) in the Explorer, or from the command
   palette, writes it as a model set into a folder beside it, named after it. On a file of a
   CGMES 2.4.15 set it converts the whole set, as does the quick fix on the warning at the top of its files, into a folder
   whose name ends in `-cgmes3` (`cgmes3` inside it, if the set is the workspace's own folder). Existing
@@ -130,7 +130,7 @@ Language support for ENTSO-E **CGMES** and **Network Code (NC)** RDF/XML, powere
   and describe a CIM class. Three write: *export* a profile or the whole set as RDF/XML (or
   JSON), *edit* (update, copy, create and delete objects, written as export writes), and
   *convert* a MATPOWER case (`.m`), UCTE-DEF file (`.uct`), PSS/E file
-  (`.raw`, `.rawx`), PowerFactory DGS file (`.dgs`) or CGMES 2.4.15 set to CGMES 3.0, into a directory of its
+  (`.raw`, `.rawx`), PowerFactory DGS file (`.dgs`), IIDM file (`.xiidm`) or CGMES 2.4.15 set to CGMES 3.0, into a directory of its
   own that the other tools then read as a model set. They write inside the workspace, over an
   existing file only when told to, and never into a model set's own files. Asked about no set
   in particular, the tools read the model set chosen, if any. Turn it off with

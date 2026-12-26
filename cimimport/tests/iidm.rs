@@ -1,0 +1,255 @@
+//! PowSyBl networks (IIDM) converted to CGMES: a small one whose values are
+//! checked, and those of benchmark-grids (OpenRAO's and what PowSyBl reads from
+//! PSS/E files), which must convert, validate and read the same as objects.
+
+mod objects;
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use cimimport::Options;
+use cimmodel::{CimDataset, Element};
+
+/// Two substations with a line and a transformer whose steps are a table, in a
+/// file of version 1.12. One id is a UUID.
+const SMALL: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<iidm:network xmlns:iidm="http://www.powsybl.org/schema/iidm/1_12" id="small" caseDate="2026-01-02T03:04:05.000+01:00" forecastDistance="0" sourceFormat="test" minimumValidationLevel="STEADY_STATE_HYPOTHESIS">
+  <iidm:substation id="S1" country="BE">
+    <iidm:voltageLevel id="VH" nominalV="380.0" lowVoltageLimit="360.0" highVoltageLimit="420.0" topologyKind="BUS_BREAKER">
+      <iidm:busBreakerTopology>
+        <iidm:bus id="BH" v="384.0" angle="0.0"/>
+        <iidm:bus id="BH2" v="384.0" angle="0.0"/>
+        <iidm:switch id="COUPLER" kind="BREAKER" retained="true" open="false" bus1="BH" bus2="BH2"/>
+      </iidm:busBreakerTopology>
+      <iidm:generator id="6d2f7e0a-11c4-4b0e-9a55-0d5a3c7b1e01" name="G1" energySource="HYDRO" minP="-50.0" maxP="200.0" ratedS="250.0" voltageRegulatorOn="true" targetP="120.0" targetV="384.0" targetQ="0.0" bus="BH" connectableBus="BH" p="-120.0" q="-30.0">
+        <iidm:minMaxReactiveLimits minQ="-100.0" maxQ="1.7976931348623157E308"/>
+      </iidm:generator>
+    </iidm:voltageLevel>
+    <iidm:voltageLevel id="VL" nominalV="110.0" topologyKind="NODE_BREAKER">
+      <iidm:nodeBreakerTopology>
+        <iidm:busbarSection id="BBS" node="0"/>
+        <iidm:switch id="D1" kind="DISCONNECTOR" retained="false" open="false" node1="0" node2="1"/>
+        <iidm:switch id="D2" kind="DISCONNECTOR" retained="false" open="true" node1="0" node2="2"/>
+        <iidm:internalConnection node1="1" node2="3"/>
+        <iidm:bus v="112.0" angle="-3.5" nodes="0,1,3"/>
+      </iidm:nodeBreakerTopology>
+      <iidm:shunt id="SH" sectionCount="2" voltageRegulatorOn="false" node="3">
+        <iidm:shuntNonLinearModel>
+          <iidm:section b="0.001" g="0.0"/>
+          <iidm:section b="0.003" g="0.0"/>
+        </iidm:shuntNonLinearModel>
+      </iidm:shunt>
+      <iidm:load id="OFF" loadType="UNDEFINED" p0="5.0" q0="1.0" node="2"/>
+    </iidm:voltageLevel>
+    <iidm:twoWindingsTransformer id="T" r="0.5" x="10.0" g="0.0" b="0.0" ratedU1="380.0" ratedU2="115.0" bus1="BH" connectableBus1="BH" voltageLevelId1="VH" node2="1" voltageLevelId2="VL">
+      <iidm:phaseTapChanger regulating="false" lowTapPosition="-1" tapPosition="1" regulationMode="FIXED_TAP">
+        <iidm:step r="0.0" x="0.0" g="0.0" b="0.0" rho="1.0" alpha="-5.0"/>
+        <iidm:step r="0.0" x="0.0" g="0.0" b="0.0" rho="1.0" alpha="0.0"/>
+        <iidm:step r="0.0" x="0.0" g="0.0" b="0.0" rho="1.0" alpha="6.0"/>
+      </iidm:phaseTapChanger>
+    </iidm:twoWindingsTransformer>
+  </iidm:substation>
+  <iidm:substation id="S2" country="FR">
+    <iidm:voltageLevel id="VF" nominalV="380.0" topologyKind="BUS_BREAKER">
+      <iidm:busBreakerTopology><iidm:bus id="BF" v="380.0" angle="-1.0"/></iidm:busBreakerTopology>
+      <iidm:load id="L" loadType="UNDEFINED" p0="100.0" q0="20.0" bus="BF" connectableBus="BF"/>
+    </iidm:voltageLevel>
+  </iidm:substation>
+  <iidm:line id="LINE" r="1.0" x="20.0" g1="0.0" b1="0.0001" g2="0.0" b2="0.0001" bus1="BH2" connectableBus1="BH2" voltageLevelId1="VH" bus2="BF" connectableBus2="BF" voltageLevelId2="VF" selectedOperationalLimitsGroupId1="A">
+    <iidm:operationalLimitsGroup1 id="A">
+      <iidm:activePowerLimits permanentLimit="900.0"/>
+      <iidm:currentLimits permanentLimit="1000.0">
+        <iidm:temporaryLimit name="20'" acceptableDuration="1200" value="1200.0"/>
+        <iidm:temporaryLimit name="0'" acceptableDuration="0"/>
+      </iidm:currentLimits>
+    </iidm:operationalLimitsGroup1>
+  </iidm:line>
+</iidm:network>
+"#;
+
+fn convert(name: &str, bytes: &[u8]) -> (cimimport::Converted, Vec<CimDataset>, CimDataset) {
+    let model =
+        cimimport::iidm(name, bytes, &Options::default()).unwrap_or_else(|e| panic!("{name}: {e}"));
+    let files: Vec<_> = (model.files.iter())
+        .map(|(n, xml)| CimDataset::decode_str(xml).unwrap_or_else(|e| panic!("{n}: {e}")))
+        .collect();
+    let mut merged = CimDataset::new();
+    files.iter().for_each(|f| merged.merge(f.clone()));
+    (model, files, merged)
+}
+
+fn of_type<'a>(ds: &'a CimDataset, class: &str) -> Vec<&'a Element> {
+    let all = ds.entries.values();
+    all.filter(|e| e.type_name() == class).collect()
+}
+
+fn named<'a>(ds: &'a CimDataset, class: &str, name: &str) -> &'a Element {
+    (of_type(ds, class).into_iter())
+        .find(|e| e.get_str("IdentifiedObject.name") == Some(name))
+        .unwrap_or_else(|| panic!("no {class} {name}"))
+}
+
+fn num(e: &Element, attr: &str) -> f64 {
+    let text = e.get_str(attr).unwrap_or_else(|| panic!("no {attr}"));
+    text.parse().unwrap()
+}
+
+fn violations(files: Vec<CimDataset>) -> BTreeMap<String, String> {
+    let cfg = cimvalidation::combined_config(&files, None, None, false, false, Vec::new());
+    (cimvalidation::validate_files(files, &cfg).into_iter())
+        .filter(|v| v.severity.ends_with("Violation"))
+        .map(|v| {
+            (
+                v.rule_id,
+                format!("{} {}: {}", v.class, v.object_id, v.message),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_small_network_has_its_values() {
+    let (model, files, ds) = convert("small.xiidm", SMALL.as_bytes());
+
+    // An id that is a UUID is the mRID; the name is the file's.
+    let machine = named(&ds, "SynchronousMachine", "G1");
+    assert_eq!(machine.mrid(), "_6d2f7e0a-11c4-4b0e-9a55-0d5a3c7b1e01");
+    assert_eq!(num(machine, "RotatingMachine.p"), -120.0);
+    assert_eq!(num(machine, "SynchronousMachine.minQ"), -100.0);
+    assert_eq!(num(machine, "SynchronousMachine.maxQ"), 9999.0);
+    assert_eq!(of_type(&ds, "HydroGeneratingUnit").len(), 1);
+
+    let line = named(&ds, "ACLineSegment", "LINE");
+    assert_eq!(num(line, "ACLineSegment.x"), 20.0);
+    assert_eq!(num(line, "ACLineSegment.bch"), 0.0002);
+
+    // Impedances are at side 2 in IIDM and at end 1, the higher voltage, here.
+    let ends = of_type(&ds, "PowerTransformerEnd");
+    let end = |n: &str| {
+        let is = |e: &&&Element| e.get_str("TransformerEnd.endNumber") == Some(n);
+        *ends.iter().find(is).unwrap()
+    };
+    let ratio = (380.0_f64 / 115.0).powi(2);
+    assert!((num(end("1"), "PowerTransformerEnd.x") - 10.0 * ratio).abs() < 1e-6);
+    assert_eq!(num(end("2"), "PowerTransformerEnd.x"), 0.0);
+
+    // The angle of a step has the other sign.
+    let points = of_type(&ds, "PhaseTapChangerTablePoint");
+    let at = |step: &str| {
+        let is = |p: &&&Element| p.get_str("TapChangerTablePoint.step") == Some(step);
+        num(
+            points.iter().find(is).unwrap(),
+            "PhaseTapChangerTablePoint.angle",
+        )
+    };
+    assert_eq!([at("-1"), at("0"), at("1")], [5.0, 0.0, -6.0]);
+
+    // IIDM's sections are sums, CGMES's points what each section adds.
+    let mut b: Vec<f64> = (of_type(&ds, "NonlinearShuntCompensatorPoint").iter())
+        .map(|p| num(p, "NonlinearShuntCompensatorPoint.b"))
+        .collect();
+    b.sort_by(f64::total_cmp);
+    assert_eq!(b, [0.001, 0.002]);
+    // Its flow follows from the voltage: 0.003 S at 112 kV.
+    let shunt = named(&ds, "NonlinearShuntCompensator", "SH").mrid();
+    let terminal = (of_type(&ds, "Terminal").into_iter())
+        .find(|t| t.get_ref("Terminal.ConductingEquipment") == Some(shunt))
+        .unwrap();
+    let flow = (of_type(&ds, "SvPowerFlow").into_iter())
+        .find(|f| f.get_ref("SvPowerFlow.Terminal") == Some(terminal.mrid()))
+        .unwrap();
+    assert!((num(flow, "SvPowerFlow.q") + 0.003 * 112.0 * 112.0).abs() < 1e-9);
+
+    // Each kind of limit in a set of its own; the one without a value is left out.
+    assert_eq!(of_type(&ds, "OperationalLimitSet").len(), 2);
+    assert_eq!(of_type(&ds, "CurrentLimit").len(), 2);
+    assert_eq!(of_type(&ds, "ActivePowerLimit").len(), 1);
+
+    // The open disconnector leaves the node of the load OFF alone, without a voltage.
+    assert_eq!(of_type(&ds, "TopologicalNode").len(), 5);
+    assert_eq!(of_type(&ds, "SvVoltage").len(), 4);
+    let says = |what: &str| model.notes.iter().any(|n| n.contains(what));
+    assert!(says("1 temporary limit(s) without a value"));
+    assert!(says("1 node(s) without a voltage"), "{:?}", model.notes);
+
+    // One region for each country, as in a model merged of two.
+    let found = violations(files);
+    let rules: Vec<&str> = found.keys().map(String::as_str).collect();
+    assert_eq!(rules, ["eq600:GeographicalRegion-EQ__4"], "{found:#?}");
+    objects::same("small.xiidm", SMALL.as_bytes());
+}
+
+#[test]
+fn a_file_without_a_grid_is_refused() {
+    let none = r#"<iidm:network xmlns:iidm="http://www.powsybl.org/schema/iidm/1_12" id="n"/>"#;
+    let refused = |text: &str| {
+        let r = cimimport::iidm("n.xiidm", text.as_bytes(), &Options::default());
+        r.unwrap_err().to_string()
+    };
+    assert!(refused(none).contains("no voltage level"));
+    assert!(!refused("<network/>").is_empty());
+}
+
+/// What the rules reject in what the files give, or lack.
+const KEPT: &[&str] = &[
+    // A region for each country, as a model merged of theirs has them.
+    "GeographicalRegion-EQ__4",
+    // Which machine is the slack, and a machine's flow, only some files say.
+    "GeneratingUnit-singleActivePowerSlack",
+    "TopologicalIsland.AngleRefTopologicalNode-cardinality",
+    "SvPowerFlow-instance",
+    // What is beyond a boundary the files do not name.
+    "BoundaryPoint.toEndIsoCode-cardinality",
+    "BoundaryPoint.toEndNameTso-cardinality",
+    // Values as the files have them.
+    "ACLineSegment-BaseVoltageDiff",
+    "CurveData-equationY1",
+    "CurveData-equationY2",
+    "PowerTransformerEnd.b-valueRange",
+    "PowerTransformerEnd.r-valueRange",
+    "RotatingMachine.p-limits",
+    "TapChanger.highStep-valueRangePair",
+    // Steps that change the impedance change that of their own end.
+    "PowerTransformerEnd.x-value",
+];
+
+/// Every IIDM file of benchmark-grids, sorted.
+fn files() -> Vec<PathBuf> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../benchmark-grids");
+    let mut found = Vec::new();
+    let mut dirs = vec![root];
+    while let Some(dir) = dirs.pop() {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            match p.extension().and_then(|e| e.to_str()) {
+                _ if p.is_dir() => dirs.push(p),
+                Some("xiidm" | "iidm") => found.push(p),
+                _ => {}
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+#[test]
+fn every_file_converts_and_validates() {
+    let files = files();
+    assert!(
+        files.len() > 20,
+        "git submodule update --init benchmark-grids"
+    );
+    let mut unexpected = Vec::new();
+    for path in files {
+        let name = path.file_name().unwrap().to_str().unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let (_, written, _) = convert(name, &bytes);
+        for (rule, first) in violations(written) {
+            if !KEPT.iter().any(|kept| rule.ends_with(kept)) {
+                unexpected.push(format!("{name}: {rule} {first}"));
+            }
+        }
+        objects::same(name, &bytes);
+    }
+    assert!(unexpected.is_empty(), "{}", unexpected.join("\n"));
+}

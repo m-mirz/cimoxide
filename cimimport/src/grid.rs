@@ -39,6 +39,9 @@ impl UnionFind {
     }
 }
 
+/// From here on, in MW or Mvar, a limit is none.
+pub const UNLIMITED: f64 = 9999.0;
+
 /// Above zero, and so not NaN.
 pub fn positive(v: f64) -> bool {
     v > 0.0
@@ -778,12 +781,15 @@ pub fn machine_values(b: &mut Builder, id: &str, (key, name): (&str, &str), m: &
     let unit = b.add(m.unit, &format!("{key}:unit"), name);
     b.link(&unit, "Equipment.EquipmentContainer", m.substation);
     b.flag(&unit, "Equipment.inService", m.in_service);
-    // Both are required, and no source says them.
+    // Both are required, and no source says them but by what the machine takes.
     match m.unit {
         "HydroGeneratingUnit" => b.value(
             &unit,
             "HydroGeneratingUnit.energyConversionCapability",
-            "HydroEnergyConversionKind.generator",
+            match m.p_range[0] < 0.0 && m.p_range[1] > 0.0 {
+                true => "HydroEnergyConversionKind.pumpAndGenerator",
+                false => "HydroEnergyConversionKind.generator",
+            },
         ),
         "WindGeneratingUnit" => b.value(
             &unit,

@@ -10,13 +10,10 @@
 use super::map::{End, Map};
 use super::parse::Object;
 use crate::grid::{
-    Machine, band, capability_curve, load, load_response, machine_values, positive, shunt_sections,
-    terminal,
+    Machine, UNLIMITED, band, capability_curve, load, load_response, machine_values, positive,
+    shunt_sections, terminal,
 };
 use crate::psse::{motor, parse::InductionMachine};
-
-/// From here on, in MW or Mvar, a limit is none.
-const UNLIMITED: f64 = 9999.0;
 
 /// The least of a compensator's two ratings, Mvar: CGMES has them in ohms, where
 /// nothing is without end.
