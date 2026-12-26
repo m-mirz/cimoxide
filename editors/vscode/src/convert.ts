@@ -13,7 +13,7 @@ import { messageOf, plural } from "./text";
 /** The formats, by extension, as `cimimport::Format` has them; package.json's menu lists them too. */
 const FORMATS = ["m", "uct", "raw", "rawx", "dgs"];
 /** Files that add to a PSS/E one, as `cimimport::adds` has them. */
-const ADDED = ["seq"];
+const ADDED = ["seq", "dyr"];
 /** The code of the server's warning that a file is CGMES 2.4.15. */
 const OLD = "cgmes-2.4.15";
 
@@ -49,7 +49,7 @@ function gather(uris: Uri[]): Source[] {
   for (const uri of uris.filter(adds)) {
     const of = takes.find((s) => whole(s.uri) === whole(uri)) ?? (takes.length === 1 ? takes[0] : undefined);
     if (of) of.added.push(uri);
-    else window.showErrorMessage(`cimoxide: ${path.basename(uri.fsPath)} is sequence data, which add to a PSS/E power flow file (.raw): select that file too.`);
+    else window.showErrorMessage(`cimoxide: ${path.basename(uri.fsPath)} is a PSS/E file that adds to a power flow file (.raw): select that file too.`);
   }
   return sources;
 }

@@ -1,5 +1,6 @@
 //! PSS/E power flow data as a CGMES model: EQ, SSH, TP and SV, and SC where
-//! machines have short-circuit data.
+//! machines have short-circuit data. What the files beside it add is in
+//! [`super::sequence`] and [`super::dynamics`].
 //!
 //! What a power flow of the converted model gives is meant to be what PSS/E
 //! stored in the file:
@@ -34,7 +35,8 @@
 //!   file does not say whether it is the subtransient one, which it is taken
 //!   for. What the short-circuit profile requires for the negative and the zero
 //!   sequence is in another file of PSS/E's (`.seq`, [`super::sequence`]). Without
-//!   it that is left out: a value made up would give wrong currents. A machine's own step-up transformer (`XTRAN`) is part of that and noted:
+//!   it that is left out: a value made up would give wrong currents. A machine's
+//!   own step-up transformer (`XTRAN`) is part of the source impedance and noted:
 //!   PSS/E's power flow has the machine's P, Q and voltage at the bus, and uses
 //!   the transformer for faults and dynamics alone.
 //! - **Distributed generation** in a load's record is an injection of its own.
@@ -53,6 +55,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::dc::{self, Ac, Told};
+use super::dynamics::{self, Dynamics};
 use super::motor;
 use super::parse::{Case, Correction, PsseError, Transformer, Winding};
 use super::sequence::{
@@ -380,13 +383,14 @@ struct Wound {
 }
 
 pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Model, PsseError> {
-    convert_with(case, None, stem, options)
+    convert_with(case, (None, None), stem, options)
 }
 
-/// As [`convert`], with the sequence data of the case, if there are any.
+/// As [`convert`], with the sequence and the dynamic data of the case, if there
+/// are any.
 pub fn convert_with(
     case: &Case,
-    sequence: Option<&Sequence>,
+    (sequence, dynamics): (Option<&Sequence>, Option<&Dynamics>),
     stem: &str,
     options: &Options,
 ) -> Result<Model, PsseError> {
@@ -1398,6 +1402,9 @@ pub fn convert_with(
             step_up.push(of_machine(k, named(["rt", "xt", "gtap"], [rt, xt, m.gtap])));
         }
         let place = MachineAt {
+            key: key.clone(),
+            name: name.clone(),
+            source: m.source,
             id: sm.clone(),
             kv: kv[i],
             mbase,
@@ -1975,6 +1982,10 @@ pub fn convert_with(
     if let Some(sequence) = sequence {
         sequence::write(&mut b, &mut report, sequence, &places, base_mva);
     }
+    let moves = dynamics.is_some_and(|dynamics| {
+        (places.buses).extend(numbers.iter().copied().zip(layout.busbar_terminal.clone()));
+        dynamics::write(&mut b, &mut report, dynamics, &places)
+    });
 
     // --- What is left out ---
     let inside = case.substations.iter().flat_map(|s| &s.inside);
@@ -2016,16 +2027,19 @@ pub fn convert_with(
     };
     let description = format!("Converted from the PSS/E file {stem}{title} by cimoxide-import");
     let header = Header::new("psse", description, options);
-    let profiles: &[&str] = if short_circuit > 0 || sequence.is_some() {
-        &crate::build::SHORT_CIRCUIT
+    let mut profiles: Vec<&'static str> = if short_circuit > 0 || sequence.is_some() {
+        crate::build::SHORT_CIRCUIT.to_vec()
     } else {
-        &crate::build::PROFILES
+        crate::build::PROFILES.to_vec()
     };
-    let Finished { ds, models } = b.finish(&header, profiles);
+    if moves {
+        profiles.push("DY");
+    }
+    let Finished { ds, models } = b.finish(&header, &profiles);
     Ok(Model {
         ds,
         stem: stem.to_string(),
-        profiles: profiles.to_vec(),
+        profiles,
         notes: report.notes,
         models,
         source: report.source,

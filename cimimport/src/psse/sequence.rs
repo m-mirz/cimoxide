@@ -362,6 +362,11 @@ pub fn connection(windings: usize, code: i64) -> Option<Vec<Connection>> {
 
 /// A machine of the model.
 pub(super) struct MachineAt {
+    /// What its objects are keyed and called by.
+    pub key: String,
+    pub name: String,
+    /// Its source impedance, per unit of `mbase`, if the file has one.
+    pub source: Option<[f64; 2]>,
     pub id: String,
     pub kv: f64,
     /// The base of its impedances, and what CGMES has them per unit of, MVA.
@@ -417,6 +422,8 @@ fn branch_key(from: u64, to: u64, id: &str) -> BranchKey {
 /// Where the model has what the sequence data name.
 #[derive(Default)]
 pub(super) struct Places {
+    /// The terminal of each bus's busbar.
+    pub buses: HashMap<u64, String>,
     pub machines: HashMap<(u64, String), MachineAt>,
     lines: HashMap<BranchKey, LineAt>,
     transformers: HashMap<(Vec<u64>, String), TransformerAt>,

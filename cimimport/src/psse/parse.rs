@@ -25,6 +25,8 @@ pub enum PsseError {
     NotRaw(String),
     /// A `.seq` file that does not begin as sequence data do.
     NotSeq(String),
+    /// A `.dyr` file whose records are none of dynamic data.
+    NotDyr(String),
     /// What is wrong with a file beside the power flow data, by its name.
     Added(String, Box<PsseError>),
     /// A version of the format that is not read.
@@ -50,6 +52,7 @@ impl fmt::Display for PsseError {
                 "not a PSS/E power flow file: {why} (camera images are called .raw too)"
             ),
             PsseError::NotSeq(why) => write!(f, "not PSS/E sequence data: {why}"),
+            PsseError::NotDyr(why) => write!(f, "not PSS/E dynamic data: {why}"),
             PsseError::Added(name, e) => write!(f, "{name}: {e}"),
             PsseError::Version(version) => write!(
                 f,
@@ -811,7 +814,7 @@ impl Header {
 }
 
 /// Names are not always UTF-8; the rest is ASCII either way.
-fn decoded(bytes: &[u8]) -> String {
+pub(super) fn decoded(bytes: &[u8]) -> String {
     match std::str::from_utf8(bytes) {
         Ok(text) => text.trim_start_matches('\u{feff}').to_string(),
         Err(_) => bytes.iter().map(|&b| char::from(b)).collect(),

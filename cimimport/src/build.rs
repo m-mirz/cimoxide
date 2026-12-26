@@ -278,7 +278,7 @@ impl Builder {
 
     /// The model with its headers, one per profile of `codes` ([`PROFILES`],
     /// [`SHORT_CIRCUIT`], [`NO_STATE`] or others); each depends on the one
-    /// before it (SV on TP, TP on SSH, SSH on EQ), but SC, GL and DL on EQ.
+    /// before it (SV on TP, TP on SSH, SSH on EQ), but SC, GL, DL and DY on EQ.
     pub fn finish(mut self, header: &Header, codes: &[&str]) -> Finished {
         let profiles = self
             .reg
@@ -314,7 +314,7 @@ impl Builder {
                 &header.modeling_authority_set,
             );
             self.text(&id, "Model.version", "1");
-            let beside = matches!(code, "SC" | "GL" | "DL");
+            let beside = matches!(code, "SC" | "GL" | "DL" | "DY");
             let on = if beside { &equipment } else { &previous };
             if let Some(on) = on {
                 self.link(&id, "Model.DependentOn", on);

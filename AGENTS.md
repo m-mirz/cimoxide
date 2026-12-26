@@ -44,7 +44,7 @@ Data flow: RDFS/SHACL → `cimgen` → `cimmodel` (class tables) + `cimvalidatio
 | `cimoxide/` | `cimoxide` | facade re-exporting the above |
 | `cimoxide-cli/` | `cimoxide-cli` (binary `cimox`) | CLI |
 | `cimview/` | `cimoxide-view` | a model set's grid and tree, with findings, as JSON for whatever draws them; its files' index and text edits across them |
-| `cimimport/` | `cimoxide-import` | other grid formats into CGMES 3.0, a file's contents in and the model's files out (`convert`) or its objects (`read`, the same model without serialising it): MATPOWER `.m`, UCTE-DEF `.uct`, PSS/E `.raw` (with the `.seq` that adds to it, `read_with`) and PowerFactory `.dgs`, each a module whose `parse` reads and whose `map` builds, with `grid`, `dc` and `build` shared, and CGMES 2.4.15 sets (`cgmes24`, on decoded datasets, only what the versions differ in); what the source has and CGMES can't hold comes back as data, `Converted::source` (`source.rs`), which the CLI and the servers write to `<stem>.source.json` beside the model, by the source's own names, noted and kept in one call (`leave_out`, `Report::lose`, `Map::lose`); tests read the `benchmark-grids/` submodule |
+| `cimimport/` | `cimoxide-import` | other grid formats into CGMES 3.0, a file's contents in and the model's files out (`convert`) or its objects (`read`, the same model without serialising it): MATPOWER `.m`, UCTE-DEF `.uct`, PSS/E `.raw` (with the `.seq` and `.dyr` that add to it, `read_with`) and PowerFactory `.dgs`, each a module whose `parse` reads and whose `map` builds, with `grid`, `dc` and `build` shared, and CGMES 2.4.15 sets (`cgmes24`, on decoded datasets, only what the versions differ in); what the source has and CGMES can't hold comes back as data, `Converted::source` (`source.rs`), which the CLI and the servers write to `<stem>.source.json` beside the model, by the source's own names, noted and kept in one call (`leave_out`, `Report::lose`, `Map::lose`); tests read the `benchmark-grids/` submodule |
 | `cimoxide-lsp/` | `cimoxide-lsp` (binary `cimlsp`) | language server; VS Code extension in `editors/vscode/` |
 | `cimoxide-mcp/` | `cimoxide-mcp` (binary `cimmcp`) | MCP server for chat clients; bundled and registered by the extension |
 | `cimoxide-py/` | — | PyO3 bindings, outside the workspace |
@@ -334,7 +334,7 @@ file, or on the CGMES 2.4.15 set a file is of, into the directory the client nam
 a large grid takes seconds. Files already there come back as `exist` with nothing written, for the client to
 ask and send again with `overwrite`; a set is never written over itself. The 2.4.15 warning's `code`
 (`validate::CGMES_2_4`) is what its quick fix, and the extension, know it by. The extensions of the formats are
-in `src/convert.ts` and in `package.json`'s menu besides `cimimport::Format`.
+in `src/convert.ts` and in `package.json`'s menu besides `cimimport::Format`, and an extension that adds to a file (`cimimport::adds`) in both too.
 
 The grid and the tree are in `cimoxide-view`, which `cimlsp` serves, and which runs on wasm as well (gridox-web
 draws them in a browser), so threads stay out of it. Where an object is written is not in the data: a view asks its

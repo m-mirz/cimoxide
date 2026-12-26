@@ -120,7 +120,7 @@ Language support for ENTSO-E **CGMES** and **Network Code (NC)** RDF/XML, powere
   palette, writes it as a model set into a folder beside it, named after it. For a CGMES 2.4.15 set,
   the quick fix on the warning at the top of its files does the same for the whole set, into a folder
   whose name ends in `-cgmes3` (`cgmes3` inside it, if the set is the workspace's own folder). Existing
-  files are replaced only after asking. A PSS/E file's sequence data (`.seq`) go into its model: those
+  files are replaced only after asking. A PSS/E file's sequence data (`.seq`) and dynamic data (`.dyr`) go into its model: those
   selected with it, or else those beside it by the same name. What the conversion assumed or left out is listed in the output
   channel *cimoxide conversions* (*Show notes*).
 - **Chat** — an MCP server, `cimmcp`, offered to chat (Copilot agent mode): ask about the

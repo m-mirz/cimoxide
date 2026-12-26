@@ -189,6 +189,20 @@ fn sequence_data_go_with_their_power_flow_data() {
     assert!(run.status.success() && earthed());
     let said = text(&run.stderr);
     assert!(said.contains("are those of grid.seq"), "{said}");
+    let dynamic = "1 'GENCLS' 1 4 0 /\n1 'TGOV1' 1 0.05 0.5 1 0 1 5 0 /\n";
+    std::fs::write(dir.join("grid.dyr"), dynamic).unwrap();
+    assert!(
+        cimox(&[
+            "convert",
+            case.to_str().unwrap(),
+            "--out",
+            dir.to_str().unwrap()
+        ])
+        .status
+        .success()
+    );
+    let text = std::fs::read_to_string(dir.join("grid_DY.xml")).unwrap();
+    assert!(text.contains("GovSteam0.mwbase"));
 }
 
 #[test]

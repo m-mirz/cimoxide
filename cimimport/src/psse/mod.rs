@@ -6,11 +6,13 @@
 //! `.seq` file beside it has.
 
 pub mod dc;
+pub mod dynamics;
 pub mod map;
 pub mod motor;
 pub mod parse;
 mod rawx;
 pub mod sequence;
 
+pub use dynamics::Dynamics;
 pub use parse::{Case, PsseError};
 pub use sequence::Sequence;

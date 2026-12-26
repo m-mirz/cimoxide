@@ -46,7 +46,7 @@ fn usage() -> ! {
     eprintln!("Usage:");
     eprintln!("  cimox import [--json] <xml-files...>");
     eprintln!(
-        "  cimox convert <case.m | file.uct | file.raw [file.seq] | file.rawx | file.dgs ...> [--out <dir/>] [--zip]"
+        "  cimox convert <case.m | file.uct | file.raw [file.seq] [file.dyr] | file.rawx | file.dgs ...> [--out <dir/>] [--zip]"
     );
     eprintln!(
         "                [--no-breakers] [--no-name-grouping] [--time <2026-01-01T00:00:00Z>] [--no-source]"
@@ -224,7 +224,7 @@ fn main() {
 /// into `out` (default the current directory), or one `<stem>.zip` there.
 /// With `keep_source` the values the conversion left out go into
 /// `<stem>.source.json` beside them, not into the zip: it is no part of the model.
-/// A PSS/E case's sequence data (`.seq`) go with it where they are named too, or
+/// A PSS/E case's sequence and dynamic data (`.seq`, `.dyr`) go with it where they are named too, or
 /// are beside it by the same name.
 /// The written paths go to stdout, what the conversion decided to stderr.
 fn cmd_import_convert(
