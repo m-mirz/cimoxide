@@ -7,7 +7,9 @@
 //! that knows what to do with them. Nothing here interprets them: a common model
 //! of costs or controls across formats would be a second grid model beside CGMES.
 //!
-//! It is no copy of the source: what the model holds is not in it.
+//! It is no copy of the source: what the model holds is not in it. Only of a DGS
+//! file does an object that lost something have its whole row, as the columns
+//! that say what differ by who exported the file.
 
 use serde_json::{Map, Number, Value as Json};
 
@@ -18,7 +20,7 @@ pub struct SourceData {
     pub format: String,
     /// Values of the whole case that the records cannot be read without, such
     /// as `baseMVA`.
-    pub values: Vec<(String, Value)>,
+    pub values: Fields,
     pub records: Vec<SourceRecord>,
 }
 
@@ -38,8 +40,11 @@ pub struct SourceRecord {
     /// to bus): a value with a direction, such as an angle limit, then has the
     /// other sign seen from the object.
     pub reversed: bool,
-    pub fields: Vec<(String, Value)>,
+    pub fields: Fields,
 }
+
+/// Names and values, in the source's order.
+pub type Fields = Vec<(String, Value)>;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
@@ -95,7 +100,51 @@ impl SourceData {
     }
 }
 
+/// What a conversion says of itself, as it goes: its notes, and the data that
+/// was left out.
+pub(crate) struct Report {
+    pub notes: Vec<String>,
+    pub source: SourceData,
+}
+
+impl Report {
+    pub fn of(format: &str) -> Self {
+        Self {
+            notes: Vec::new(),
+            source: SourceData::of(format),
+        }
+    }
+
+    /// Notes `text`, which goes on after how many it is of; nothing for none.
+    pub fn note(&mut self, count: usize, text: &str) {
+        if count > 0 {
+            self.notes.push(format!("{count} {text}"));
+        }
+    }
+
+    /// As [`note`](Self::note), of data that was left out, which it keeps.
+    pub fn lose(&mut self, records: Vec<SourceRecord>, text: &str) {
+        let note = |count| format!("{count} {text}");
+        self.source.leave_out(&mut self.notes, records, note);
+    }
+}
+
 impl SourceRecord {
+    pub(crate) fn new(table: &str, key: impl ToString, fields: Fields) -> Self {
+        Self {
+            table: table.to_string(),
+            key: key.to_string(),
+            fields,
+            ..Self::default()
+        }
+    }
+
+    /// The record, of `objects`.
+    pub(crate) fn at<S: ToString>(mut self, objects: impl IntoIterator<Item = S>) -> Self {
+        self.objects = objects.into_iter().map(|id| id.to_string()).collect();
+        self
+    }
+
     pub fn to_json(&self) -> Json {
         let mut out = Map::new();
         out.insert("table".into(), self.table.as_str().into());
@@ -114,6 +163,14 @@ impl SourceRecord {
 fn object(fields: &[(String, Value)]) -> Json {
     let fields = fields.iter().map(|(name, v)| (name.clone(), v.to_json()));
     Json::Object(fields.collect())
+}
+
+/// `values` under `names`.
+pub(crate) fn named<const N: usize>(names: [&str; N], values: [f64; N]) -> Fields {
+    let named = names.into_iter().zip(values);
+    named
+        .map(|(name, v)| (name.to_string(), Value::Number(v)))
+        .collect()
 }
 
 impl Value {

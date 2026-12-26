@@ -42,7 +42,7 @@
 //!   generation, the flow to a neighbour the file doesn't hold, is an
 //!   `EquivalentInjection`.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::parse::*;
 use crate::build::{Builder, Finished, Header, NO_STATE};
@@ -50,7 +50,8 @@ use crate::grid::{
     End, Machine, Point, SvState, UnionFind, branch_end, bus, current_limit, limit_set, limit_type,
     machine_values, positive, tap_table, voltage_control,
 };
-use crate::{Converted, Options, SourceData};
+use crate::source::{Fields, Report, Value, named};
+use crate::{Converted, Options, SourceRecord};
 
 /// A generator's reactive limit where the file gives none, MVAr: as good as
 /// unlimited, as UCTE's own `9000` is.
@@ -92,10 +93,33 @@ enum At {
     Boundary(usize),
 }
 
+/// What a `##R` record says, by the names the format's description has: the
+/// ratio's columns, then the angle's.
+fn regulation_fields(reg: &Regulation) -> Fields {
+    let mut fields = Fields::new();
+    if let Some(r) = reg.ratio {
+        fields.extend(named(
+            ["du", "n", "n'"],
+            [r.du, r.n.into(), r.position.into()],
+        ));
+        fields.extend(r.target_kv.map(|v| ("U".into(), Value::Number(v))));
+    }
+    if let Some(a) = reg.angle {
+        fields.extend(named(
+            ["angle du", "theta", "angle n", "angle n'"],
+            [a.du, a.theta, a.n.into(), a.position.into()],
+        ));
+        fields.extend(a.target_mw.map(|v| ("P".into(), Value::Number(v))));
+        let kind = if a.symmetrical { "SYMM" } else { "ASYM" };
+        fields.push(("angle type".into(), Value::Text(kind.into())));
+    }
+    fields
+}
+
 pub fn convert(file: &UcteFile, stem: &str, options: &Options) -> Result<Converted, UcteError> {
     let nodes = &file.nodes;
     let n = nodes.len();
-    let mut notes: Vec<String> = Vec::new();
+    let mut report = Report::of("ucte");
     let index: HashMap<&str, usize> = nodes
         .iter()
         .enumerate()
@@ -132,7 +156,7 @@ pub fn convert(file: &UcteFile, stem: &str, options: &Options) -> Result<Convert
         .filter(|(node, b)| node.is_x() && !**b)
         .count();
     if x_inside > 0 {
-        notes.push(format!(
+        report.notes.push(format!(
             "{x_inside} X-node(s) reached by a transformer or a coupler kept as ordinary nodes"
         ));
     }
@@ -167,7 +191,7 @@ pub fn convert(file: &UcteFile, stem: &str, options: &Options) -> Result<Convert
     }
     let substations = station.len();
     let inner = n - boundary.iter().filter(|&&b| b).count();
-    notes.push(if substations < by_code {
+    report.notes.push(if substations < by_code {
         format!(
             "{inner} nodes in {substations} substations: grouped by code ({by_code}), then by \
              transformer and coupler"
@@ -325,20 +349,20 @@ pub fn convert(file: &UcteFile, stem: &str, options: &Options) -> Result<Convert
         x_line.insert(i, line);
     }
     if ties > 0 {
-        notes.push(format!(
+        report.notes.push(format!(
             "{ties} X-node(s) joining two lines written as boundary points inside the merged \
              model, each with an EquivalentInjection of 0"
         ));
     }
     if dangling > 0 {
-        notes.push(format!(
+        report.notes.push(format!(
             "{dangling} X-node(s) at the end of a single line written as boundary points; \
              their load and generation, the flow to the neighbour, as EquivalentInjections"
         ));
     }
 
     if far_unknown > 0 {
-        notes.push(format!(
+        report.notes.push(format!(
             "{far_unknown} boundary point(s) without the far side's country: the file holds one \
              side, and the X-node's code names no second country"
         ));
@@ -430,7 +454,7 @@ pub fn convert(file: &UcteFile, stem: &str, options: &Options) -> Result<Convert
 
     // --- Lines and couplers ---
     let (mut compensators, mut equivalent_branches, mut couplers, mut out) = (0, 0, 0, 0);
-    let mut coupler_impedance = 0usize;
+    let mut coupler_impedance = Vec::new();
     for l in &file.lines {
         let key = format!("line:{}", l.id);
         let name = l.id.trim_end().to_string();
@@ -442,7 +466,9 @@ pub fn convert(file: &UcteFile, stem: &str, options: &Options) -> Result<Convert
         if l.coupler() {
             couplers += 1;
             if l.r != 0.0 || l.x != 0.0 || l.b != 0.0 {
-                coupler_impedance += 1;
+                let fields = named(["r", "x", "b"], [l.r, l.x, l.b]);
+                let record = SourceRecord::new("L", l.id.trim_end(), fields);
+                coupler_impedance.push(record.at([b.id(&key)]));
             }
             let sw = b.add("Breaker", &key, &name);
             if !description.is_empty() {
@@ -510,29 +536,28 @@ pub fn convert(file: &UcteFile, stem: &str, options: &Options) -> Result<Convert
         limits(&mut b, &key, &name, &[(1, t1), (2, t2)], l.i_max);
     }
     if couplers > 0 {
-        notes.push(format!(
+        report.notes.push(format!(
             "{couplers} busbar coupler(s) written as retained Breakers between their nodes"
         ));
     }
-    if coupler_impedance > 0 {
-        notes.push(format!(
-            "{coupler_impedance} coupler(s) give an impedance, which a switch has no place for"
-        ));
-    }
+    report.lose(
+        coupler_impedance,
+        "coupler(s) give an impedance, which a switch has no place for",
+    );
     if compensators > 0 {
-        notes.push(format!(
+        report.notes.push(format!(
             "{compensators} line(s) with a negative reactance written as SeriesCompensators"
         ));
     }
     if equivalent_branches > 0 {
-        notes.push(format!(
+        report.notes.push(format!(
             "{equivalent_branches} line(s) with a negative resistance written as \
              EquivalentBranches"
         ));
     }
     let equivalent = file.lines.iter().filter(|l| l.equivalent()).count();
     if equivalent > 0 {
-        notes.push(format!(
+        report.notes.push(format!(
             "{equivalent} equivalent line(s) (status 1 or 9) written as lines, described as \
              equivalent"
         ));
@@ -544,7 +569,10 @@ pub fn convert(file: &UcteFile, stem: &str, options: &Options) -> Result<Convert
         .iter()
         .map(|(id, r)| (id.as_str(), r))
         .collect();
-    let (mut not_highest, mut clamped, mut no_steps, mut targets) = (0, 0, 0, 0);
+    let mut not_highest = 0;
+    // Those with terminal 1 at node 2.
+    let mut turned: HashSet<&str> = HashSet::new();
+    let (mut clamped, mut no_steps, mut targets) = (Vec::new(), Vec::new(), Vec::new());
     let mut odd_impedance = 0usize;
     for t in &file.transformers {
         let tf = t.transformer.as_ref().expect("a ##T record");
@@ -563,19 +591,22 @@ pub fn convert(file: &UcteFile, stem: &str, options: &Options) -> Result<Convert
         if reg.is_some_and(|r| {
             r.ratio.is_some_and(|x| !steps(x.n, x.du)) || r.angle.is_some_and(|x| !steps(x.n, x.du))
         }) {
-            no_steps += 1;
+            no_steps.push(t);
         }
         if reg.is_some_and(|r| {
             r.ratio.is_some_and(|x| x.target_kv.is_some())
                 || r.angle.is_some_and(|x| x.target_mw.is_some())
         }) {
-            targets += 1;
+            targets.push(t);
         }
         // End 1 is the higher winding. Node 1's carries the impedance, so
         // where node 2's is higher, the impedance moves across to it, scaled
         // by the squared ratio: exact unless a tap changer moves the ratio.
         let tapped = ratio.is_some() || angle.is_some();
         let mirrored = u2 > u1 && !tapped;
+        if mirrored {
+            turned.insert(t.id.as_str());
+        }
         if u2 > u1 && tapped {
             not_highest += 1;
         }
@@ -660,13 +691,17 @@ pub fn convert(file: &UcteFile, stem: &str, options: &Options) -> Result<Convert
                 id
             };
         if let Some(r) = ratio {
-            clamped += usize::from(r.position.abs() > r.n);
+            if r.position.abs() > r.n {
+                clamped.push((t, named(["n'"], [r.position.into()])));
+            }
             let id = changer(&mut b, "RatioTapChanger", "ratio", r.n, r.position, true);
             b.link(&id, "RatioTapChanger.TransformerEnd", regulated);
             b.num(&id, "RatioTapChanger.stepVoltageIncrement", r.du);
         }
         if let Some(a) = angle {
-            clamped += usize::from(a.position.abs() > a.n);
+            if a.position.abs() > a.n {
+                clamped.push((t, named(["angle n'"], [a.position.into()])));
+            }
             let quadrature = (a.theta - 90.0).abs() < 1e-9;
             let class = match (a.symmetrical, quadrature) {
                 (true, true) => "PhaseTapChangerSymmetrical",
@@ -713,44 +748,59 @@ pub fn convert(file: &UcteFile, stem: &str, options: &Options) -> Result<Convert
             t.i_max,
         );
     }
+    let of_transformer = |id: &str, fields| {
+        let mut record = SourceRecord::new("R", id.trim_end(), fields);
+        record.reversed = turned.contains(id);
+        record.at([b.id(&format!("transformer:{id}"))])
+    };
+    let clamped: Vec<_> = (clamped.into_iter())
+        .map(|(t, fields)| of_transformer(&t.id, fields))
+        .collect();
+    let no_steps: Vec<_> = (no_steps.into_iter())
+        .map(|t| of_transformer(&t.id, regulation_fields(regulation[t.id.as_str()])))
+        .collect();
+    let targets: Vec<_> = (targets.into_iter())
+        .map(|t| {
+            let mut fields = regulation_fields(regulation[t.id.as_str()]);
+            fields.retain(|(name, _)| name == "U" || name == "P");
+            of_transformer(&t.id, fields)
+        })
+        .collect();
     if odd_impedance > 0 {
-        notes.push(format!(
+        report.notes.push(format!(
             "{odd_impedance} transformer(s) with a negative resistance or a reactance not above \
              zero kept as the file gives them"
         ));
     }
     if not_highest > 0 {
-        notes.push(format!(
+        report.notes.push(format!(
             "{not_highest} transformer(s) whose node 2 winding is the higher kept with end 1 at \
              node 1: their tap changer moves the ratio, so the impedance can't move across"
         ));
     }
-    if clamped > 0 {
-        notes.push(format!(
-            "{clamped} tap position(s) outside their range set to its end"
-        ));
-    }
-    if no_steps > 0 {
-        notes.push(format!(
-            "{no_steps} regulation(s) without steps (n or δu 0) not converted"
-        ));
-    }
-    if targets > 0 {
-        notes.push(format!(
+    report.lose(
+        clamped,
+        "tap position(s) outside their range set to its end",
+    );
+    report.lose(
+        no_steps,
+        "regulation(s) without steps (n or δu 0) not converted",
+    );
+    (report.source).leave_out(&mut report.notes, targets, |targets| {
+        format!(
             "the targets of {targets} regulation(s) not converted: the tap changers stay at \
              their positions"
-        ));
-    }
+        )
+    });
     let unmatched = file
         .regulations
         .iter()
         .filter(|(id, _)| !file.transformers.iter().any(|t| &t.id == id))
-        .count();
-    if unmatched > 0 {
-        notes.push(format!("{unmatched} ##R record(s) match no transformer"));
-    }
+        .map(|(id, reg)| SourceRecord::new("R", id.trim_end(), regulation_fields(reg)))
+        .collect();
+    report.lose(unmatched, "##R record(s) match no transformer");
     if out > 0 {
-        notes.push(format!(
+        report.notes.push(format!(
             "{out} branch(es) out of operation kept, with their breakers open"
         ));
     }
@@ -795,26 +845,41 @@ pub fn convert(file: &UcteFile, stem: &str, options: &Options) -> Result<Convert
     };
     match (named.is_empty(), slack.first()) {
         (false, _) => {}
-        (true, Some(&i)) => notes.push(format!(
+        (true, Some(&i)) => report.notes.push(format!(
             "the file names no slack (no node of type 3): {} is, the largest generator holding \
              its voltage (or else the first), as gridoxide's UCTE reader chooses",
             code(&nodes[i].code)
         )),
-        (true, None) => notes.push("the file names no slack, and has no generator".to_string()),
+        (true, None) => report
+            .notes
+            .push("the file names no slack, and has no generator".to_string()),
     }
-    let (mut q_theta, mut equivalent_nodes, mut dynamic, mut unlimited) = (0, 0, 0, 0);
+    let (mut q_theta, mut equivalent_nodes, mut unlimited) = (Vec::new(), Vec::new(), 0);
+    let mut dynamic = Vec::new();
     for (i, node) in nodes.iter().enumerate() {
+        let of_node =
+            |fields| SourceRecord::new("N", code(&node.code), fields).at([&node_id[i], &tnode[i]]);
         if node.status == 1 && !node.is_x() {
-            equivalent_nodes += 1;
+            equivalent_nodes.push(of_node(crate::source::named(["status"], [1.0])));
         }
-        dynamic += usize::from(node.dynamic);
+        if !node.dynamic.is_empty() {
+            let mut record = of_node(node.dynamic.clone());
+            if has_machine(i) {
+                record
+                    .objects
+                    .push(b.id(&format!("gen:{}", code(&node.code))));
+            }
+            dynamic.push(record);
+        }
         if boundary[i] {
             continue;
         }
         let name = code(&node.code);
         let (p, q) = (node.p_gen.unwrap_or(0.0), node.q_gen.unwrap_or(0.0));
         let holds = matches!(node.kind, 2 | 3);
-        q_theta += usize::from(node.kind == 1);
+        if node.kind == 1 {
+            q_theta.push(of_node(crate::source::named(["type"], [1.0])));
+        }
         if !has_machine(i) {
             continue;
         }
@@ -871,25 +936,23 @@ pub fn convert(file: &UcteFile, stem: &str, options: &Options) -> Result<Convert
         crate::grid::terminal(&mut b, &sm, &key, 1, &node_id[i], &tnode[i], true);
     }
     if unlimited > 0 {
-        notes.push(format!(
+        report.notes.push(format!(
             "{unlimited} generator(s) without reactive limits given ±{UNLIMITED_Q} MVAr"
         ));
     }
-    if q_theta > 0 {
-        notes.push(format!(
-            "{q_theta} node(s) of type 1 (Q and θ constant) read as P and Q constant"
-        ));
-    }
-    if equivalent_nodes > 0 {
-        notes.push(format!(
-            "{equivalent_nodes} equivalent node(s) (status 1) written as ordinary nodes"
-        ));
-    }
-    if dynamic > 0 {
-        notes.push(format!(
+    report.lose(
+        q_theta,
+        "node(s) of type 1 (Q and θ constant) read as P and Q constant",
+    );
+    report.lose(
+        equivalent_nodes,
+        "equivalent node(s) (status 1) written as ordinary nodes",
+    );
+    (report.source).leave_out(&mut report.notes, dynamic, |dynamic| {
+        format!(
             "the primary control, short-circuit power and X/R of {dynamic} node(s) not converted"
-        ));
-    }
+        )
+    });
 
     // --- Loads, and X-nodes' flows to their neighbours ---
     let mut injections = 0usize;
@@ -937,13 +1000,14 @@ pub fn convert(file: &UcteFile, stem: &str, options: &Options) -> Result<Convert
         crate::grid::terminal(&mut b, &id, &key, 1, &node_id[i], &tnode[i], true);
     }
     if injections > 0 {
-        notes.push(format!(
+        report.notes.push(format!(
             "{injections} load(s) with a negative P or Q written as EquivalentInjections, as \
              CGMES has no negative loads"
         ));
     }
-    for block in &file.skipped {
-        notes.push(format!("##{block} block not converted"));
+    for (block, lines) in &file.skipped {
+        report.notes.push(format!("##{block} block not converted"));
+        report.source.records.extend(lines.iter().cloned());
     }
 
     let mut description = format!("Converted from the UCTE file {stem} by cimoxide-import");
@@ -960,9 +1024,9 @@ pub fn convert(file: &UcteFile, stem: &str, options: &Options) -> Result<Convert
         .map_err(|e| UcteError::Write(e.to_string()))?;
     Ok(Converted {
         files,
-        notes,
+        notes: report.notes,
         models,
-        source: SourceData::of("ucte"),
+        source: report.source,
     })
 }
 

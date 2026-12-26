@@ -16,6 +16,8 @@
 
 use std::collections::HashSet;
 
+use crate::source::{Fields, SourceRecord, Value};
+
 #[derive(Debug)]
 pub enum UcteError {
     /// A record refers to a node no `##N` record defines.
@@ -87,9 +89,10 @@ pub struct Node {
     pub p_max: Option<f64>,
     pub q_min: Option<f64>,
     pub q_max: Option<f64>,
-    /// Whether any of the primary control, short-circuit or X/R columns
-    /// (98 to 126) is given.
-    pub dynamic: bool,
+    /// Those given of columns 98 to 126: the static of the primary control (%),
+    /// its nominal power (MW), the three-phase short-circuit power (MVA) and
+    /// the X/R ratio.
+    pub dynamic: Fields,
     /// The power plant type, column 128: H hydro, N nuclear, L lignite, C
     /// coal, G gas, O oil, W wind, F further.
     pub plant: Option<char>,
@@ -204,8 +207,8 @@ pub struct UcteFile {
     pub transformers: Vec<Branch>,
     /// `##R` records by transformer id, in file order.
     pub regulations: Vec<(String, Regulation)>,
-    /// Blocks skipped, by name (`TT`, `E`).
-    pub skipped: Vec<String>,
+    /// Blocks skipped, by name (`TT`, `E`), with their lines.
+    pub skipped: Vec<(String, Vec<SourceRecord>)>,
 }
 
 /// Nominal voltage of a voltage class, kV. The order is the format's: `8` and
@@ -280,6 +283,8 @@ pub fn parse(bytes: &[u8]) -> Result<UcteFile, UcteError> {
     let mut file = UcteFile::default();
     let mut block = Block::None;
     let mut country: Option<String> = None;
+    // The skipped block that lines go to.
+    let mut into: Option<usize> = None;
     for (n, raw) in bytes.split(|&b| b == b'\n').enumerate() {
         let raw = raw.strip_suffix(b"\r").unwrap_or(raw);
         let record = Record(raw);
@@ -289,7 +294,7 @@ pub fn parse(bytes: &[u8]) -> Result<UcteFile, UcteError> {
             let tag = tag.trim_end();
             // Longest names first: `##TT` is not `##T`.
             block = if tag.starts_with("TT") {
-                skipped(&mut file.skipped, "TT");
+                into = Some(skipped(&mut file.skipped, "TT"));
                 Block::Skip
             } else if let Some(code) = tag.strip_prefix('Z') {
                 // A country sub-header inside the node block: every node until
@@ -314,9 +319,7 @@ pub fn parse(bytes: &[u8]) -> Result<UcteFile, UcteError> {
                 Block::Comments
             } else {
                 let name = tag.split_whitespace().next().unwrap_or("").to_string();
-                if !name.is_empty() {
-                    skipped(&mut file.skipped, &name);
-                }
+                into = (!name.is_empty()).then(|| skipped(&mut file.skipped, &name));
                 Block::Skip
             };
             continue;
@@ -334,7 +337,13 @@ pub fn parse(bytes: &[u8]) -> Result<UcteFile, UcteError> {
             Block::Lines => file.lines.push(branch(&record, line, false)?),
             Block::Transformers => file.transformers.push(branch(&record, line, true)?),
             Block::Regulations => file.regulations.push(regulation(&record, line)?),
-            Block::Skip => {}
+            Block::Skip => {
+                if let Some(k) = into {
+                    let (name, lines) = &mut file.skipped[k];
+                    let text = Value::Text(record.text(0, raw.len()).trim_end().to_string());
+                    lines.push(SourceRecord::new(name, line, vec![("line".into(), text)]));
+                }
+            }
             Block::None => return Err(UcteError::DataOutsideBlock { line }),
         }
     }
@@ -345,10 +354,12 @@ pub fn parse(bytes: &[u8]) -> Result<UcteFile, UcteError> {
     Ok(file)
 }
 
-fn skipped(list: &mut Vec<String>, name: &str) {
-    if !list.iter().any(|s| s == name) {
-        list.push(name.to_string());
-    }
+/// The place of the block `name` in `list`.
+fn skipped(list: &mut Vec<(String, Vec<SourceRecord>)>, name: &str) -> usize {
+    list.iter().position(|(s, _)| s == name).unwrap_or_else(|| {
+        list.push((name.to_string(), Vec::new()));
+        list.len() - 1
+    })
 }
 
 /// Codes and ids are unique, nodes are known, voltage classes are.
@@ -422,7 +433,23 @@ fn node(r: &Record, line: usize) -> Result<Node, UcteError> {
         p_max: r.number(73, 80),
         q_min: r.number(81, 88),
         q_max: r.number(89, 96),
-        dynamic: !r.trimmed(97, 126).is_empty(),
+        dynamic: [
+            ("primary control static", 97, 102),
+            ("primary control power", 103, 110),
+            ("short-circuit power", 111, 118),
+            ("X/R", 119, 126),
+        ]
+        .into_iter()
+        .filter_map(|(name, from, to)| {
+            let text = r.trimmed(from, to);
+            let value = match r.number(from, to) {
+                Some(v) => Value::Number(v),
+                None if text.is_empty() => return None,
+                None => Value::Text(text),
+            };
+            Some((name.to_string(), value))
+        })
+        .collect(),
         plant: r
             .0
             .get(127)
@@ -573,7 +600,9 @@ anything
             (0.625, 90.0, 16, -3)
         );
         assert!(angle.symmetrical);
-        assert_eq!(f.skipped, ["TT"]);
+        assert_eq!(f.skipped.len(), 1);
+        assert_eq!(f.skipped[0].0, "TT");
+        assert!(!f.skipped[0].1.is_empty());
     }
 
     #[test]

@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
 
 use super::rawx;
+use crate::source::{Fields, SourceRecord, Value};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum PsseError {
@@ -71,6 +72,16 @@ pub(super) struct Field {
     pub(super) quoted: bool,
 }
 
+impl Field {
+    fn value(&self) -> Value {
+        let text = self.text.trim();
+        match number(text).filter(|_| !self.quoted) {
+            Some(v) => Value::Number(v),
+            None => Value::Text(text.to_string()),
+        }
+    }
+}
+
 /// One line of data, split into its values.
 #[derive(Debug, Clone)]
 pub(super) struct Record {
@@ -80,6 +91,8 @@ pub(super) struct Record {
     /// The names of its columns, where it is from a table.
     pub(super) columns: Option<&'static [&'static str]>,
     pub(super) fields: Vec<Field>,
+    /// The values of columns that are not known, where it is from a table.
+    pub(super) more: Fields,
 }
 
 impl Record {
@@ -158,6 +171,24 @@ impl Record {
     /// An identifier, `1` where none is given.
     fn id(&self, i: usize) -> String {
         self.given(i).unwrap_or("1").to_string()
+    }
+
+    /// The values given, named by the record's own columns, or else by
+    /// `columns`: `.rawx` has a name for each, a `.raw` file for none.
+    fn named(&self, columns: &[&str]) -> Fields {
+        let columns = self.columns.unwrap_or(columns);
+        let given = self.fields.iter().enumerate();
+        given
+            .filter(|(_, f)| !f.text.trim().is_empty())
+            .map(|(i, f)| {
+                let name = match columns.get(i) {
+                    Some(names) => names.split('|').next().unwrap_or(names).to_string(),
+                    None => format!("column{}", i + 1),
+                };
+                (name, f.value())
+            })
+            .chain(self.more.iter().cloned())
+            .collect()
     }
 
     fn is_end(&self) -> bool {
@@ -302,6 +333,10 @@ pub struct Machine {
     pub pb: f64,
     /// Not 0: a wind machine.
     pub wmod: i64,
+    /// The ratio of its own step-up transformer.
+    pub gtap: f64,
+    /// The owners and their shares, where there is more than one.
+    pub owners: Fields,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -317,6 +352,8 @@ pub struct Branch {
     /// The shunt at each end, per unit: conductance and susceptance.
     pub end_shunts: [[f64; 2]; 2],
     pub on: bool,
+    /// The owners and their shares, where there is more than one.
+    pub owners: Fields,
 }
 
 /// An induction machine, a motor's powers positive. Its impedances are per unit
@@ -344,6 +381,8 @@ pub struct InductionMachine {
     pub r2: f64,
     pub x2: f64,
     pub x3: f64,
+    /// Its row, by column.
+    pub row: Fields,
 }
 
 /// A FACTS device: a shunt part at `bus`, and a series one if it leads to
@@ -362,6 +401,8 @@ pub struct Facts {
     pub shunt: f64,
     /// The bus whose voltage it holds, 0 its own.
     pub controlled: u64,
+    /// Its row, by column.
+    pub row: Fields,
 }
 
 /// A system switching device of version 35: 2 a breaker, 3 a disconnector.
@@ -414,6 +455,8 @@ pub struct Transformer {
     pub impedance: Vec<[f64; 3]>,
     /// Two or three.
     pub windings: Vec<Winding>,
+    /// The owners and their shares, where there is more than one.
+    pub owners: Fields,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -456,6 +499,8 @@ pub struct DcLine {
     pub compounding: f64,
     pub rectifier: Converter,
     pub inverter: Converter,
+    /// Its rows.
+    pub rows: Vec<SourceRecord>,
 }
 
 /// One end of a DC line with voltage source converters.
@@ -488,6 +533,8 @@ pub struct VscLine {
     pub on: bool,
     pub resistance: f64,
     pub converters: [VoltageSourceConverter; 2],
+    /// Its rows.
+    pub rows: Vec<SourceRecord>,
 }
 
 /// A bus of a multi-terminal DC line.
@@ -521,6 +568,8 @@ pub struct MultiTerminal {
     pub converters: Vec<(Converter, f64)>,
     pub buses: Vec<DcBus>,
     pub links: Vec<DcLink>,
+    /// Its rows.
+    pub rows: Vec<SourceRecord>,
 }
 
 /// An impedance correction table: a winding's ratio per unit, or its phase
@@ -547,6 +596,8 @@ pub struct SwitchedShunt {
     pub initial: f64,
     /// Number of steps and Mvar each, in the order they are switched.
     pub blocks: Vec<(i64, f64)>,
+    /// Its row, by column.
+    pub row: Fields,
 }
 
 /// A substation of version 35: its name and the buses its nodes are on.
@@ -558,6 +609,10 @@ pub struct Substation {
     /// Its nodes and switching devices.
     pub nodes: usize,
     pub switches: usize,
+    /// Latitude and longitude, where given.
+    pub place: Option<[f64; 2]>,
+    /// The rows of its nodes, each with its bus, and of its switching devices.
+    pub inside: Vec<(u64, SourceRecord)>,
 }
 
 /// The records of a file, as written.
@@ -583,8 +638,8 @@ pub struct Case {
     pub facts: Vec<Facts>,
     pub induction: Vec<InductionMachine>,
     pub substations: Vec<Substation>,
-    /// What is in the file and not read any further: what it is, and how many.
-    pub unread: Vec<(&'static str, usize)>,
+    /// What is in the file and not read any further: what it is, and its rows.
+    pub unread: Vec<(&'static str, Vec<SourceRecord>)>,
 }
 
 /// The records of a file, section by section.
@@ -598,7 +653,7 @@ pub(super) enum Reader {
     /// it is there more than once, and the rows of tables that are not known.
     Tables {
         sections: HashMap<&'static str, VecDeque<Vec<Record>>>,
-        unknown: usize,
+        unknown: Vec<SourceRecord>,
     },
 }
 
@@ -627,6 +682,60 @@ impl Reader {
         }
         out
     }
+}
+
+/// The rows `records` of `table`, told apart by their first `key` columns.
+fn rows(table: &str, key: usize, columns: &[&str], records: &[Record]) -> Vec<SourceRecord> {
+    records
+        .iter()
+        .map(|r| SourceRecord::new(table, key_of(r, key), r.named(columns)))
+        .collect()
+}
+
+/// `1`, `1-2` or `1-2 id`, of the first `columns` columns.
+fn key_of(r: &Record, columns: usize) -> String {
+    match columns {
+        1 => r.text(0),
+        2 => format!("{}-{}", r.text(0), r.text(1)),
+        _ => format!("{}-{} {}", r.text(0), r.text(1), r.text(2)),
+    }
+}
+
+/// The owners of a record and their shares, from column `at`, if it has several.
+fn owners(r: &Record, at: usize) -> Fields {
+    let several = r.maybe(at + 2).is_ok_and(|v| v.is_some_and(|v| v != 0.0));
+    if !several {
+        return Fields::new();
+    }
+    ["o1", "f1", "o2", "f2", "o3", "f3", "o4", "f4"]
+        .into_iter()
+        .zip(at..)
+        .filter_map(|(name, i)| Some((name.to_string(), Value::Number(r.maybe(i).ok()??))))
+        .collect()
+}
+
+/// GNE devices: each a record that says how many buses and values it has, and
+/// the lines of the values.
+fn gne_devices(records: &[Record]) -> Vec<SourceRecord> {
+    let mut out: Vec<SourceRecord> = Vec::new();
+    for r in records {
+        let count = r.maybe(2).ok().flatten().filter(|_| r.fields[0].quoted);
+        if let Some(count) = count {
+            // Some files give a second bus of a device that has one, as 0.
+            let count = (count.clamp(0.0, 99.0) as usize).max(r.fields.len().saturating_sub(9));
+            let buses: Vec<String> = (1..=count).map(|k| format!("bus{k}")).collect();
+            let mut columns = vec!["name", "model", "nterm"];
+            columns.extend(buses.iter().map(String::as_str));
+            columns.extend(["nreal", "nintg", "nchar", "stat", "owner", "nmet"]);
+            let key = r.text(0);
+            out.push(SourceRecord::new("gne", key, r.named(&columns)));
+        } else if let Some(device) = out.last_mut() {
+            let line: Vec<&str> = r.fields.iter().map(|f| f.text.trim()).collect();
+            let name = format!("line{}", r.line);
+            device.fields.push((name, Value::Text(line.join(","))));
+        }
+    }
+    out
 }
 
 /// Records that belong together: the `count` ones from `records`, the first of
@@ -716,6 +825,7 @@ fn lines(text: &str) -> Result<(Header, Reader), PsseError> {
         section: "header",
         columns: None,
         fields: split(header.1),
+        more: Vec::new(),
     };
     let mut header = Header::of(&header, Default::default())?;
     let mut title = || {
@@ -732,6 +842,7 @@ fn lines(text: &str) -> Result<(Header, Reader), PsseError> {
             section: "",
             columns: None,
             fields: split(text),
+            more: Vec::new(),
         })
         .filter(|r| !r.fields.is_empty())
         .collect();
@@ -774,16 +885,10 @@ fn case(header: Header, mut reader: Reader) -> Result<Case, PsseError> {
             b: r.num(4, 0.0)?,
         });
     }
-    // What several records of one kind have and is not read any further.
-    let (mut shares, mut places) = (0, 0);
-    // Whether a second owner is named in this column.
-    let shared = |r: &Record, at: usize| r.maybe(at).is_ok_and(|v| v.is_some_and(|v| v != 0.0));
     for r in reader.section("generator") {
-        shares += usize::from(shared(&r, if new { 22 } else { 20 }));
         case.machines.push(machine(&r, new, base_mva)?);
     }
     for r in reader.section("branch") {
-        shares += usize::from(shared(&r, if new { 28 } else { 18 }));
         case.branches.push(branch(&r, new)?);
     }
     if new {
@@ -801,7 +906,6 @@ fn case(header: Header, mut reader: Reader) -> Result<Case, PsseError> {
     }
     let mut records = reader.section("transformer").into_iter();
     while let Some(first) = records.next() {
-        shares += usize::from(shared(&first, 14));
         case.transformers
             .push(transformer(&first, &mut records, new, base_mva)?);
     }
@@ -815,15 +919,14 @@ fn case(header: Header, mut reader: Reader) -> Result<Case, PsseError> {
     }
     let mut records = reader.section("two-terminal DC").into_iter();
     while let Some(first) = records.next() {
-        case.dc_lines.push(dc_line(&first, &mut records)?);
+        case.dc_lines.push(dc_line(&first, &mut records, new)?);
     }
 
-    let mut unread = |what: &'static str, count: usize| {
-        if count > 0 {
-            case.unread.push((what, count));
+    let mut unread = |what: &'static str, rows: Vec<SourceRecord>| {
+        if !rows.is_empty() {
+            case.unread.push((what, rows));
         }
     };
-    unread("set(s) of owners' shares", shares);
     let mut records = reader.section("VSC DC line").into_iter();
     while let Some(first) = records.next() {
         let [one, two] = following::<2>(&first, &mut records)?;
@@ -832,6 +935,7 @@ fn case(header: Header, mut reader: Reader) -> Result<Case, PsseError> {
             on: first.int(1, 1)? != 0,
             resistance: first.num(2, 0.0)?,
             converters: [voltage_source(&one, new)?, voltage_source(&two, new)?],
+            rows: line_rows("vscdc", &rawx::VSC, [&first, &one, &two], new),
         });
     }
     let mut records = reader.section("impedance correction").into_iter();
@@ -846,14 +950,32 @@ fn case(header: Header, mut reader: Reader) -> Result<Case, PsseError> {
     }
     unread(
         "multi-section line grouping(s)",
-        reader.section("multi-section line").len(),
+        rows(
+            "msline",
+            3,
+            &MULTI_SECTION,
+            &reader.section("multi-section line"),
+        ),
     );
-    unread("zone name(s)", reader.section("zone").len());
+    let zones = reader.section("zone");
+    unread(
+        "zone name(s)",
+        rows("zone", 1, &["izone", "zoname"], &zones),
+    );
     unread(
         "transfer(s) between areas",
-        reader.section("inter-area transfer").len(),
+        rows(
+            "iatrans",
+            3,
+            &["arfrom", "arto", "trid", "ptran"],
+            &reader.section("inter-area transfer"),
+        ),
     );
-    unread("owner name(s)", reader.section("owner").len());
+    let names = reader.section("owner");
+    unread(
+        "owner name(s)",
+        rows("owner", 1, &["iowner", "owname"], &names),
+    );
     for r in reader.section("FACTS device") {
         case.facts.push(Facts {
             name: r.text(0),
@@ -863,28 +985,23 @@ fn case(header: Header, mut reader: Reader) -> Result<Case, PsseError> {
             vset: r.num(6, 1.0)?,
             shunt: r.num(7, 9999.0)?,
             controlled: r.bus(19)?,
+            row: r.named(&columns_of(&FACTS, new)),
         });
     }
     for r in reader.section("switched shunt") {
         case.switched_shunts.push(switched_shunt(&r, new)?);
     }
     let gne = reader.section("GNE device");
-    let gne = gne
-        .iter()
-        .filter(|r| r.fields[0].quoted && r.maybe(2).is_ok_and(|v| v.is_some()));
-    unread("GNE device(s)", gne.count());
+    unread("GNE device(s)", gne_devices(&gne));
     for r in reader.section("induction machine") {
         case.induction.push(induction(&r, base_mva)?);
     }
     if new {
-        substations(&mut reader, &mut case, &mut places)?;
-        if places > 0 {
-            case.unread.push(("place(s) of substations", places));
-        }
+        substations(&mut reader, &mut case)?;
     }
 
     if let Reader::Tables { unknown, .. } = reader
-        && unknown > 0
+        && !unknown.is_empty()
     {
         (case.unread).push(("row(s) of tables that are not known", unknown));
     }
@@ -893,6 +1010,54 @@ fn case(header: Header, mut reader: Reader) -> Result<Case, PsseError> {
         return Err(PsseError::Unsupported("the file has no buses".into()));
     }
     Ok(case)
+}
+
+/// The columns of rows that are kept, as `.rawx` names them.
+pub(super) const FACTS: [&str; 22] = [
+    "name", "ibus", "jbus", "mode", "pdes", "qdes", "vset", "shmx", "trmx", "vtmn", "vtmx", "vsmx",
+    "imx", "linx", "rmpct", "owner", "set1", "set2", "vsref", "fcreg", "nreg", "mname",
+];
+pub(super) const SWITCHED_SHUNT: [&str; 36] = [
+    "ibus", "shntid", "modsw", "adjm", "stat", "vswhi", "vswlo", "swreg", "nreg", "rmpct",
+    "rmidnt", "binit", "s1", "n1", "b1", "s2", "n2", "b2", "s3", "n3", "b3", "s4", "n4", "b4",
+    "s5", "n5", "b5", "s6", "n6", "b6", "s7", "n7", "b7", "s8", "n8", "b8",
+];
+pub(super) const INDUCTION: [&str; 27] = [
+    "ibus", "imid", "stat", "sc|scode", "dc|dcode", "area", "zone", "owner", "tc|tcode",
+    "bc|bcode", "mbase", "ratekv", "pcode", "pset", "hconst", "aconst", "bconst", "dconst",
+    "econst", "ra", "xa", "xm", "r1", "x1", "r2", "x2", "x3",
+];
+const MULTI_SECTION: [&str; 13] = [
+    "ibus", "jbus", "mslid", "met", "dum1", "dum2", "dum3", "dum4", "dum5", "dum6", "dum7", "dum8",
+    "dum9",
+];
+
+/// `columns` of a `.raw` file: before version 35 without the nodes, a switched
+/// shunt's identifier and the status of its blocks. Named by version 35's
+/// columns, those after a missing one would get their neighbour's name.
+fn columns_of<'a>(columns: &[&'a str], new: bool) -> Vec<&'a str> {
+    let added = |name: &str| {
+        let block = name.strip_prefix('s');
+        let status = block.is_some_and(|n| n.len() == 1 && n.as_bytes()[0].is_ascii_digit());
+        let node = name.starts_with("nreg") || matches!(name, "ndr" | "ndi");
+        node || name == "shntid" || status
+    };
+    let of = columns.iter().copied();
+    of.filter(|name| new || !added(name)).collect()
+}
+
+/// The rows of a line that has several, each by its own columns.
+fn line_rows<const N: usize>(
+    table: &str,
+    columns: &[&[&str]; N],
+    records: [&Record; N],
+    new: bool,
+) -> Vec<SourceRecord> {
+    let key = records[0].text(0);
+    let parts = columns.iter().zip(records);
+    parts
+        .map(|(columns, r)| SourceRecord::new(table, &key, r.named(&columns_of(columns, new))))
+        .collect()
 }
 
 fn bus(r: &Record) -> Result<Bus, PsseError> {
@@ -942,6 +1107,7 @@ fn induction(r: &Record, base_mva: f64) -> Result<InductionMachine, PsseError> {
         r2: r.num(24, 999.0)?,
         x2: r.num(25, 999.0)?,
         x3: r.num(26, 0.0)?,
+        row: r.named(&INDUCTION),
     })
 }
 
@@ -966,6 +1132,8 @@ fn machine(r: &Record, new: bool, base_mva: f64) -> Result<Machine, PsseError> {
         pt: r.num(at(16), 9999.0)?,
         pb: r.num(at(17), -9999.0)?,
         wmod: r.int(after, 0)?,
+        gtap: r.num(at(13), 1.0)?,
+        owners: owners(r, if new { 20 } else { 18 }),
     })
 }
 
@@ -986,6 +1154,7 @@ fn branch(r: &Record, new: bool) -> Result<Branch, PsseError> {
             [r.num(rest + 2, 0.0)?, r.num(rest + 3, 0.0)?],
         ],
         on: r.int(rest + 4, 1)? != 0,
+        owners: owners(r, rest + 7),
     })
 }
 
@@ -1043,6 +1212,7 @@ fn transformer(
         status: first.int(11, 1)?,
         impedance,
         windings,
+        owners: owners(first, 12),
     })
 }
 
@@ -1181,10 +1351,30 @@ fn multi_terminal(
                 })
             })
             .collect::<Result<_, PsseError>>()?,
+        rows: {
+            let name = first.text(0);
+            let head = SourceRecord::new("ntermdc", &name, first.named(rawx::MULTI_TERMINAL));
+            let parts = rawx::MULTI_TERMINAL_PARTS
+                .iter()
+                .zip([&converters, &buses, &links]);
+            let parts = parts.flat_map(|((table, columns), records)| {
+                // The last column is the line's name, which a `.raw` file does
+                // not repeat.
+                let columns = &columns[..columns.len() - 1];
+                let name = &name;
+                let row = move |r| SourceRecord::new(table, name, Record::named(r, columns));
+                records.iter().map(row)
+            });
+            std::iter::once(head).chain(parts).collect()
+        },
     })
 }
 
-fn dc_line(first: &Record, records: &mut std::vec::IntoIter<Record>) -> Result<DcLine, PsseError> {
+fn dc_line(
+    first: &Record,
+    records: &mut std::vec::IntoIter<Record>,
+    new: bool,
+) -> Result<DcLine, PsseError> {
     let [rectifier, inverter] = following::<2>(first, records)?;
     Ok(DcLine {
         name: first.text(0),
@@ -1195,6 +1385,12 @@ fn dc_line(first: &Record, records: &mut std::vec::IntoIter<Record>) -> Result<D
         compounding: first.num(6, 0.0)?,
         rectifier: converter(&rectifier)?,
         inverter: converter(&inverter)?,
+        rows: line_rows(
+            "twotermdc",
+            &rawx::TWO_TERMINAL,
+            [first, &rectifier, &inverter],
+            new,
+        ),
     })
 }
 
@@ -1229,36 +1425,52 @@ fn switched_shunt(r: &Record, new: bool) -> Result<SwitchedShunt, PsseError> {
         controlled: r.bus(controlled)?,
         initial: r.num(initial, 0.0)?,
         blocks,
+        row: r.named(&columns_of(&SWITCHED_SHUNT, new)),
     })
 }
 
 /// The substations: for each a record, then its nodes, its switching devices
 /// and its terminals, each list ended by a `0`. A `0` where a substation would
 /// begin ends them all.
-fn substations(reader: &mut Reader, case: &mut Case, places: &mut usize) -> Result<(), PsseError> {
+fn substations(reader: &mut Reader, case: &mut Case) -> Result<(), PsseError> {
     loop {
         let mut nodes = reader.section("substation").into_iter();
         let Some(head) = nodes.next() else {
             return Ok(());
         };
-        *places += usize::from(head.num(2, 0.0)? != 0.0 || head.num(3, 0.0)? != 0.0);
+        let place = [head.num(2, 0.0)?, head.num(3, 0.0)?];
+        let number = head.int(0, 0)?;
+        let mut inside = Vec::new();
+        let row = |table: &str, key: usize, columns: &[&str], r: &Record| {
+            let mut fields = r.named(columns);
+            // A `.raw` file has them below the substation, without its number.
+            fields.retain(|(name, _)| name != "isub");
+            fields.insert(0, ("isub".into(), Value::Number(number as f64)));
+            SourceRecord::new(table, format!("{number}: {}", key_of(r, key)), fields)
+        };
         let mut buses = Vec::new();
         let mut count = 0;
         for node in nodes {
             count += 1;
             let bus = node.bus(2)?;
+            inside.push((bus, row("subnode", 1, rawx::NODE, &node)));
             if bus != 0 && !buses.contains(&bus) {
                 buses.push(bus);
             }
         }
-        let switches = reader.section("substation switching device").len();
+        let switches = reader.section("substation switching device");
+        for r in &switches {
+            inside.push((0, row("subswd", 3, rawx::NODE_SWITCH, r)));
+        }
         reader.section("substation terminal");
         case.substations.push(Substation {
-            number: head.int(0, 0)?,
+            number,
             name: head.text(1),
             buses,
             nodes: count,
-            switches,
+            switches: switches.len(),
+            place: Some(place).filter(|p| *p != [0.0; 2]),
+            inside,
         });
     }
 }

@@ -54,8 +54,8 @@ pub struct Converted {
     pub notes: Vec<String>,
     /// The mRIDs of the files' `FullModel`s, in the order of the files.
     pub models: Vec<String>,
-    /// The values of what the conversion left out. Only MATPOWER cases have any so
-    /// far; of the other formats, [`notes`](Self::notes) alone say it.
+    /// The values of what the notes say was left out, or written as something
+    /// near it.
     pub source: SourceData,
 }
 

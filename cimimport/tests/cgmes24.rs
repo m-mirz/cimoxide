@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
+use cimimport::SourceData;
 use cimmodel::{CimDataset, Element};
 
 fn doc(id: &str, profiles: &[&str], on: &[&str], body: &str) -> String {
@@ -110,6 +111,7 @@ fn tpbd() -> String {
 struct Set {
     files: Vec<(String, CimDataset)>,
     notes: Vec<String>,
+    source: SourceData,
 }
 
 impl Set {
@@ -126,6 +128,7 @@ impl Set {
                 })
                 .collect(),
             notes: c.notes,
+            source: c.source,
         }
     }
 
@@ -308,6 +311,23 @@ fn what_is_dropped_is_noted() {
     assert!(set.noted("GeneratingUnit.initialP left out"));
     assert!(set.noted("Base voltages of equipment left out"));
     assert!(set.noted("Durations of permanent limit types left out"));
+    // The values are kept, by the object that had them.
+    let kept: Vec<_> = (set.source.records.iter())
+        .map(|r| (r.table.as_str(), r.fields[0].0.as_str(), r.objects.len()))
+        .collect();
+    for of in [
+        ("GeneratingUnit", "GeneratingUnit.initialP", 1),
+        (
+            "OperationalLimitType",
+            "OperationalLimitType.acceptableDuration",
+            1,
+        ),
+    ] {
+        assert!(kept.contains(&of), "{of:?}: {kept:?}");
+    }
+    // A boundary node nothing uses is no object of the model.
+    let node = set.source.records.iter().find(|r| r.key == "_y_tn");
+    assert!(node.is_some_and(|r| r.objects.is_empty()), "{kept:?}");
 }
 
 #[test]
@@ -354,6 +374,7 @@ fn converting_twice_gives_the_same() {
     let b = cimimport::cgmes24(&files).unwrap();
     assert_eq!(a.files, b.files);
     assert_eq!(a.notes, b.notes);
+    assert_eq!(a.source, b.source);
 }
 
 /// The files of one of ENTSO-E's sets, by name.

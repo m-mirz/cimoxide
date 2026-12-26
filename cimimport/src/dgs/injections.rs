@@ -226,7 +226,10 @@ impl Map<'_> {
             };
 
             if o.text("av_mode") == Some("vdroop") {
-                self.note("machine(s) with a voltage droop written with constant reactive power");
+                self.lose(
+                    i,
+                    "machine(s) with a voltage droop written with constant reactive power",
+                );
             }
             let name = self.name(i);
             let class = match source(o) {
@@ -352,12 +355,14 @@ impl Map<'_> {
             let mode = o.text("av_mode").unwrap_or("constq");
             let holds = mode == "constv" || mode == "vdroop";
             if mode == "vdroop" {
-                self.note(
+                self.lose(
+                    i,
                     "static generator(s) with a voltage droop written as holding the voltage",
                 );
             }
             if mode == "qpchar" {
-                self.note(
+                self.lose(
+                    i,
                     "static generator(s) whose Q follows their P written with their present Q",
                 );
             }
@@ -368,7 +373,8 @@ impl Map<'_> {
                 Source::Storage => "BatteryUnit",
                 Source::Sun => "PhotoVoltaicUnit",
                 _ => {
-                    self.note(
+                    self.lose(
+                        i,
                         "static generator(s) written as photovoltaic: the file does not say what \
                          they are, or CGMES has no other",
                     );
@@ -464,6 +470,7 @@ impl Map<'_> {
                     r2: b("rrtrB"),
                     x2: b("xrtrB"),
                     x3: plate.or("xmrtr", 0.0),
+                    row: Vec::new(),
                 };
                 motor::power(&machine, self.vm(end.point) * place.kv / kv)
             });
@@ -530,7 +537,8 @@ impl Map<'_> {
             let (p, q) = (-o.or("pgini", 0.0), -o.or("qgini", 0.0));
             let reference = kind == "SL";
             if o.or("phiini", 0.0) != 0.0 {
-                self.note(
+                self.lose(
+                    i,
                     "external grid(s) at another angle than 0, which CGMES has only in the SV",
                 );
             }
@@ -612,7 +620,8 @@ impl Map<'_> {
             let kv = o.positive("Unom").unwrap_or(place.kv) * o.or("usetp", 1.0);
             let degrees = o.or("phisetp", 0.0);
             if degrees != 0.0 {
-                self.note(
+                self.lose(
+                    i,
                     "voltage source(s) at another angle than 0, which CGMES has only in the SV",
                 );
             }
@@ -681,7 +690,10 @@ impl Map<'_> {
         };
         let o = self.object(i);
         if o.int("itype") == Some(3) {
-            self.note("extended Ward equivalent(s) written without their voltage source");
+            self.lose(
+                i,
+                "extended Ward equivalent(s) written without their voltage source",
+            );
         }
         let on = self.on(i, &[end]);
         let p = o.or("Pload", 0.0) - o.or("Pgen", 0.0);
@@ -758,7 +770,8 @@ impl Map<'_> {
             return;
         }
         if injection {
-            self.note(
+            self.lose(
+                of,
                 "load(s) with a negative power, written as an EquivalentInjection, which does not \
                  follow the voltage as theirs does",
             );
@@ -781,7 +794,8 @@ impl Map<'_> {
                     load_response(&mut self.b, &key, zip(p), zip(q))
                 } else {
                     if used(p).count() > 1 || used(q).count() > 1 {
-                        self.note(
+                        self.lose(
+                            of,
                             "load type(s) of several exponents written with their mean one, which \
                              is as good near the nominal voltage",
                         );
@@ -865,7 +879,7 @@ impl Map<'_> {
     fn shunts(&mut self) {
         for i in self.of("ElmShnt") {
             if self.object(i).is("systp") {
-                self.note("DC shunt(s) left out");
+                self.lose(i, "DC shunt(s) left out");
                 continue;
             }
             let Some([end]) = self.sides::<1>(i, "shunt(s)") else {
@@ -873,7 +887,7 @@ impl Map<'_> {
             };
             let o = self.object(i);
             let Some((g, b)) = self.step(o) else {
-                self.note("shunt(s) without a value left out");
+                self.lose(i, "shunt(s) without a value left out");
                 continue;
             };
             let place = self.place(end.point).clone();
@@ -886,7 +900,10 @@ impl Map<'_> {
             let set = [o.positive("usetp_mx"), o.positive("usetp_mn")];
             let holds = o.is("iswitch") && o.text("imldc").unwrap_or("V") == "V";
             if o.is("iswitch") && !holds {
-                self.note("shunt(s) that hold another quantity than the voltage: uncontrolled");
+                self.lose(
+                    i,
+                    "shunt(s) that hold another quantity than the voltage: uncontrolled",
+                );
             }
             let builder = &mut self.b;
             builder.num(&id, "LinearShuntCompensator.gPerSection", g);

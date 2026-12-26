@@ -212,7 +212,10 @@ impl Map<'_> {
         for i in self.of("ElmLnesec") {
             match self.refer(i, "fold_id", "ElmLne") {
                 Some(line) => sections.entry(line).or_default().push(i),
-                None => self.note("line section(s) of a line the file does not have left out"),
+                None => self.lose(
+                    i,
+                    "line section(s) of a line the file does not have left out",
+                ),
             }
         }
         let mut towers: HashMap<usize, (usize, usize)> = HashMap::new();
@@ -231,7 +234,7 @@ impl Map<'_> {
             if both.is_some_and(|sides| sides.values().all(|end| self.dc(end.point))) {
                 match self.line_values(i, own, tower) {
                     Some(v) => self.dc_lines.push((i, v.z.r)),
-                    None => self.note(NO_VALUES),
+                    None => self.lose(i, NO_VALUES),
                 }
                 continue;
             }
@@ -239,11 +242,16 @@ impl Map<'_> {
                 continue;
             };
             let Some(values) = self.line_values(i, own, tower) else {
-                self.note(NO_VALUES);
+                self.lose(i, NO_VALUES);
                 continue;
             };
-            if tower.is_some_and(|(of, _)| self.object(of).texts("plines").len() > 1) {
-                self.note("line(s) on a tower with others, without the coupling between them");
+            if let Some((of, _)) = tower
+                && self.object(of).texts("plines").len() > 1
+            {
+                self.lose(
+                    of,
+                    "line(s) on a tower with others, without the coupling between them",
+                );
             }
             let circuits = self.object(i).int("nlnum").unwrap_or(1).max(1) as f64;
             let km = self.object(i).or("dline", 0.0);
@@ -397,7 +405,8 @@ impl Map<'_> {
             let there = [o.or("r_pu", 0.0), o.or("x_pu", 0.0)];
             let back = [o.or("r_pu_ji", there[0]), o.or("x_pu_ji", there[1])];
             if there != back {
-                self.note(
+                self.lose(
+                    i,
                     "common impedance(s) that differ between the two directions: written as their \
                      mean",
                 );

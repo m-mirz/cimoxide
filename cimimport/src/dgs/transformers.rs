@@ -87,6 +87,8 @@ struct Unit {
 
 /// A tap changer to be controlled, once every node has a terminal.
 pub(super) struct TapControl {
+    /// The transformer it is of.
+    object: usize,
     changer: String,
     key: String,
     name: String,
@@ -162,12 +164,14 @@ impl Map<'_> {
     /// steps, if it is of this winding.
     fn tap(
         &mut self,
-        (o, t): (&Object, &Object),
+        i: usize,
+        t: &Object,
         c: &Columns,
         kv: f64,
         own: Option<&[Vec<f64>]>,
         at_terminal: bool,
     ) -> Option<Tap> {
+        let o = self.object(i);
         let (low, high) = (t.int(c.lowest)?, t.int(c.highest)?);
         if high <= low || high - low > 1000 {
             return None;
@@ -176,7 +180,7 @@ impl Map<'_> {
         let given = o.int(c.at).unwrap_or(neutral);
         let at = given.clamp(low, high);
         if at != given {
-            self.note("tap(s) beyond the type's range moved to its end");
+            self.lose(i, "tap(s) beyond the type's range moved to its end");
         }
         let steps = Steps {
             low,
@@ -192,7 +196,8 @@ impl Map<'_> {
                 (0.5..2.0).contains(&ratio)
             });
             if !sound {
-                self.note(
+                self.lose(
+                    i,
                     "tap changer table(s) whose voltages are not the winding's: only their angles \
                      are used",
                 );
@@ -254,7 +259,10 @@ impl Map<'_> {
         let o = self.object(i);
         let typed = self.refer(i, "typ_id", "TypTr2").map(|t| self.object(t));
         let Some((t, mva)) = typed.and_then(|t| Some((t, t.positive("strn")?))) else {
-            self.note("two-winding transformer(s) without a type or its rating left out");
+            self.lose(
+                i,
+                "two-winding transformer(s) without a type or its rating left out",
+            );
             return;
         };
         let kv = ends.map(|end| self.place(end.point).kv);
@@ -273,9 +281,9 @@ impl Map<'_> {
             voltage: "dutap",
             angle: "phitr",
         };
-        let tap = self.tap((o, t), &columns, rated[tapped], Some(&rows), true);
+        let tap = self.tap(i, t, &columns, rated[tapped], Some(&rows), true);
         if t.is("itapch2") {
-            self.note("second tap changer(s) of a winding left out");
+            self.lose(i, "second tap changer(s) of a winding left out");
         }
         let (uk, loss) = (t.or("uktr", 0.0), t.or("pcutr", 0.0));
         let z = leakage(uk, loss, mva);
@@ -351,13 +359,13 @@ impl Map<'_> {
         let o = self.object(i);
         let what = "three-winding transformer(s) without a type or its ratings left out";
         let Some(t) = self.refer(i, "typ_id", "TypTr3").map(|t| self.object(t)) else {
-            self.note(what);
+            self.lose(i, what);
             return;
         };
         const WINDINGS: [&str; 3] = ["h", "m", "l"];
         let ratings = WINDINGS.map(|w| t.positive(&format!("strn3_{w}")));
         let [Some(sh), Some(sm), Some(sl)] = ratings else {
-            self.note(what);
+            self.lose(i, what);
             return;
         };
         let mva = [sh, sm, sl];
@@ -408,7 +416,7 @@ impl Map<'_> {
                 angle: &angle,
             };
             let own = (k == measured).then_some(&rows[..]);
-            taps.push(self.tap((o, t), &columns, rated[k], own, at_terminal));
+            taps.push(self.tap(i, t, &columns, rated[k], own, at_terminal));
         }
         // The table's columns after the voltage and the angle are the pairs'
         // short-circuit voltages and losses. Exports differ in what rating those
@@ -559,7 +567,8 @@ impl Map<'_> {
                 unit.z[varying.winding] = row(tap.steps.neutral)[varying.winding];
                 table_of = Some(varying.winding);
             } else {
-                self.note(
+                self.lose(
+                    i,
                     "tap changer(s) that change the impedance of the other end: it is that of the \
                      present step",
                 );
@@ -682,7 +691,10 @@ impl Map<'_> {
             return;
         }
         let Some((changer, shifts)) = changers.get(controlled).cloned().flatten() else {
-            self.note("tap control(s) of a winding without a tap changer left out");
+            self.lose(
+                i,
+                "tap control(s) of a winding without a tap changer left out",
+            );
             return;
         };
         let own = (0..unit.windings.len())
@@ -690,7 +702,8 @@ impl Map<'_> {
             .collect::<Vec<_>>();
         match self.control_of(i, changer, shifts, choice, column, &own) {
             Some(control) => self.controls_of_taps.push(control),
-            None => self.note(
+            None => self.lose(
+                i,
                 "tap control(s) not converted: of what the file does not have, or of a voltage by \
                  a phase shifter or a power by a ratio",
             ),
@@ -765,6 +778,7 @@ impl Map<'_> {
             }
         };
         ((mode == "activePower") == shifts).then(|| TapControl {
+            object: i,
             changer,
             key: format!("{}:tap control", self.keys[i]),
             name: self.name(i),
@@ -782,7 +796,10 @@ impl Map<'_> {
                 Ok(point) => match self.standing.get(&self.root[point]) {
                     Some(terminal) => terminal.clone(),
                     None => {
-                        self.note("tap control(s) of a node with nothing at it left out");
+                        self.lose(
+                            c.object,
+                            "tap control(s) of a node with nothing at it left out",
+                        );
                         continue;
                     }
                 },

@@ -209,7 +209,7 @@ fn a_cgmes_2_4_set_becomes_3_0() {
     let eq = dir.join("g_EQ.xml");
     std::fs::write(
         &eq,
-        r#"<rdf:RDF xmlns:cim="http://iec.ch/TC57/2013/CIM-schema-cim16#" xmlns:md="http://iec.ch/TC57/61970-552/ModelDescription/1#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><md:FullModel rdf:about="urn:uuid:m"><md:Model.profile>http://entsoe.eu/CIM/EquipmentCore/3/1</md:Model.profile></md:FullModel><cim:BaseVoltage rdf:ID="_a"/></rdf:RDF>"#,
+        r#"<rdf:RDF xmlns:cim="http://iec.ch/TC57/2013/CIM-schema-cim16#" xmlns:md="http://iec.ch/TC57/61970-552/ModelDescription/1#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><md:FullModel rdf:about="urn:uuid:m"><md:Model.profile>http://entsoe.eu/CIM/EquipmentCore/3/1</md:Model.profile></md:FullModel><cim:BaseVoltage rdf:ID="_a"/><cim:GeneratingUnit rdf:ID="_g"><cim:GeneratingUnit.initialP>7</cim:GeneratingUnit.initialP></cim:GeneratingUnit></rdf:RDF>"#,
     )
     .unwrap();
     let eq = eq.to_str().unwrap();
@@ -228,4 +228,16 @@ fn a_cgmes_2_4_set_becomes_3_0() {
     assert!(run.status.success(), "{}", text(&run.stderr));
     let new = std::fs::read_to_string(to.join("g_EQ.xml")).unwrap();
     assert!(new.contains("CoreEquipment-EU/3.0") && !new.contains("cim16"));
+    let kept = to.join("cgmes3.source.json");
+    assert!(!kept.exists());
+    let run = cimox(&[
+        "convert",
+        eq,
+        "--out",
+        to.to_str().unwrap(),
+        "--keep-source",
+    ]);
+    assert!(run.status.success(), "{}", text(&run.stderr));
+    let json = std::fs::read_to_string(kept).unwrap();
+    assert!(json.contains("GeneratingUnit.initialP"), "{json}");
 }

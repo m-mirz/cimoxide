@@ -51,7 +51,7 @@ fn usage() -> ! {
     eprintln!(
         "                [--no-breakers] [--no-name-grouping] [--time <2026-01-01T00:00:00Z>] [--keep-source]"
     );
-    eprintln!("  cimox convert <CGMES 2.4.15 xml-files...> --out <dir/> [--zip]");
+    eprintln!("  cimox convert <CGMES 2.4.15 xml-files...> --out <dir/> [--zip] [--keep-source]");
     eprintln!("  cimox convert --to json <xml-files...> [--out <output.json>]");
     eprintln!("  cimox convert --to xml  <input.json>   [--out <output.xml>]");
     eprintln!("  cimox convert --to xml  <input.json>   --profile EQ,SSH [--out <dir/>]");
@@ -178,16 +178,15 @@ fn main() {
     if to_format.as_deref().is_none_or(|f| f == "cgmes")
         && profile_str.is_none()
         && import == cimimport::Options::default()
-        && !keep_source
         && !input_files.is_empty()
         && input_files.iter().all(xml)
     {
-        cmd_cgmes24(&input_files, out_path.as_deref(), zip);
+        cmd_cgmes24(&input_files, out_path.as_deref(), zip, keep_source);
         return;
     }
     if zip || keep_source || !import.breakers || !import.name_grouping || import.time.is_some() {
         eprintln!(
-            "error: --zip, --no-breakers, --no-name-grouping, --time and --keep-source are for MATPOWER, UCTE-DEF, PSS/E and DGS files"
+            "error: --zip, --no-breakers, --no-name-grouping, --time and --keep-source are for MATPOWER, UCTE-DEF, PSS/E and DGS files (--zip and --keep-source for CGMES 2.4.15 sets too)"
         );
         usage();
     }
@@ -267,9 +266,7 @@ fn cmd_import_convert(
             }
         }
         if keep_source && model.source.is_empty() {
-            eprintln!(
-                "{name}: note: no values are kept: none were left out, or the format's are not kept yet"
-            );
+            eprintln!("{name}: note: no values are kept, as none were left out");
         } else if keep_source {
             let stem = file
                 .file_stem()
@@ -292,8 +289,9 @@ fn cmd_import_convert(
 
 /// A CGMES 2.4.15 model set converted to CGMES 3.0, into `out`, or into one
 /// `cgmes3.zip` there. The files keep their names, so `out` must be said, and
-/// must not be where they are.
-fn cmd_cgmes24(files: &[PathBuf], out: Option<&std::path::Path>, zip: bool) {
+/// must not be where they are. With `keep_source` the values that have no place
+/// in 3.0 go into `cgmes3.source.json` there.
+fn cmd_cgmes24(files: &[PathBuf], out: Option<&std::path::Path>, zip: bool, keep_source: bool) {
     let texts: Vec<(String, String)> = files
         .iter()
         .map(|f| {
@@ -318,6 +316,23 @@ fn cmd_cgmes24(files: &[PathBuf], out: Option<&std::path::Path>, zip: bool) {
     for note in &model.notes {
         eprintln!("note: {note}");
     }
+    let write_kept = || {
+        if !keep_source {
+            return;
+        }
+        if model.source.is_empty() {
+            eprintln!("note: no values are kept, as none were left out");
+            return;
+        }
+        let path = dir.join("cgmes3.source.json");
+        let names = files.iter().filter_map(|f| f.file_name());
+        let names: Vec<_> = names.map(|n| n.to_string_lossy()).collect();
+        or_die(
+            std::fs::write(&path, model.source.to_json(&names.join(", "))),
+            &format!("error writing {}", path.display()),
+        );
+        println!("{}", path.display());
+    };
     if zip {
         let path = dir.join("cgmes3.zip");
         or_die(
@@ -325,6 +340,7 @@ fn cmd_cgmes24(files: &[PathBuf], out: Option<&std::path::Path>, zip: bool) {
             &format!("error writing {}", path.display()),
         );
         println!("{}", path.display());
+        write_kept();
         return;
     }
     let sources: Vec<PathBuf> = files.iter().filter_map(|f| f.canonicalize().ok()).collect();
@@ -346,6 +362,7 @@ fn cmd_cgmes24(files: &[PathBuf], out: Option<&std::path::Path>, zip: bool) {
         );
         println!("{}", path.display());
     }
+    write_kept();
 }
 
 /// `files` as `(name, text)` in a deflated zip at `path`.

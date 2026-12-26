@@ -62,7 +62,8 @@ use crate::grid::{
     machine_values, percent, phase_changer, phase_table, positive, ratings, ratio_changer,
     shunt_sections, tap_table, terminal, transformer_end, voltage_control,
 };
-use crate::{Converted, Options, SourceData};
+use crate::source::{Fields, Report, Value, named};
+use crate::{Converted, Options, SourceRecord};
 
 /// The reactance, per unit, given to a transformer that has no impedance: no
 /// solver takes none.
@@ -331,6 +332,22 @@ impl Keys {
     }
 }
 
+/// `text` under `name`.
+fn text(name: &str, text: &str) -> (String, Value) {
+    (name.to_string(), Value::Text(text.to_string()))
+}
+
+/// Those of `row` that `keep` accepts by their name.
+fn only(row: &Fields, keep: impl Fn(&str) -> bool) -> Fields {
+    row.iter().filter(|(name, _)| keep(name)).cloned().collect()
+}
+
+/// Whether a switched shunt's column `name` is of its blocks: `n1`, `b1`, `s1`.
+fn of_block(name: &str) -> bool {
+    let number = name.strip_prefix(['n', 'b', 's']);
+    number.is_some_and(|n| n.len() == 1 && n.as_bytes()[0].is_ascii_digit())
+}
+
 /// A branch or a switch between two buses, resolved.
 struct Link {
     from: usize,
@@ -362,7 +379,8 @@ struct Wound {
 pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, PsseError> {
     let n = case.buses.len();
     let base_mva = case.base_mva;
-    let mut notes: Vec<String> = Vec::new();
+    let mut report = Report::of("psse");
+    (report.source.values).extend(named(["sbase", "rev"], [base_mva, case.version as f64]));
     let mut keys = Keys::default();
 
     // --- Buses ---
@@ -399,17 +417,12 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
         .iter()
         .map(|b| if b.base_kv > 0.0 { b.base_kv } else { 1.0 })
         .collect();
-    let mut note = |count: usize, text: &str| {
-        if count > 0 {
-            notes.push(format!("{count} {text}"));
-        }
-    };
-    note(
+    report.note(
         case.buses.iter().filter(|b| !positive(b.base_kv)).count(),
         "bus(es) without a base voltage given 1 kV; their per-unit values are kept",
     );
     let isolated: Vec<bool> = case.buses.iter().map(|b| b.kind == 4).collect();
-    note(
+    report.note(
         isolated.iter().filter(|&&i| i).count(),
         "isolated bus(es) kept, with their equipment disconnected and their branches \
          switched out",
@@ -431,11 +444,27 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
             name
         }
     };
-    let mut to_itself = 0;
+    let mut to_itself = Vec::new();
     for (row, br) in case.branches.iter().enumerate() {
         let (from, to) = (find("branch", br.from)?, find("branch", br.to)?);
         if from == to {
-            to_itself += 1;
+            let key = format!("{}-{} {}", br.from, br.to, br.id);
+            let mut fields = named(
+                ["ibus", "jbus", "rpu", "xpu", "bpu", "stat"],
+                [
+                    br.from as f64,
+                    br.to as f64,
+                    br.r,
+                    br.x,
+                    br.b,
+                    f64::from(u8::from(br.on)),
+                ],
+            );
+            fields.extend([text("ckt", &br.id), text("name", &br.name)]);
+            fields.extend(named(["rate1", "rate2", "rate3"], br.rates));
+            let [[gi, bi], [gj, bj]] = br.end_shunts;
+            fields.extend(named(["gi", "bi", "gj", "bj"], [gi, bi, gj, bj]));
+            to_itself.push(SourceRecord::new("acline", key, fields));
             continue;
         }
         // Before version 35 a switch was a branch next to no impedance, whose
@@ -464,7 +493,19 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
         let section = "system switching device";
         let (from, to) = (find(section, sw.from)?, find(section, sw.to)?);
         if from == to {
-            to_itself += 1;
+            let key = format!("{}-{} {}", sw.from, sw.to, sw.id);
+            let mut fields = named(
+                ["ibus", "jbus", "stat", "nstat", "stype"],
+                [
+                    sw.from as f64,
+                    sw.to as f64,
+                    f64::from(u8::from(sw.closed)),
+                    f64::from(u8::from(sw.normally_closed)),
+                    sw.kind as f64,
+                ],
+            );
+            fields.extend([text("ckt", &sw.id), text("name", &sw.name)]);
+            to_itself.push(SourceRecord::new("sysswd", key, fields));
             continue;
         }
         if kv[from] != kv[to] {
@@ -531,7 +572,7 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
             name,
         });
     }
-    note(to_itself, "branch(es) from a bus to itself left out");
+    report.lose(to_itself, "branch(es) from a bus to itself left out");
 
     // --- Substations ---
     let mut groups = UnionFind::new(n);
@@ -582,7 +623,7 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
             )
         })
     };
-    notes.push(format!(
+    report.notes.push(format!(
         "{n} buses in {} substations, {}",
         (0..n).filter(|&i| group[i] == i).count(),
         match (case.substations.is_empty(), options.name_grouping) {
@@ -621,21 +662,24 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
             .map_or_else(|| format!("Area {area}"), |name| name.to_string())
     };
     let layout = Layout::build(&mut b, stem, &buses, &group, station_of, area_name);
-    let mut note = |count: usize, text: &str| {
-        if count > 0 {
-            notes.push(format!("{count} {text}"));
-        }
-    };
-    note(
+    report.note(
         layout.own_limits.0,
         "voltage level(s) whose buses differ in their voltage limits: written as VoltageLimits \
          on the buses",
     );
-    note(
-        case.buses
-            .iter()
-            .filter(|b| (0..2).any(|k| b.emergency[k].is_some() && b.emergency[k] != b.normal[k]))
-            .count(),
+    let node = |i: usize| [&layout.node[i], &layout.tnode[i]];
+    report.lose(
+        (0..n)
+            .map(|i| (i, &case.buses[i]))
+            .filter(|(_, b)| {
+                (0..2).any(|k| b.emergency[k].is_some() && b.emergency[k] != b.normal[k])
+            })
+            .map(|(i, b)| {
+                let given = ["evhi", "evlo"].into_iter().zip(b.emergency);
+                let fields = given.filter_map(|(name, v)| Some((name.into(), Value::Number(v?))));
+                SourceRecord::new("bus", b.number, fields.collect()).at(node(i))
+            })
+            .collect(),
         "bus(es) with emergency voltage limits that differ from the normal ones: not converted",
     );
 
@@ -719,6 +763,8 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
 
     // What joins two buses and where: for the areas' tie flows.
     let mut ties: Vec<[(usize, String); 2]> = Vec::new();
+    // The owners' shares of whatever has several.
+    let mut shares: Vec<SourceRecord> = Vec::new();
     let mut inside: BTreeMap<usize, usize> = BTreeMap::new();
     let (mut switches, mut compensators, mut equivalents) = (0, 0, 0);
     let (mut uneven, mut no_ratio, mut charged) = (0, 0, 0);
@@ -728,6 +774,11 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
             LinkKind::Line(row) | LinkKind::Switch(_, _, Some(row)) => Some(&case.branches[row]),
             LinkKind::Switch(..) => None,
         };
+        if let Some(row) = row.filter(|r| !r.owners.is_empty()) {
+            let key = format!("{}-{} {}", row.from, row.to, row.id);
+            let record = SourceRecord::new("acline", key, row.owners.clone());
+            shares.push(record.at([b.id(&l.key)]));
+        }
         let description = row.map(|r| format!("PSS/E branch {}-{} {}", r.from, r.to, r.id));
         // The shunts at the ends, which a line can only hold if they are equal.
         let mut at_ends = row.map_or([[0.0; 2]; 2], |r| r.end_shunts);
@@ -849,42 +900,57 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
         }
         ties.push(terminals);
     }
-    note(
+    report.note(
         switches,
         "branch(es) without impedance, or switching device(s), written as retained switches",
     );
-    note(
+    report.note(
         compensators,
         "branch(es) with a negative reactance written as SeriesCompensators",
     );
-    note(
+    report.note(
         equivalents,
         "branch(es) with a negative resistance written as EquivalentBranches",
     );
-    note(
+    report.note(
         no_ratio,
         "branch(es) between two base voltages written as transformers of the nominal ratio",
     );
-    note(
+    report.note(
         charged,
         "of these with line charging, kept though CGMES expects a transformer's b to be inductive",
     );
-    note(
+    report.note(
         uneven,
         "branch(es) whose shunts at the two ends differ: written as shunts at the buses",
     );
     for (root, count) in &inside {
-        note(
+        report.note(
             *count,
             &format!("line(s) inside substation {}", station_of(*root)),
         );
     }
 
     // --- Transformers ---
-    let (mut odd, mut none, mut corrected, mut without_table) = (0, 0, 0, 0);
-    let (mut lost_control, mut moved) = (0, 0);
+    let (mut odd, mut none, mut corrected) = (0, 0, 0);
+    let (mut lost_control, mut moved) = (Vec::new(), Vec::new());
+    let mut without_table = Vec::new();
     for (t, w) in case.transformers.iter().zip(&wound) {
         let of = (w.key.as_str(), w.name.as_str());
+        let row = {
+            let buses: Vec<String> = w.at.iter().map(|&i| numbers[i].to_string()).collect();
+            format!("{} {}", buses.join("-"), t.id)
+        };
+        let own = b.id(&w.key);
+        // Columns of winding `k`, whose names end in its number.
+        let of_winding = |k: usize, names: &[&str], values: &[f64]| {
+            let fields = names.iter().zip(values);
+            let fields = fields.map(|(name, v)| (format!("{name}{}", k + 1), Value::Number(*v)));
+            SourceRecord::new("transformer", &row, fields.collect())
+        };
+        if !t.owners.is_empty() {
+            shares.push(SourceRecord::new("transformer", &row, t.owners.clone()).at([&own]));
+        }
         let bus_kv: Vec<f64> = w.at.iter().map(|&i| kv[i]).collect();
         let mut normal = normalise(t, &bus_kv, base_mva);
         for z in &mut normal.z {
@@ -903,7 +969,10 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
                     .filter(|table| !table.is_empty());
                 match table {
                     Some(_) => corrected += 1,
-                    None => without_table += 1,
+                    None => {
+                        let record = of_winding(k, &["tab"], &[w.table as f64]);
+                        without_table.push(record.at([&own]));
+                    }
                 }
                 table
             })
@@ -1050,7 +1119,12 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
             }
             if let Some((steps, step)) = angle_steps(winding) {
                 let given = (winding.range[0] - winding.range[1]) / (winding.positions - 1) as f64;
-                moved += usize::from((step - given).abs() > 1e-9);
+                if (step - given).abs() > 1e-9 {
+                    let [high, low] = winding.range;
+                    let steps = [high, low, winding.positions as f64];
+                    let record = of_winding(k, &["rma", "rmi", "ntp"], &steps);
+                    moved.push(record.at([&own, &end]));
+                }
                 let controlled = enabled && control.is_some();
                 let id = if let Some(table) = tables[k].filter(|table| of_angle(winding, table)) {
                     let key = format!("{key}:shift table");
@@ -1088,7 +1162,24 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
                 (Some(changer), Some((_, control))) => {
                     b.link(changer, "TapChanger.TapChangerControl", control);
                 }
-                _ => lost_control += usize::from(winding.control != 0),
+                _ if winding.control != 0 => {
+                    let ([high, low], [most, least]) = (winding.range, winding.band);
+                    let record = of_winding(
+                        k,
+                        &["cod", "cont", "rma", "rmi", "vma", "vmi", "ntp"],
+                        &[
+                            winding.control as f64,
+                            winding.controlled as f64,
+                            high,
+                            low,
+                            most,
+                            least,
+                            winding.positions as f64,
+                        ],
+                    );
+                    lost_control.push(record.at([&own, &end]));
+                }
+                _ => {}
             }
         }
         for (k, terminal) in terminals.iter().enumerate() {
@@ -1100,46 +1191,41 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
             ties.push([(w.at[0], one.clone()), (w.at[1], two.clone())]);
         }
     }
-    note(
+    report.note(
         none,
         "transformer winding(s) without impedance given a reactance of 0.00001 pu",
     );
-    note(
+    report.note(
         odd,
         "transformer(s) with a negative resistance or a reactance not above zero, in the star of \
          three windings or in the file itself, kept so",
     );
-    note(
+    report.note(
         corrected,
         "transformer winding(s) with an impedance correction table: the impedance is that of the \
          present tap, and the steps of a tap changer have their own",
     );
-    note(
+    report.lose(
         without_table,
         "transformer winding(s) naming an impedance correction table the file does not have: \
          the impedance is the uncorrected one",
     );
-    note(
+    report.lose(
         moved,
         "phase shifter(s) whose steps are fitted to the present angle",
     );
-    note(
+    report.lose(
         lost_control,
         "transformer winding(s) whose tap control is not converted: it is of a DC line, or \
          names no bus or range",
     );
     if second || third {
-        notes.push(
+        report.notes.push(
             "the second and third ratings written as temporary limits of 15 and 5 minutes; the \
              file gives no durations"
                 .into(),
         );
     }
-    let mut note = |count: usize, text: &str| {
-        if count > 0 {
-            notes.push(format!("{count} {text}"));
-        }
-    };
 
     // --- Machines ---
     let swing: Vec<bool> = case.buses.iter().map(|b| b.kind == 3).collect();
@@ -1150,10 +1236,18 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
         at.push(i);
         machine_on.push(m.on && !isolated[i]);
     }
+    let machine_keys: Vec<String> = (case.machines.iter())
+        .map(|m| keys.get(format!("machine:{}:{}", m.bus, m.id)))
+        .collect();
+    let machine_ids: Vec<String> = machine_keys.iter().map(|key| b.id(key)).collect();
+    let of_machine = |k: usize, fields| {
+        let m = &case.machines[k];
+        SourceRecord::new("generator", format!("{} {}", m.bus, m.id), fields).at([&machine_ids[k]])
+    };
     // The bus each machine holds the voltage of, and the control doing it.
     let mut control: BTreeMap<usize, (String, f64)> = BTreeMap::new();
     let mut holds: Vec<Option<usize>> = vec![None; case.machines.len()];
-    let (mut conflicts, mut remote) = (0, 0);
+    let (mut conflicts, mut remote) = (Vec::new(), 0);
     for (k, m) in case.machines.iter().enumerate() {
         if !matches!(case.buses[at[k]].kind, 2 | 3) {
             continue;
@@ -1168,7 +1262,9 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
         }
         remote += usize::from(of != at[k]);
         if let Some((_, vs)) = control.get(&of) {
-            conflicts += usize::from(*vs != m.vs);
+            if *vs != m.vs {
+                conflicts.push(of_machine(k, named(["vs"], [m.vs])));
+            }
             continue;
         }
         let id = voltage_control(
@@ -1180,13 +1276,13 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
         );
         control.insert(of, (id, m.vs));
     }
-    note(remote, "machine(s) holding the voltage of another bus");
-    note(
+    report.note(remote, "machine(s) holding the voltage of another bus");
+    report.lose(
         conflicts,
         "machine(s) hold a bus's voltage together with another of a different set point; the \
          first one's is used",
     );
-    note(
+    report.note(
         (0..n)
             .filter(|&i| matches!(case.buses[i].kind, 2 | 3))
             .filter(|&i| !at.iter().zip(&machine_on).any(|(&at, &on)| on && at == i))
@@ -1197,10 +1293,14 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
     for &i in &at {
         *on_bus.entry(i).or_default() += 1;
     }
-    let (mut unlimited, mut raised, mut step_up, mut short_circuit) = (0, 0, 0, 0);
+    let (mut unlimited, mut raised, mut step_up, mut short_circuit) =
+        (0, Vec::new(), Vec::new(), 0);
     for (k, m) in case.machines.iter().enumerate() {
         let (i, on) = (at[k], machine_on[k]);
-        let key = keys.get(format!("machine:{}:{}", m.bus, m.id));
+        let key = machine_keys[k].clone();
+        if !m.owners.is_empty() {
+            shares.push(of_machine(k, m.owners.clone()));
+        }
         let name = format!("{} G{}", names[i], m.id);
         let mbase = if m.mbase > 0.0 { m.mbase } else { base_mva };
         unlimited += usize::from(m.pt >= NO_LIMIT || m.pb <= -NO_LIMIT);
@@ -1228,7 +1328,7 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
         let rated = mbase.max(pmax);
         let mut description = format!("PSS/E machine {} {}", m.bus, m.id);
         if rated > mbase {
-            raised += 1;
+            raised.push(of_machine(k, named(["mbase"], [m.mbase])));
             // Dynamic data are per unit of this.
             description.push_str(&format!(", MBASE {mbase} MVA"));
         }
@@ -1260,7 +1360,10 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
         sv.status.push((sm.clone(), on));
         let now = |v: f64| if on { v } else { 0.0 };
         sv.flow.push((t, now(-m.pg), now(-m.qg)));
-        step_up += usize::from(m.xtran != [0.0; 2]);
+        if m.xtran != [0.0; 2] {
+            let [rt, xt] = m.xtran;
+            step_up.push(of_machine(k, named(["rt", "xt", "gtap"], [rt, xt, m.gtap])));
+        }
         // The machine is at its bus, so what is between them is its own too.
         let source = (m.source.filter(|_| positive(mbase)))
             .map(|[r, x]| [r + m.xtran[0], x + m.xtran[1]])
@@ -1276,34 +1379,34 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
             b.num(&sm, "SynchronousMachine.r", r * kv[i] * kv[i] / mbase);
         }
     }
-    note(
+    report.note(
         unlimited,
         "machine(s) with an active power limit of 9999 MW or beyond, which is none: 0 and MBASE \
          are used, or the output beyond them",
     );
-    note(
+    report.lose(
         raised,
         "machine(s) with an MBASE below their highest active power rated at that",
     );
-    note(
+    report.lose(
         step_up,
         "machine(s) with a step-up transformer of their own (XTRAN), which the power flow does \
          not have: only added to the source impedance, where there is one",
     );
-    note(
+    report.note(
         short_circuit,
         "machine(s) with a source impedance, written as the subtransient one: the file does not \
          say whether it is, and has no data of the negative and the zero sequence, which a \
          validation misses",
     );
-    note(
+    report.note(
         case.machines.iter().filter(|m| m.wmod == 0).count(),
         "machine(s) written as thermal: the file does not say what drives them",
     );
 
     // --- Loads ---
     let mut responses: HashMap<String, String> = HashMap::new();
-    let (mut injections, mut following, mut lost_shares, mut generation) = (0, 0, 0, 0);
+    let (mut injections, mut following, mut lost_shares, mut generation) = (0, 0, Vec::new(), 0);
     for l in &case.loads {
         let i = find("load", l.bus)?;
         let on = l.on && !isolated[i];
@@ -1334,7 +1437,13 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
                     });
                     b.link(&id, "EnergyConsumer.LoadResponse", response);
                 }
-                _ => lost_shares += 1,
+                _ => {
+                    let ([pl, ql], [ip, iq], [yp, yq]) = (l.power, l.current, l.admittance);
+                    let names = ["pl", "ql", "ip", "iq", "yp", "yq"];
+                    let fields = named(names, [pl, ql, ip, iq, yp, yq]);
+                    let record = SourceRecord::new("load", format!("{} {}", l.bus, l.id), fields);
+                    lost_shares.push(record.at([&id]));
+                }
             }
         }
         let (cn, tn) = (&layout.node[i], &layout.tnode[i]);
@@ -1355,22 +1464,22 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
             sv.flow.push(if on { (t, p, q) } else { (t, 0.0, 0.0) });
         }
     }
-    note(
+    report.note(
         generation,
         "load(s) with distributed generation, written as an injection beside the load",
     );
-    note(
+    report.note(
         injections,
         "load(s) with a negative P or Q written as EquivalentInjections, as CGMES has no negative \
          loads",
     );
-    note(
+    report.note(
         following,
         "load(s) with constant current or admittance parts: their P and Q are the sum at 1 pu, \
          with the shares in a LoadResponseCharacteristic. A power flow that takes loads as \
          constant differs from PSS/E's",
     );
-    note(
+    report.lose(
         lost_shares,
         "load(s) with constant current or admittance parts written as constant power: they are \
          negative or cancel out",
@@ -1385,12 +1494,18 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
         let on = s.on && !isolated[i];
         shunt_at(&mut b, &mut sv, (&key, &name), i, y, on);
     }
-    let (mut between_steps, mut other_control, mut any_order) = (0, 0, 0);
+    let (mut between_steps, mut other_control, mut any_order) =
+        (Vec::new(), Vec::new(), Vec::new());
     for s in &case.switched_shunts {
         let i = find("switched shunt", s.bus)?;
         let on = s.on && !isolated[i];
         let key = keys.get(format!("switched shunt:{}:{}", s.bus, s.id));
         let name = format!("{} switched shunt {}", names[i], s.id);
+        let own = b.id(&key);
+        let row = |keep: &dyn Fn(&str) -> bool| {
+            let row = format!("{} {}", s.bus, s.id);
+            SourceRecord::new("swshunt", row, only(&s.row, keep)).at([&own])
+        };
         let steps = shunt_steps(&s.blocks);
         let close = |a: f64| (a - s.initial).abs() <= 1e-3 * s.initial.abs().max(1.0);
         let siemens = |mvar: f64| mvar / (kv[i] * kv[i]);
@@ -1432,15 +1547,20 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
                 (id, sections)
             }
             None => {
-                between_steps += 1;
+                between_steps.push(row(&of_block));
                 let each = (0.0, siemens(s.initial));
                 let id = linear_shunt(&mut b, &key, &name, layout.vl(i), kv[i], each, 1, 1);
                 (id, 1)
             }
         };
-        any_order += usize::from(s.any_order && s.blocks.len() > 1);
+        if s.any_order && s.blocks.len() > 1 {
+            any_order.push(row(&|name| name == "adjm"));
+        }
         if !matches!(s.mode, 0..=2) {
-            other_control += 1;
+            let control = [
+                "modsw", "vswhi", "vswlo", "swreg", "nreg", "rmpct", "rmidnt",
+            ];
+            other_control.push(row(&|name| control.contains(&name)));
         }
         if matches!(s.mode, 1 | 2) {
             let of = match s.controlled {
@@ -1469,39 +1589,46 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
         let v2 = if on { case.buses[i].vm.powi(2) } else { 0.0 };
         sv.flow.push((t, 0.0, -s.initial * v2));
     }
-    note(
+    report.lose(
         between_steps,
         "switched shunt(s) whose present susceptance is none of their steps written as fixed \
          shunts of it, without the steps",
     );
-    note(
+    report.lose(
         any_order,
         "switched shunt(s) whose blocks switch in any combination (ADJM): written as switching \
          in order",
     );
-    note(
+    report.lose(
         other_control,
         "switched shunt(s) controlling something other than a voltage: the control is not \
          converted",
     );
 
     // --- FACTS devices ---
-    let (mut series, mut unplaced, mut unlike, mut compensators) = (0, 0, 0, 0);
+    let (mut series, mut unplaced) = (Vec::new(), Vec::new());
+    let (mut unlike, mut compensators) = (Vec::new(), 0);
     // Those in service first: a control they share has their set point.
     let mut facts: Vec<_> = case.facts.iter().collect();
     facts.sort_by_key(|f| f.mode == 0);
     for f in facts {
+        let record = |fields| SourceRecord::new("facts", &f.name, fields);
         let Some(&i) = index.get(&f.bus) else {
-            unplaced += 1;
+            unplaced.push(record(f.row.clone()));
             continue;
         };
-        series += usize::from(f.to != 0);
         if !positive(f.shunt) {
+            if f.to != 0 {
+                series.push(record(f.row.clone()));
+            }
             continue;
         }
         compensators += 1;
         let on = f.mode != 0 && !isolated[i];
         let key = keys.get(format!("FACTS:{}:{}", f.bus, f.name));
+        if f.to != 0 {
+            series.push(record(f.row.clone()).at([b.id(&key)]));
+        }
         let name = format!("{} {}", names[i], f.name);
         // Another bus only if no machine is there to hold its voltage.
         let of = (index.get(&f.controlled).copied())
@@ -1525,7 +1652,9 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
             );
             (id, f.vset)
         });
-        unlike += usize::from(on && *vset != f.vset);
+        if on && *vset != f.vset {
+            unlike.push(record(named(["vset"], [f.vset])).at([&id]));
+        }
         b.link(&id, "RegulatingCondEq.RegulatingControl", rc);
         b.flag(&id, "RegulatingCondEq.controlEnabled", on);
         let (cn, tn) = (&layout.node[i], &layout.tnode[i]);
@@ -1533,29 +1662,32 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
         sv.status.push((id, on));
         sv.flow.push((t, 0.0, 0.0));
     }
-    note(
+    report.note(
         compensators,
         "FACTS device(s) with a shunt part written as StaticVarCompensators: the file does not \
          have their reactive power, and it is written as 0",
     );
-    note(
+    report.lose(
         unlike,
         "of these hold a voltage together with another device of a different set point, which is \
          used",
     );
-    note(
+    report.lose(
         series,
         "FACTS device(s) with a series part, which CGMES has no place for: not converted",
     );
 
     // --- Induction machines ---
-    let (mut motors, mut unknown) = (0, 0);
+    let (mut motors, mut unknown) = (Vec::new(), 0);
     for m in &case.induction {
         let Some(&i) = index.get(&m.bus) else {
-            unplaced += 1;
+            unplaced.push(SourceRecord::new(
+                "indmach",
+                format!("{} {}", m.bus, m.id),
+                m.row.clone(),
+            ));
             continue;
         };
-        motors += 1;
         let on = m.on && !isolated[i];
         let key = keys.get(format!("induction machine:{}:{}", m.bus, m.id));
         let name = format!("{} induction machine {}", names[i], m.id);
@@ -1569,6 +1701,8 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
         unknown += usize::from(drawn.is_none());
         let [p, q] = drawn.unwrap_or([m.set, 0.0]);
         let id = b.add("AsynchronousMachine", &key, &name);
+        let row = format!("{} {}", m.bus, m.id);
+        motors.push(SourceRecord::new("indmach", row, m.row.clone()).at([&id]));
         b.link(&id, "Equipment.EquipmentContainer", layout.vl(i));
         b.flag(&id, "Equipment.inService", true);
         b.num(&id, "RotatingMachine.ratedU", rated);
@@ -1591,18 +1725,18 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
         sv.status.push((id, on));
         sv.flow.push(if on { (t, p, q) } else { (t, 0.0, 0.0) });
     }
-    note(
+    report.lose(
         motors,
         "induction machine(s) with their power at the stored voltage, computed from their \
          equivalent circuit without saturation, taken as per unit of MBASE, which is written as \
          their rated apparent power",
     );
-    note(
+    report.note(
         unknown,
         "of these without a circuit, or unable to give their set power: that is their P, and \
          their Q is unknown and written as 0",
     );
-    note(
+    report.lose(
         unplaced,
         "FACTS device(s) or induction machine(s) at no bus of the file left out",
     );
@@ -1622,48 +1756,64 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
         behind: Vec::new(),
     };
     let mut told = Told::default();
+    // The rows of each line left out.
+    let mut left_out: Vec<&[SourceRecord]> = Vec::new();
     for d in &case.dc_lines {
         find("two-terminal DC", d.rectifier.bus)?;
         find("two-terminal DC", d.inverter.bus)?;
         let key = keys.get(format!("dc:{}", d.name));
+        let before = told.left_out;
         dc::two_terminal(&mut b, &mut sv, &mut ac, key, d, &mut told);
+        if told.left_out > before {
+            left_out.push(&d.rows);
+        }
     }
     for d in &case.vsc_lines {
         for c in &d.converters {
             find("VSC DC line", c.bus)?;
         }
         let key = keys.get(format!("vsc:{}", d.name));
+        let before = told.left_out;
         dc::vsc(&mut b, &mut sv, &mut ac, key, d, &mut told);
+        if told.left_out > before {
+            left_out.push(&d.rows);
+        }
     }
     for d in &case.multi_terminals {
         let key = keys.get(format!("multi-terminal:{}", d.name));
+        let before = told.left_out;
         dc::multi_terminal(&mut b, &mut sv, &mut ac, key, d, &mut told);
+        if told.left_out > before {
+            left_out.push(&d.rows);
+        }
     }
     let behind = ac.behind;
-    note(
+    report.note(
         told.lines,
         "DC line(s) with a state computed from their settings and the stored AC voltages: \
          the file has none",
     );
-    note(
+    report.note(
         told.off,
         "of these blocked or without a set point: written out of service",
     );
-    note(
+    report.note(
         told.without_q,
         "voltage source converter(s) holding an AC voltage: the file does not have their \
          reactive power, and the SV leaves their flow out",
     );
-    note(
+    report.note(
         told.factors,
         "voltage source converter(s) with a power factor: a positive one is read as feeding \
          reactive power into the AC network",
     );
-    note(
+    // A line has several rows, and is one line.
+    report.note(
         told.left_out,
         "DC line(s) left out: no converter holds the DC voltage, one is at no bus of the file, \
          or one is between two DC buses",
     );
+    (report.source.records).extend(left_out.into_iter().flatten().cloned());
 
     // --- Areas and their interchange ---
     let used: HashSet<i64> = case.buses.iter().map(|b| b.area).collect();
@@ -1703,7 +1853,7 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
                 b.flag(&id, "TieFlow.positiveFlowIn", true);
             }
         }
-        note(
+        report.note(
             wound
                 .iter()
                 .filter(|w| w.at.len() == 3 && w.at.iter().any(|&i| area(i) != area(w.at[0])))
@@ -1743,31 +1893,47 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
     let mut references = swing.clone();
     references.resize(numbers.len(), false);
     let (extra, without) = islands(&mut b, &numbers, &tnodes, joins, &isolated, &references);
-    note(
+    report.note(
         extra,
         "swing bus(es) share an island with another; the island's angle reference is its first",
     );
-    note(without, "island(s) without a swing bus: no angle reference");
+    report.note(without, "island(s) without a swing bus: no angle reference");
 
     if case.buses.iter().all(|b| b.vm == 1.0 && b.va == 0.0) {
-        notes.push("the SV is a flat start (every VM 1, every VA 0), not a solved state".into());
+        report
+            .notes
+            .push("the SV is a flat start (every VM 1, every VA 0), not a solved state".into());
     }
     sv.write(&mut b);
 
     // --- What is left out ---
-    let mut note = |count: usize, text: &str| {
-        if count > 0 {
-            notes.push(format!("{count} {text}"));
-        }
-    };
-    note(
-        case.substations.iter().map(|s| s.nodes + s.switches).sum(),
+    let inside = case.substations.iter().flat_map(|s| &s.inside);
+    report.lose(
+        inside
+            .map(|(bus, record)| match index.get(bus) {
+                Some(&i) => record.clone().at(node(i)),
+                None => record.clone(),
+            })
+            .collect(),
         "node(s) and switching device(s) inside substations not converted: each bus is one busbar",
     );
-    for (what, count) in &case.unread {
-        note(*count, &format!("{what} not converted"));
+    report.lose(shares, "set(s) of owners' shares not converted");
+    let places = case.substations.iter().filter_map(|s| {
+        let fields = named(["lati", "long"], s.place?);
+        let of = s.buses.first().map(|bus| layout.substation(index[bus]));
+        Some(SourceRecord::new("sub", s.number, fields).at(of))
+    });
+    let places: Vec<SourceRecord> = places.collect();
+    let (tables, others): (Vec<_>, Vec<_>) =
+        (case.unread.iter()).partition(|(what, _)| what.starts_with("row(s) of tables"));
+    for (what, rows) in others {
+        report.lose(rows.clone(), &format!("{what} not converted"));
     }
-    note(
+    report.lose(places, "place(s) of substations not converted");
+    for (what, rows) in tables {
+        report.lose(rows.clone(), &format!("{what} not converted"));
+    }
+    report.note(
         keys.twice,
         "object(s) with the identifier of another at the same buses, told apart by their order",
     );
@@ -1790,9 +1956,9 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
         .map_err(|e| PsseError::Unsupported(format!("writing the model: {e}")))?;
     Ok(Converted {
         files,
-        notes,
+        notes: report.notes,
         models,
-        source: SourceData::of("psse"),
+        source: report.source,
     })
 }
 
