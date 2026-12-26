@@ -160,6 +160,38 @@ fn the_options_reach_the_converter() {
 }
 
 #[test]
+fn sequence_data_go_with_their_power_flow_data() {
+    let raw = grids().join("powsybl-psse/IEEE_30_bus.raw");
+    let dir = out("sequence");
+    std::fs::create_dir_all(&dir).unwrap();
+    let case = dir.join("grid.raw");
+    std::fs::copy(&raw, &case).unwrap();
+    let seq = "0 / IC\n1,'1',0,0.2,,,0,0.2,0,0.05\n0 / GENERATOR\n";
+    let run = |files: &[&Path]| {
+        let mut args = vec!["convert", "--out", dir.to_str().unwrap()];
+        args.extend(files.iter().map(|f| f.to_str().unwrap()));
+        cimox(&args)
+    };
+    let earthed = || {
+        let text = std::fs::read_to_string(dir.join("grid_SC.xml")).unwrap_or_default();
+        text.contains("SynchronousMachine.earthing>true")
+    };
+    assert!(run(&[&case]).status.success() && !earthed());
+    // Named, whatever it is called.
+    let other = dir.join("faults.seq");
+    std::fs::write(&other, seq).unwrap();
+    assert!(run(&[&case]).status.success() && !earthed());
+    assert!(run(&[&other, &case]).status.success() && earthed());
+    assert!(!run(&[&other]).status.success());
+    // Beside it, by its name.
+    std::fs::rename(&other, dir.join("grid.seq")).unwrap();
+    let run = run(&[&case]);
+    assert!(run.status.success() && earthed());
+    let said = text(&run.stderr);
+    assert!(said.contains("are those of grid.seq"), "{said}");
+}
+
+#[test]
 fn what_cannot_be_converted_is_refused() {
     let case = grids().join("matpower/case14.m");
     let case = case.to_str().unwrap();

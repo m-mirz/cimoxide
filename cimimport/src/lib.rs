@@ -233,6 +233,10 @@ pub fn convertible(file_name: &str) -> bool {
 pub enum ConvertError {
     /// The file name names no format a converter reads.
     Unknown(String),
+    /// A file that does not add to the other one, or not beside another.
+    Added(String, String),
+    /// A file that adds to another, without the other.
+    Alone(String),
     Matpower(MatpowerError),
     Ucte(UcteError),
     Psse(PsseError),
@@ -246,6 +250,16 @@ impl std::fmt::Display for ConvertError {
                 f,
                 "{name} is no MATPOWER case (.m), UCTE-DEF file (.uct), PSS/E file (.raw) or \
                  PowerFactory file (.dgs)"
+            ),
+            ConvertError::Added(added, to) => write!(
+                f,
+                "{added} cannot be added to {to}: a PSS/E power flow file (.raw) takes one file of \
+                 sequence data (.seq)"
+            ),
+            ConvertError::Alone(name) => write!(
+                f,
+                "{name} is sequence data, which add to a PSS/E power flow file (.raw): name that \
+                 file too"
             ),
             ConvertError::Matpower(e) => write!(f, "{e}"),
             ConvertError::Ucte(e) => write!(f, "{e}"),
@@ -296,8 +310,103 @@ pub fn read(file_name: &str, bytes: &[u8], options: &Options) -> Result<Model, C
     }
 }
 
+/// The files that add to `file_name` and mean nothing without it, of those that
+/// `exist`: PSS/E's sequence data, called as the power flow data are.
+pub fn beside(file_name: &str, exist: impl Fn(&str) -> bool) -> Vec<String> {
+    let Some((whole, _)) = file_name.rsplit_once('.').filter(|_| takes(file_name)) else {
+        return Vec::new();
+    };
+    let names = ["seq", "SEQ"].map(|extension| format!("{whole}.{extension}"));
+    names
+        .into_iter()
+        .find(|name| exist(name))
+        .into_iter()
+        .collect()
+}
+
+/// Whether there are files that add to one of `file_name`'s format.
+fn takes(file_name: &str) -> bool {
+    Format::of(file_name) == Some(Format::Psse)
+}
+
+/// Whether `file_name` names a file that adds to another ([`beside`]).
+pub fn adds(file_name: &str) -> bool {
+    file_name.to_ascii_lowercase().ends_with(".seq")
+}
+
+/// `files` as models to convert: each with the files that add to it, by its
+/// stem, or to the only one that takes any, whatever they are called.
+pub fn gather(files: &[String]) -> Result<Vec<(String, Vec<String>)>, ConvertError> {
+    let (added, files): (Vec<&String>, Vec<&String>) = files.iter().partition(|f| adds(f));
+    let mut out: Vec<(String, Vec<String>)> =
+        files.iter().map(|f| (f.to_string(), Vec::new())).collect();
+    for name in added {
+        let whole = |file: &str| file.rsplit_once('.').map(|(whole, _)| whole.to_lowercase());
+        let of = out
+            .iter()
+            .position(|(file, _)| takes(file) && whole(file) == whole(name))
+            .or_else(|| {
+                let mut those = (0..out.len()).filter(|&i| takes(&out[i].0));
+                those.next().filter(|_| those.next().is_none())
+            });
+        match of {
+            Some(i) => out[i].1.push(name.clone()),
+            None => return Err(ConvertError::Alone(name.clone())),
+        }
+    }
+    Ok(out)
+}
+
+/// As [`read`], with the files `added` that add to it, `(file name, bytes)`
+/// each: a PSS/E case's sequence data. One that does not go with the format, or
+/// a second of a kind, is refused.
+pub fn read_with(
+    file_name: &str,
+    bytes: &[u8],
+    added: &[(&str, &[u8])],
+    options: &Options,
+) -> Result<Model, ConvertError> {
+    let Some((name, sequence)) = added.first() else {
+        return read(file_name, bytes, options);
+    };
+    if !takes(file_name) || !adds(name) || added.len() > 1 {
+        let name = added.last().map_or(*name, |(name, _)| name);
+        return Err(ConvertError::Added(name.into(), file_name.into()));
+    }
+    let model = || {
+        let case = psse::parse::parse(bytes)?;
+        let sequence = psse::sequence::parse(sequence, case.version)
+            .map_err(|e| PsseError::Added(name.to_string(), Box::new(e)))?;
+        psse::map::convert_with(&case, Some(&sequence), stem(file_name), options)
+    };
+    let mut model = model().map_err(ConvertError::Psse)?;
+    let what = "the negative and the zero sequence";
+    (model.notes).insert(0, format!("{what} are those of {}", base_name(name)));
+    Ok(model)
+}
+
+/// As [`convert`], with the files `added` that add to it, as [`read_with`].
+pub fn convert_with(
+    file_name: &str,
+    bytes: &[u8],
+    added: &[(&str, &[u8])],
+    options: &Options,
+) -> Result<Converted, ConvertError> {
+    if added.is_empty() {
+        return convert(file_name, bytes, options);
+    }
+    let model = read_with(file_name, bytes, added, options)?;
+    model
+        .write()
+        .map_err(|e| ConvertError::Psse(PsseError::Unsupported(format!("writing the model: {e}"))))
+}
+
+fn base_name(file_name: &str) -> &str {
+    file_name.rsplit(['/', '\\']).next().unwrap_or(file_name)
+}
+
 /// `case14` for `dir/case14.m`.
 fn stem(file_name: &str) -> &str {
-    let base = file_name.rsplit(['/', '\\']).next().unwrap_or(file_name);
+    let base = base_name(file_name);
     base.rsplit_once('.').map_or(base, |(stem, _)| stem)
 }

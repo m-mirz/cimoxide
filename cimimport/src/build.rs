@@ -212,6 +212,37 @@ impl Builder {
         self.put(id, attr, FieldValue::Resource(value.to_string()));
     }
 
+    /// `value` in the place of what the attribute has.
+    pub fn set_num(&mut self, id: &str, attr: &str, value: f64) {
+        self.clear(id, attr);
+        self.num(id, attr, value);
+    }
+
+    /// As [`set_num`](Self::set_num).
+    pub fn set_flag(&mut self, id: &str, attr: &str, value: bool) {
+        self.clear(id, attr);
+        self.flag(id, attr, value);
+    }
+
+    /// As [`set_num`](Self::set_num), of an enumeration.
+    pub fn set_value(&mut self, id: &str, attr: &str, value: &str) {
+        self.clear(id, attr);
+        self.value(id, attr, value);
+    }
+
+    fn clear(&mut self, id: &str, attr: &str) {
+        let Some(element) = self.ds.entries.get_mut(id) else {
+            return;
+        };
+        let held: Vec<FieldValue> = (element.fields().iter())
+            .filter(|(key, _)| **key == attr)
+            .flat_map(|(_, held)| held.values().map(|v| v.owned()).collect::<Vec<_>>())
+            .collect();
+        for value in held {
+            element.remove_value(attr, &value);
+        }
+    }
+
     /// Leaves out what is of none of the profiles `codes`: the mappers set what
     /// they know, short-circuit data for one, whether or not the model has the
     /// profile for it.

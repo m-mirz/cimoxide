@@ -2,12 +2,15 @@
 //! files, which are version 35 as JSON.
 //!
 //! [`parse`] reads the records as written; [`map`] turns them into a CGMES
-//! model, by the rules its documentation gives.
+//! model, by the rules its documentation gives, and [`sequence`] adds what a
+//! `.seq` file beside it has.
 
 pub mod dc;
 pub mod map;
 pub mod motor;
 pub mod parse;
 mod rawx;
+pub mod sequence;
 
 pub use parse::{Case, PsseError};
+pub use sequence::Sequence;

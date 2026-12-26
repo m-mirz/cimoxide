@@ -33,8 +33,8 @@
 //!   say none. Its source impedance (`ZSORCE`) is short-circuit data. The
 //!   file does not say whether it is the subtransient one, which it is taken
 //!   for. What the short-circuit profile requires for the negative and the zero
-//!   sequence is in another file of PSS/E's (`.seq`), and left out: a value made
-//!   up would give wrong currents. A machine's own step-up transformer (`XTRAN`) is part of that and noted:
+//!   sequence is in another file of PSS/E's (`.seq`, [`super::sequence`]). Without
+//!   it that is left out: a value made up would give wrong currents. A machine's own step-up transformer (`XTRAN`) is part of that and noted:
 //!   PSS/E's power flow has the machine's P, Q and voltage at the bus, and uses
 //!   the transformer for faults and dynamics alone.
 //! - **Distributed generation** in a load's record is an injection of its own.
@@ -55,6 +55,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use super::dc::{self, Ac, Told};
 use super::motor;
 use super::parse::{Case, Correction, PsseError, Transformer, Winding};
+use super::sequence::{
+    self, LineAt, MachineAt, Places, Sections, Sequence, ShuntAt, TransformerAt,
+};
 use crate::build::{Builder, Finished, Header};
 use crate::grid::{
     self, End, Impedance, Layout, Machine, Point, STAR, Steps, SvState, UnionFind, branch_class,
@@ -377,6 +380,17 @@ struct Wound {
 }
 
 pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Model, PsseError> {
+    convert_with(case, None, stem, options)
+}
+
+/// As [`convert`], with the sequence data of the case, if there are any.
+pub fn convert_with(
+    case: &Case,
+    sequence: Option<&Sequence>,
+    stem: &str,
+    options: &Options,
+) -> Result<Model, PsseError> {
+    let mut places = Places::default();
     let n = case.buses.len();
     let base_mva = case.base_mva;
     let mut report = Report::of("psse");
@@ -881,6 +895,14 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Model, Psse
                     *inside.entry(group[l.from]).or_default() += 1;
                 }
             }
+            let at = LineAt {
+                id: eq,
+                class,
+                from: numbers[l.from],
+                terminals: terminals.each_ref().map(|(_, t)| t.clone()),
+                kv: kv[l.from],
+            };
+            places.line(numbers[l.to], &row.id, at);
             terminals
         };
         if let Some(row) = row {
@@ -1036,6 +1058,7 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Model, Psse
         // The magnetising admittance in siemens, at winding 1's bus.
         let to_siemens = base_mva / (bus_kv[0] * bus_kv[0]);
         let y = normal.y.map(|v| v * to_siemens);
+        let mut ends = vec![(String::new(), 0, 0.0); order.len()];
         for (at, &k) in order.iter().enumerate() {
             let end = transformer_end(
                 &mut b,
@@ -1047,6 +1070,7 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Model, Psse
                 rated[k],
                 STAR,
             );
+            ends[k] = (end.clone(), at + 1, now[k]);
             let z_base = now[k] * now[k] / base_mva;
             let values = if order.len() == 3 {
                 let y = if k == 0 { y } else { [0.0; 2] };
@@ -1182,6 +1206,15 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Model, Psse
                 _ => {}
             }
         }
+        let at = TransformerAt {
+            id: own.clone(),
+            buses: w.at.iter().map(|&i| numbers[i]).collect(),
+            ends,
+            base: Some(t.impedance[0][2])
+                .filter(|&v| v > 0.0)
+                .unwrap_or(base_mva),
+        };
+        places.transformer(&t.id, at);
         for (k, terminal) in terminals.iter().enumerate() {
             // Two windings share the ratings of the first.
             let rates = &t.windings[if w.at.len() == 2 { 0 } else { k }].rates;
@@ -1364,6 +1397,14 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Model, Psse
             let [rt, xt] = m.xtran;
             step_up.push(of_machine(k, named(["rt", "xt", "gtap"], [rt, xt, m.gtap])));
         }
+        let place = MachineAt {
+            id: sm.clone(),
+            kv: kv[i],
+            mbase,
+            rated,
+            step_up: m.xtran,
+        };
+        places.machines.insert((m.bus, m.id.clone()), place);
         // The machine is at its bus, so what is between them is its own too.
         let source = (m.source.filter(|_| positive(mbase)))
             .map(|[r, x]| [r + m.xtran[0], x + m.xtran[1]])
@@ -1393,8 +1434,9 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Model, Psse
         "machine(s) with a step-up transformer of their own (XTRAN), which the power flow does \
          not have: only added to the source impedance, where there is one",
     );
+    // Sequence data have the impedances themselves, for every machine.
     report.note(
-        short_circuit,
+        if sequence.is_some() { 0 } else { short_circuit },
         "machine(s) with a source impedance, written as the subtransient one: the file does not \
          say whether it is, and has no data of the negative and the zero sequence, which a \
          validation misses",
@@ -1493,6 +1535,12 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Model, Psse
         let y = [s.g / base_mva, s.b / base_mva];
         let on = s.on && !isolated[i];
         shunt_at(&mut b, &mut sv, (&key, &name), i, y, on);
+        let place = ShuntAt {
+            id: b.id(&key),
+            kv: kv[i],
+            sections: Sections::Alike(1),
+        };
+        places.fixed_shunts.insert((s.bus, s.id.clone()), place);
     }
     let (mut between_steps, mut other_control, mut any_order) =
         (Vec::new(), Vec::new(), Vec::new());
@@ -1516,6 +1564,7 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Model, Psse
             None if close(0.0) && !steps.is_empty() => Some(0),
             None => None,
         };
+        let (mut points, spare) = (Vec::new(), sections.is_none());
         let (id, sections) = match sections {
             Some(sections) if equal_steps(&steps) => {
                 let each = (0.0, siemens(steps[0]));
@@ -1543,6 +1592,7 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Model, Psse
                     b.int(&point, number, k as i64 + 1);
                     b.num(&point, "NonlinearShuntCompensatorPoint.b", siemens(mvar));
                     b.num(&point, "NonlinearShuntCompensatorPoint.g", 0.0);
+                    points.push(point);
                 }
                 (id, sections)
             }
@@ -1553,6 +1603,22 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Model, Psse
                 (id, 1)
             }
         };
+        // With both kinds the sections begin with the last reactor.
+        let mixed = [1.0, -1.0].map(|sign| s.blocks.iter().any(|(_, b)| b * sign > 0.0));
+        let sections_of = if spare || mixed == [true; 2] {
+            Sections::Other
+        } else if points.is_empty() {
+            Sections::Alike(s.blocks.len())
+        } else {
+            let of = |&(n, b): &(i64, f64)| if b == 0.0 { 0 } else { n };
+            Sections::Points(s.blocks.iter().map(of).collect(), points)
+        };
+        let place = ShuntAt {
+            id: id.clone(),
+            kv: kv[i],
+            sections: sections_of,
+        };
+        places.switched_shunts.insert((s.bus, s.id.clone()), place);
         if s.any_order && s.blocks.len() > 1 {
             any_order.push(row(&|name| name == "adjm"));
         }
@@ -1906,6 +1972,10 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Model, Psse
     }
     sv.write(&mut b);
 
+    if let Some(sequence) = sequence {
+        sequence::write(&mut b, &mut report, sequence, &places, base_mva);
+    }
+
     // --- What is left out ---
     let inside = case.substations.iter().flat_map(|s| &s.inside);
     report.lose(
@@ -1946,7 +2016,7 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Model, Psse
     };
     let description = format!("Converted from the PSS/E file {stem}{title} by cimoxide-import");
     let header = Header::new("psse", description, options);
-    let profiles: &[&str] = if short_circuit > 0 {
+    let profiles: &[&str] = if short_circuit > 0 || sequence.is_some() {
         &crate::build::SHORT_CIRCUIT
     } else {
         &crate::build::PROFILES

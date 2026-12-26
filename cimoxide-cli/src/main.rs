@@ -46,7 +46,7 @@ fn usage() -> ! {
     eprintln!("Usage:");
     eprintln!("  cimox import [--json] <xml-files...>");
     eprintln!(
-        "  cimox convert <case.m | file.uct | file.raw | file.rawx | file.dgs ...> [--out <dir/>] [--zip]"
+        "  cimox convert <case.m | file.uct | file.raw [file.seq] | file.rawx | file.dgs ...> [--out <dir/>] [--zip]"
     );
     eprintln!(
         "                [--no-breakers] [--no-name-grouping] [--time <2026-01-01T00:00:00Z>] [--no-source]"
@@ -156,7 +156,10 @@ fn main() {
     }
 
     // MATPOWER, UCTE-DEF, PSS/E and DGS files convert to CGMES, whatever else is asked.
-    let convertible = |p: &PathBuf| cimimport::convertible(&p.to_string_lossy());
+    let convertible = |p: &PathBuf| {
+        let name = p.to_string_lossy();
+        cimimport::convertible(&name) || cimimport::adds(&name)
+    };
     if !input_files.is_empty() && input_files.iter().all(convertible) {
         if to_format.as_deref().is_some_and(|f| f != "cgmes") || profile_str.is_some() {
             eprintln!(
@@ -221,6 +224,8 @@ fn main() {
 /// into `out` (default the current directory), or one `<stem>.zip` there.
 /// With `keep_source` the values the conversion left out go into
 /// `<stem>.source.json` beside them, not into the zip: it is no part of the model.
+/// A PSS/E case's sequence data (`.seq`) go with it where they are named too, or
+/// are beside it by the same name.
 /// The written paths go to stdout, what the conversion decided to stderr.
 fn cmd_import_convert(
     files: &[PathBuf],
@@ -234,11 +239,24 @@ fn cmd_import_convert(
         std::fs::create_dir_all(dir),
         &format!("error creating directory {}", dir.display()),
     );
-    for file in files {
-        let name = file.to_string_lossy();
-        let bytes = or_die(std::fs::read(file), &format!("error reading {name}"));
+    let names: Vec<String> = files.iter().map(|f| f.to_string_lossy().into()).collect();
+    for (name, mut added) in or_die(cimimport::gather(&names), "error") {
+        let file = std::path::Path::new(&name);
+        if added.is_empty() {
+            added = cimimport::beside(&name, |name| std::path::Path::new(name).is_file());
+        }
+        let read = |name: &str| or_die(std::fs::read(name), &format!("error reading {name}"));
+        let bytes = read(&name);
+        let added: Vec<(String, Vec<u8>)> = added
+            .into_iter()
+            .map(|name| (name.clone(), read(&name)))
+            .collect();
+        let added: Vec<(&str, &[u8])> = added
+            .iter()
+            .map(|(n, b)| (n.as_str(), b.as_slice()))
+            .collect();
         let model = or_die(
-            cimimport::convert(&name, &bytes, options),
+            cimimport::convert_with(&name, &bytes, &added, options),
             &format!("error converting {name}"),
         );
         let format = cimimport::Format::of(&name).map_or("", cimimport::Format::name);

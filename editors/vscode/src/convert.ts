@@ -12,6 +12,8 @@ import { messageOf, plural } from "./text";
 
 /** The formats, by extension, as `cimimport::Format` has them; package.json's menu lists them too. */
 const FORMATS = ["m", "uct", "raw", "rawx", "dgs"];
+/** Files that add to a PSS/E one, as `cimimport::adds` has them. */
+const ADDED = ["seq"];
 /** The code of the server's warning that a file is CGMES 2.4.15. */
 const OLD = "cgmes-2.4.15";
 
@@ -26,7 +28,31 @@ interface Done {
   others: number;
 }
 
-const convertible = (uri: Uri) => FORMATS.includes(path.extname(uri.fsPath).slice(1).toLowerCase());
+const extension = (uri: Uri) => path.extname(uri.fsPath).slice(1).toLowerCase();
+const convertible = (uri: Uri) => FORMATS.includes(extension(uri));
+const adds = (uri: Uri) => ADDED.includes(extension(uri));
+
+/** A file to convert, and those that add to it. */
+interface Source {
+  uri: Uri;
+  added: Uri[];
+}
+
+/**
+ * `uris` as models, as `cimimport::gather` does: a file that adds goes with the PSS/E one of its name, or
+ * with the only one. One without any is told of.
+ */
+function gather(uris: Uri[]): Source[] {
+  const sources: Source[] = uris.filter((u) => !adds(u)).map((uri) => ({ uri, added: [] }));
+  const takes = sources.filter((s) => ["raw", "rawx"].includes(extension(s.uri)));
+  const whole = (uri: Uri) => uri.fsPath.slice(0, -path.extname(uri.fsPath).length).toLowerCase();
+  for (const uri of uris.filter(adds)) {
+    const of = takes.find((s) => whole(s.uri) === whole(uri)) ?? (takes.length === 1 ? takes[0] : undefined);
+    if (of) of.added.push(uri);
+    else window.showErrorMessage(`cimoxide: ${path.basename(uri.fsPath)} is sequence data, which add to a PSS/E power flow file (.raw): select that file too.`);
+  }
+  return sources;
+}
 
 /** Where `uri` is converted to: a folder beside it, named after it, or after the folder of its set. */
 function target(uri: Uri): Uri {
@@ -45,7 +71,7 @@ async function pick(): Promise<Uri[]> {
   const picked = await window.showOpenDialog({
     canSelectMany: true,
     defaultUri: active ? Uri.file(path.dirname(active.fsPath)) : workspace.workspaceFolders?.[0]?.uri,
-    filters: { "MATPOWER, UCTE-DEF, PSS/E, PowerFactory DGS": FORMATS },
+    filters: { "MATPOWER, UCTE-DEF, PSS/E, PowerFactory DGS": [...FORMATS, ...ADDED] },
     openLabel: "Convert",
     title: "Convert to CGMES",
   });
@@ -53,11 +79,11 @@ async function pick(): Promise<Uri[]> {
 }
 
 /** Converts `uri`, asking before it replaces files; `undefined` if told not to. */
-async function convert(client: LanguageClient, uri: Uri, out: Uri): Promise<Done | undefined> {
+async function convert(client: LanguageClient, { uri, added }: Source, out: Uri): Promise<Done | undefined> {
   const run = (overwrite: boolean) =>
     window.withProgress(
       { location: ProgressLocation.Notification, title: `Converting ${path.basename(uri.fsPath)} to CGMES…` },
-      () => client.sendRequest<Done>("cimoxide/convert", { uri: uri.toString(), out: out.toString(), overwrite }),
+      () => client.sendRequest<Done>("cimoxide/convert", { uri: uri.toString(), added: added.map((u) => u.toString()), out: out.toString(), overwrite }),
     );
   const done = await run(false);
   if (!done.exist.length) return done;
@@ -75,10 +101,11 @@ async function convertAll(client: LanguageClient | undefined, notes: OutputChann
     return;
   }
   const all: { uri: Uri; out: Uri; done: Done }[] = [];
-  for (const uri of uris) {
+  for (const source of gather(uris)) {
+    const { uri } = source;
     const out = target(uri);
     try {
-      const done = await convert(client, uri, out);
+      const done = await convert(client, source, out);
       if (!done) continue;
       all.push({ uri, out, done });
       notes.appendLine(`${uri.fsPath}, from ${done.from}, to ${out.fsPath}:`);
@@ -113,7 +140,7 @@ export function registerConvert(context: ExtensionContext, client: () => Languag
     // From the Explorer: the file clicked and those selected; from the quick fix, the file's URI as text.
     commands.registerCommand("cimoxide.convert", async (uri?: Uri | string, uris?: Uri[]) => {
       const one = typeof uri === "string" ? Uri.parse(uri) : uri;
-      const selected = uris?.filter(convertible) ?? [];
+      const selected = uris?.filter((u) => convertible(u) || adds(u)) ?? [];
       const files = selected.length ? selected : one ? [one] : await pick();
       if (files.length) await convertAll(client(), notes, files);
     }),
