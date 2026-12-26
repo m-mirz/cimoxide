@@ -33,6 +33,9 @@ use super::sequence::{MachineAt, Places};
 use crate::build::Builder;
 use crate::source::{Fields, Report, SourceRecord, Value, named};
 
+/// The voltage, per unit, above which a stabilizer without a cutoff is cut off.
+const NEVER: f64 = 999.0;
+
 /// The inertia constant, in seconds, of a machine that holds its speed.
 pub const STIFF: f64 = 1e6;
 
@@ -548,12 +551,10 @@ const CONTROLS: &[Control] = &[
             ("IB", Bus),
             ("A1", Num("a1")),
             ("A2", Num("a2")),
-            // The class has more of the filter's coefficients, but does not say
-            // which is which.
-            ("A3", Zero),
-            ("A4", Zero),
-            ("A5", Zero),
-            ("A6", Zero),
+            ("A3", Num("a3")),
+            ("A4", Num("a4")),
+            ("A5", Num("a5")),
+            ("A6", Num("a6")),
             ("T1", Num("t1")),
             ("T2", Num("t2")),
             ("T3", Num("t3")),
@@ -566,16 +567,9 @@ const CONTROLS: &[Control] = &[
             ("VCU", Num("vcu")),
             ("VCL", Num("vcl")),
         ],
-        besides: &[
-            ("a3", "0"),
-            ("a4", "0"),
-            ("a5", "0"),
-            ("a6", "0"),
-            ("a7", "0"),
-            ("a8", "0"),
-            ("kd", "false"),
-            ("tdelay", "0"),
-        ],
+        // By IEC 61970-302 the class's filter is this one, 1 + A5 s + A6 s2 over
+        // (1 + A1 s + A2 s2)(1 + A3 s + A4 s2), with one more denominator.
+        besides: &[("a7", "0"), ("a8", "0"), ("kd", "false"), ("tdelay", "0")],
     },
     Control {
         name: "ST2CUT",
@@ -1005,6 +999,9 @@ fn control_values(
             *v = to(*v);
         }
     };
+    // 0 is no cutoff in PSS/E. In IEC 61970-302 the output is 0 at any voltage
+    // above it, and the class has to have one.
+    set("vcu", &|v| if v == 0.0 { NEVER } else { v });
     if record.model == "ST2CUT" && numbers[2] == 0.0 {
         set("k2", &|_| 0.0);
     }

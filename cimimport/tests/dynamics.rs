@@ -37,7 +37,7 @@ const ROUND: &str = "8 0.03 0.4 0.05 5 1 1.8 1.7 0.3 0.55 0.2 0.15 0.1 0.3";
 const DYR: &str = "/ comment
 1 'GENROU' '1 ' 8 0.03 0.4 0.05 5 1 1.8 1.7 0.3 0.55
    0.2 0.15 0.1 0.3 /
-1 'IEEEST' '1' 3 0 0.06 0.002 0 0 0 0 0.3 0.03 0.4 0.04 5 10 6 0.1 -0.1 0 0 /
+1 'IEEEST' '1' 3 0 0.06 0.002 0.05 0.001 0.04 0.003 0.3 0.03 0.4 0.04 5 10 6 0.1 -0.1 0 0 /
 1 'SEXS' '1' 0.1 10 100 0.05 -4 5 /
 1 'TGOV1' '1' 0.05 0.5 1.05 0.1 2 7 0 /
 1 'GENSAL' '2' 6 0.05 0.06 4 0 1.1 0.7 0.35 0.25 0.12 0.1 0.4 /
@@ -231,14 +231,24 @@ fn controls_are_on_their_machine() {
         ],
     );
 
-    // The washout's two time constants as one and a gain, and the input per unit
-    // of the rating.
+    // The filter's coefficients as they are. The washout's two time constants as
+    // one and a gain, and the input per unit of the rating. No cutoff.
     let pss = only(&model, "Pss1A");
     let on = pss.get_ref("PowerSystemStabilizerDynamics.ExcitationSystemDynamics");
     assert_eq!(on, Some(sexs.mrid()));
     has(
         pss,
         &[
+            ("Pss1A.a1", 0.06),
+            ("Pss1A.a2", 0.002),
+            ("Pss1A.a3", 0.05),
+            ("Pss1A.a4", 0.001),
+            ("Pss1A.a5", 0.04),
+            ("Pss1A.a6", 0.003),
+            ("Pss1A.a7", 0.0),
+            ("Pss1A.a8", 0.0),
+            ("Pss1A.vcu", 999.0),
+            ("Pss1A.vcl", 0.0),
             ("Pss1A.t5", 10.0),
             ("Pss1A.t6", 0.0),
             ("Pss1A.ks", 6.0 * 0.5 * 2.0),
@@ -315,8 +325,8 @@ fn what_cgmes_cannot_say_is_kept() {
         assert_eq!(record.objects, [machine]);
         record.fields.clone()
     };
-    // Coefficients of the filter whose place in the class is not known.
-    let pss = "1 'IEEEST' '3' 1 0 0.01 0.0001 0 0 0.3 0.1 0 0 0 0 5 5 6 0.1 -0.1 0 0 /";
+    // A washout without its lag, which the class's cannot be.
+    let pss = "1 'IEEEST' '3' 1 0 0.01 0.0001 0 0 0.3 0.1 0 0 0 0 5 0 6 0.1 -0.1 0 0 /";
     let fields: HashMap<_, _> = one(&format!("{sexs}{pss}"), "IEEEST").into_iter().collect();
     assert_eq!(fields["A5"], Value::Number(0.3));
     // A model without a class, by the place of its parameters.
