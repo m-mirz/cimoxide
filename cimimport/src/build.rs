@@ -9,7 +9,6 @@
 //! being written as an unknown element.
 
 use cimmodel::base::{ClassDef, TypeRegistry};
-use cimmodel::convert::dataset_to_xml_for_profile;
 use cimmodel::registry::type_registry;
 use cimmodel::{CimDataset, Element, FieldValue};
 use sha1::{Digest, Sha1};
@@ -54,11 +53,11 @@ impl Header {
     }
 }
 
-/// What [`Builder::finish`] writes.
+/// What [`Builder::finish`] gives.
 pub struct Finished {
-    /// `(file name, RDF/XML)`, one per profile.
-    pub files: Vec<(String, String)>,
-    /// The mRIDs of their `FullModel`s.
+    /// The model, with a `FullModel` for each profile.
+    pub ds: CimDataset,
+    /// The mRIDs of these `FullModel`s.
     pub models: Vec<String>,
 }
 
@@ -165,6 +164,10 @@ impl Builder {
             .reg
             .attr(element.class(), attr)
             .unwrap_or_else(|| panic!("{} has no attribute {attr}", element.type_name()));
+        debug_assert!(
+            def.used,
+            "CGMES exchanges the other end of {attr}, and no file would have this one"
+        );
         element.add_field(def.id, value);
     }
 
@@ -209,16 +212,43 @@ impl Builder {
         self.put(id, attr, FieldValue::Resource(value.to_string()));
     }
 
-    /// The model's files, one per profile of `codes` ([`PROFILES`],
-    /// [`SHORT_CIRCUIT`], [`NO_STATE`] or others), each with its header; each depends on
-    /// the one before it (SV on TP, TP on SSH, SSH on EQ), but SC, GL and DL on
-    /// EQ, and is named `<stem>_<profile>.xml`. With them their headers' mRIDs.
-    pub fn finish(
-        mut self,
-        stem: &str,
-        header: &Header,
-        codes: &[&str],
-    ) -> Result<Finished, Box<dyn std::error::Error>> {
+    /// Leaves out what is of none of the profiles `codes`: the mappers set what
+    /// they know, short-circuit data for one, whether or not the model has the
+    /// profile for it.
+    fn keep_only(&mut self, codes: &[&str]) {
+        let within = |origins: &[&str]| origins.iter().any(|o| codes.contains(o));
+        let CimDataset {
+            entries, by_type, ..
+        } = &mut self.ds;
+        entries.retain(|_, e| e.type_name() == "FullModel" || within(e.class().origins));
+        by_type.retain(|_, ids| {
+            ids.retain(|id| entries.contains_key(id));
+            !ids.is_empty()
+        });
+        for element in entries.values_mut() {
+            if element.type_name() == "FullModel" {
+                continue;
+            }
+            let class = element.class();
+            let outside: Vec<(&'static str, FieldValue)> = (element.fields().iter())
+                .filter(|(key, _)| {
+                    let def = self.reg.attr(class, key);
+                    def.is_some_and(|def| !within(def.origins))
+                })
+                .map(|(key, value)| (*key, value.clone()))
+                .collect();
+            for (key, held) in outside {
+                for value in held.values() {
+                    element.remove_value(key, &value.owned());
+                }
+            }
+        }
+    }
+
+    /// The model with its headers, one per profile of `codes` ([`PROFILES`],
+    /// [`SHORT_CIRCUIT`], [`NO_STATE`] or others); each depends on the one
+    /// before it (SV on TP, TP on SSH, SSH on EQ), but SC, GL and DL on EQ.
+    pub fn finish(mut self, header: &Header, codes: &[&str]) -> Finished {
         let profiles = self
             .reg
             .schema("cgmes")
@@ -264,12 +294,11 @@ impl Builder {
             models.push(id.clone());
             previous = Some(id);
         }
-        let mut files = Vec::with_capacity(codes.len());
-        for code in codes {
-            let xml = dataset_to_xml_for_profile(&self.ds, code)?;
-            files.push((format!("{stem}_{code}.xml"), xml));
+        self.keep_only(codes);
+        Finished {
+            ds: self.ds,
+            models,
         }
-        Ok(Finished { files, models })
     }
 }
 

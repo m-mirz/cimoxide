@@ -385,9 +385,9 @@ impl Map<'_> {
             let b = &mut self.b;
             let unit = b.add(class, &key, &name);
             b.link(
-                &unit,
-                "PowerElectronicsUnit.PowerElectronicsConnection",
                 &id,
+                "PowerElectronicsConnection.PowerElectronicsUnit",
+                &unit,
             );
             let vl = &self.places[self.points[end.point].term].vl;
             b.link(&unit, "Equipment.EquipmentContainer", vl);

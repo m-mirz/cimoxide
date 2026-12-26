@@ -36,7 +36,7 @@ use super::parse::{DgsError, File, Object};
 use crate::build::{Builder, Finished, Header};
 use crate::grid::{self, SvState, UnionFind, kv_text, positive, terminal};
 use crate::source::Value;
-use crate::{Converted, Options, SourceData, SourceRecord};
+use crate::{Model, Options, SourceData, SourceRecord};
 
 /// The base of the least impedance a branch gets, per unit of 100 MVA: no solver
 /// takes none.
@@ -918,7 +918,7 @@ impl<'a> Map<'a> {
     }
 }
 
-pub fn convert(file: &File, stem: &str, options: &Options) -> Result<Converted, DgsError> {
+pub fn convert(file: &File, stem: &str, options: &Options) -> Result<Model, DgsError> {
     let mut map = Map::new(file, stem);
     // The grid's, or else what the types are for.
     let frequency = |class: &str| {
@@ -996,12 +996,11 @@ pub fn convert(file: &File, stem: &str, options: &Options) -> Result<Converted, 
     let notes = notes.collect();
     let description = format!("Converted from the DGS file {stem} by cimoxide-import");
     let header = Header::new("dgs", description, options);
-    let Finished { files, models } = map
-        .b
-        .finish(stem, &header, &codes)
-        .map_err(|e| DgsError::Unsupported(format!("writing the model: {e}")))?;
-    Ok(Converted {
-        files,
+    let Finished { ds, models } = map.b.finish(&header, &codes);
+    Ok(Model {
+        ds,
+        stem: stem.to_string(),
+        profiles: codes.to_vec(),
         notes,
         models,
         source,

@@ -131,7 +131,7 @@ see [`cimoxide-mcp/README.md`](cimoxide-mcp/README.md).
 | `cimoxide` | Facade re-exporting `cimmodel` (as `model`), `cimvalidation`, `cimimport` (as `import`) and `cimsparql` |
 | `cimoxide-cli` | The command-line tool, `cimox` |
 | `cimview` | A model set's grid and tree, with findings, as JSON for whatever draws them |
-| `cimimport` | Other grid formats into CGMES 3.0 (EQ, SSH, TP, SV, SC where the file has short-circuit data, and GL and DL from DGS): MATPOWER `.m` cases, UCTE-DEF `.uct` files, PSS/E `.raw` and `.rawx` files, PowerFactory `.dgs` files and CGMES 2.4.15 model sets |
+| `cimimport` | Other grid formats into CGMES 3.0 (EQ, SSH, TP, SV, SC where the file has short-circuit data, and GL and DL from DGS): MATPOWER `.m` cases, UCTE-DEF `.uct` files, PSS/E `.raw` and `.rawx` files, PowerFactory `.dgs` files and CGMES 2.4.15 model sets; gives the files, or with `cimimport::read` the objects |
 | `cimoxide-lsp` | `cimlsp`, the language server; its VS Code extension is `editors/vscode/` |
 | `cimoxide-mcp` | `cimmcp`, the MCP server for chat clients |
 | `cimoxide-py` | Python bindings (PyO3, built with `maturin`, outside the Cargo workspace) |

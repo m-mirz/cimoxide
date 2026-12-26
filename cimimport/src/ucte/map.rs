@@ -51,7 +51,7 @@ use crate::grid::{
     machine_values, positive, tap_table, voltage_control,
 };
 use crate::source::{Fields, Report, Value, named};
-use crate::{Converted, Options, SourceRecord};
+use crate::{Model, Options, SourceRecord};
 
 /// A generator's reactive limit where the file gives none, MVAr: as good as
 /// unlimited, as UCTE's own `9000` is.
@@ -116,7 +116,7 @@ fn regulation_fields(reg: &Regulation) -> Fields {
     fields
 }
 
-pub fn convert(file: &UcteFile, stem: &str, options: &Options) -> Result<Converted, UcteError> {
+pub fn convert(file: &UcteFile, stem: &str, options: &Options) -> Result<Model, UcteError> {
     let nodes = &file.nodes;
     let n = nodes.len();
     let mut report = Report::of("ucte");
@@ -1019,11 +1019,11 @@ pub fn convert(file: &UcteFile, stem: &str, options: &Options) -> Result<Convert
         scenario_time: time_of(stem),
         ..Header::new("ucte", description, options)
     };
-    let Finished { files, models } = b
-        .finish(stem, &header, &NO_STATE)
-        .map_err(|e| UcteError::Write(e.to_string()))?;
-    Ok(Converted {
-        files,
+    let Finished { ds, models } = b.finish(&header, &NO_STATE);
+    Ok(Model {
+        ds,
+        stem: stem.to_string(),
+        profiles: NO_STATE.to_vec(),
         notes: report.notes,
         models,
         source: report.source,

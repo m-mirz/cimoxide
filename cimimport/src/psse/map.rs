@@ -63,7 +63,7 @@ use crate::grid::{
     shunt_sections, tap_table, terminal, transformer_end, voltage_control,
 };
 use crate::source::{Fields, Report, Value, named};
-use crate::{Converted, Options, SourceRecord};
+use crate::{Model, Options, SourceRecord};
 
 /// The reactance, per unit, given to a transformer that has no impedance: no
 /// solver takes none.
@@ -376,7 +376,7 @@ struct Wound {
     name: String,
 }
 
-pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, PsseError> {
+pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Model, PsseError> {
     let n = case.buses.len();
     let base_mva = case.base_mva;
     let mut report = Report::of("psse");
@@ -1951,11 +1951,11 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
     } else {
         &crate::build::PROFILES
     };
-    let Finished { files, models } = b
-        .finish(stem, &header, profiles)
-        .map_err(|e| PsseError::Unsupported(format!("writing the model: {e}")))?;
-    Ok(Converted {
-        files,
+    let Finished { ds, models } = b.finish(&header, profiles);
+    Ok(Model {
+        ds,
+        stem: stem.to_string(),
+        profiles: profiles.to_vec(),
         notes: report.notes,
         models,
         source: report.source,

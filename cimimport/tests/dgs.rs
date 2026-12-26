@@ -1,6 +1,8 @@
 //! A DGS file made up for these tests, converted to CGMES: every value here is
 //! computed by hand from the types and elements below.
 
+mod objects;
+
 use cimimport::source::Value;
 use cimimport::{Converted, DgsError, Options};
 use cimmodel::{CimDataset, Element};
@@ -476,4 +478,25 @@ fn the_rows_of_what_is_left_out_are_kept() {
     // The cubicle that nothing is at.
     assert!(of("29").unwrap().objects.is_empty());
     assert!(of("30").is_none(), "nothing of the line is left out");
+}
+
+#[test]
+fn the_objects_are_those_of_the_files() {
+    objects::same("grid.dgs", GRID.as_bytes());
+    objects::same("grid.dgs", battery().as_bytes());
+}
+
+/// [`GRID`] with a battery at `B1`.
+fn battery() -> String {
+    let grid = GRID.replace("29;C10;10;0;\n", "29;C10;10;0;48\n");
+    grid + "$$ElmGenstat;ID(a:40);loc_name(a:40);fold_id(p);sgn(r);cosn(r);pgini(r);qgini(r);\
+            cCategory(a:40);aCategory(a:40)\n48;Bat;3;10;1;4;1;Storage;stg\n"
+}
+
+#[test]
+fn a_static_generator_refers_to_its_unit() {
+    let (_, ds) = convert(&battery());
+    let connection = named(&ds, "PowerElectronicsConnection", "Bat");
+    let unit = connection.get_ref("PowerElectronicsConnection.PowerElectronicsUnit");
+    assert_eq!(ds.entries[unit.unwrap()].type_name(), "BatteryUnit");
 }
