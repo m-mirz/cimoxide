@@ -517,6 +517,101 @@ const CONTROLS: &[Control] = &[
         besides: &[("exclim", "0"), ("uelin", "true")],
     },
     Control {
+        name: "EXAC2",
+        class: "ExcAC2A",
+        role: Role::Exciter,
+        parameters: &[
+            ("TR", Measured),
+            ("TB", Num("tb")),
+            ("TC", Num("tc")),
+            ("KA", Num("ka")),
+            ("TA", Num("ta")),
+            ("VAMAX", Num("vamax")),
+            ("VAMIN", Num("vamin")),
+            ("KB", Num("kb1")),
+            ("VRMAX", Num("vrmax")),
+            ("VRMIN", Num("vrmin")),
+            ("TE", Num("te")),
+            ("KL", Num("kl")),
+            ("KH", Num("kh")),
+            ("KF", Num("kf")),
+            ("TF", Num("tf")),
+            ("KC", Num("kc")),
+            ("KD", Num("kd")),
+            ("KE", Num("ke")),
+            ("VLR", Num("vlr")),
+            ("E1", Num("ve1")),
+            ("SE1", Num("seve1")),
+            ("E2", Num("ve2")),
+            ("SE2", Num("seve2")),
+        ],
+        // PSS/E has the gain behind the gate of the current limiter, where the
+        // class's diagram has Kb1. A Vfemax of 0 is no limit, as the limiter itself
+        // is there, at the lower gate. The upper one is for a signal there is none of.
+        besides: &[
+            ("kb", "1"),
+            ("kl1", "1"),
+            ("ks", "0"),
+            ("vfemax", "0"),
+            ("hvgate", "false"),
+            ("lvgate", "true"),
+        ],
+    },
+    Control {
+        name: "IEEEX1",
+        class: "ExcIEEEDC1A",
+        role: Role::Exciter,
+        parameters: &[
+            ("TR", Measured),
+            ("KA", Num("ka")),
+            ("TA", Num("ta")),
+            ("TB", Num("tb")),
+            ("TC", Num("tc")),
+            ("VRMAX", Given("vrmax")),
+            ("VRMIN", Num("vrmin")),
+            ("KE", Num("ke")),
+            ("TE", Num("te")),
+            ("KF", Num("kf")),
+            ("TF1", Num("tf")),
+            ("SWITCH", Zero),
+            ("E1", Num("efd1")),
+            ("SE1", Num("seefd1")),
+            ("E2", Num("efd2")),
+            ("SE2", Num("seefd2")),
+        ],
+        // Unlike ESDC1A, the exciter's output may go below 0, and a limiter's signal
+        // would be added to the error.
+        besides: &[("exclim", "false"), ("uelin", "false")],
+    },
+    Control {
+        name: "IEEET1",
+        class: "ExcIEEEDC1A",
+        role: Role::Exciter,
+        parameters: &[
+            ("TR", Measured),
+            ("KA", Num("ka")),
+            ("TA", Num("ta")),
+            ("VRMAX", Given("vrmax")),
+            ("VRMIN", Num("vrmin")),
+            ("KE", Num("ke")),
+            ("TE", Num("te")),
+            ("KF", Num("kf")),
+            ("TF", Num("tf")),
+            ("SWITCH", Zero),
+            ("E1", Num("efd1")),
+            ("SE1", Num("seefd1")),
+            ("E2", Num("efd2")),
+            ("SE2", Num("seefd2")),
+        ],
+        // As IEEEX1, without its lead and lag.
+        besides: &[
+            ("tb", "0"),
+            ("tc", "0"),
+            ("exclim", "false"),
+            ("uelin", "false"),
+        ],
+    },
+    Control {
         name: "TGOV1",
         class: "GovSteam0",
         role: Role::Governor,
@@ -861,7 +956,7 @@ pub(super) fn write(b: &mut Builder, report: &mut Report, data: &Dynamics, at: &
             // IEC 61970-302 has the constant chosen too, but for the regulator to
             // begin at 0. PSS/E has it begin at a tenth of its limit.
             let ke = values.numbers.iter().any(|&(a, v)| a == "ke" && v == 0.0);
-            chosen += usize::from(ke && control.name.starts_with("ESDC"));
+            chosen += usize::from(ke && control.class.starts_with("ExcIEEEDC"));
             let object = write_control(b, control, &values, (machine.at, on), kind);
             if control.role == Role::Exciter {
                 exciters.insert(key, object);

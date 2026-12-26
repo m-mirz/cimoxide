@@ -135,7 +135,7 @@ fn every_control_is_written_whole() {
 /// parameter.
 #[test]
 fn an_exciter_has_each_parameter_in_its_place() {
-    let cases: [(&str, &str, &str, &str); 4] = [
+    let cases: [(&str, &str, &str, &str); 7] = [
         (
             "ESST3A",
             "0.02 0.3 -0.2 8 1 5 20 0.01 99 -98 1.5 3.67 0.435 6.48 0.011 0.0098 4.86 3.33 0.4 97 -0.5",
@@ -159,6 +159,24 @@ fn an_exciter_has_each_parameter_in_its_place() {
             "0.02 300 0.01 2 1 4.95 -4.9 1.2 1.33 0.1 0.675 0 2.29 0.117 3.05 0.279",
             "ExcIEEEDC2A",
             "tr ka ta tb tc vrmax vrmin ke te kf tf - efd1 seefd1 efd2 seefd2",
+        ),
+        (
+            "EXAC2",
+            "0.03 2 1 400 0.02 8 -7 25 105 -95 0.6 10 1.1 0.031 1.2 0.28 0.35 1.3 4.4 4.5 0.037 3.3 0.012",
+            "ExcAC2A",
+            "tr tb tc ka ta vamax vamin kb1 vrmax vrmin te kl kh kf tf kc kd ke vlr ve1 seve1 ve2 seve2",
+        ),
+        (
+            "IEEEX1",
+            "0.02 50 0.06 2 1 1.1 -0.9 -0.02 0.5 0.08 1.2 0 2.3 0.0016 3.1 1.73",
+            "ExcIEEEDC1A",
+            "tr ka ta tb tc vrmax vrmin ke te kf tf - efd1 seefd1 efd2 seefd2",
+        ),
+        (
+            "IEEET1",
+            "0.01 20 0.02 10 -9 1 1.5 0.04 0.7 0 1.65 0.12 2.2 0.54",
+            "ExcIEEEDC1A",
+            "tr ka ta vrmax vrmin ke te kf tf - efd1 seefd1 efd2 seefd2",
         ),
     ];
     for (name, values, class, attrs) in cases {
@@ -200,6 +218,26 @@ fn an_input_that_is_not_used_has_no_gain() {
     }
 }
 
+/// The gain is behind the current limiter, which is at the lower of two gates.
+#[test]
+fn the_current_limiter_of_exac2_is_before_the_gain() {
+    let values = "0 0 0 400 0.02 8 -7 25 105 -95 0.6 10 1.1 0.03 1.2 0.28 0.35 1.3 4.4 0 0 0 0";
+    let model = convert(&format!(
+        "1 'GENROU' '3' {ROUND} /\n1 'EXAC2' '3' {values} /"
+    ));
+    let exciter = only(&model, "ExcAC2A");
+    has(
+        exciter,
+        &[
+            ("ExcAC2A.kb", 1.0),
+            ("ExcAC2A.kb1", 25.0),
+            ("ExcAC2A.vfemax", 0.0),
+        ],
+    );
+    let gates = ["hvgate", "lvgate"].map(|g| exciter.get_bool(&format!("ExcAC2A.{g}")));
+    assert_eq!(gates, [Some(false), Some(true)]);
+}
+
 /// PSS/E chooses what is 0: of the constant the class has it so too, of the limit
 /// it has not.
 #[test]
@@ -215,6 +253,17 @@ fn a_dc_exciter_may_leave_values_to_the_program() {
     has(only(&model, "ExcIEEEDC2A"), &[("ExcIEEEDC2A.ke", 0.0)]);
     assert_eq!(notes(&model), 1);
     assert_eq!(notes(&of("4", "1")), 0);
+    // The output's lower limit is that of some models only.
+    let dc1 = |name: &str, more: &str| {
+        let values = format!("0.02 50 0.05 {more} 4 -3 1 0.5 0.07 1.3 0 4 0.5 5.3 1.05");
+        let model = convert(&format!(
+            "1 'GENROU' '3' {ROUND} /\n1 '{name}' '3' {values} /"
+        ));
+        only(&model, "ExcIEEEDC1A").get_bool("ExcIEEEDC1A.exclim")
+    };
+    assert_eq!(dc1("ESDC1A", "0 0"), Some(true));
+    assert_eq!(dc1("IEEEX1", "0 0"), Some(false));
+    assert_eq!(dc1("IEEET1", ""), Some(false));
     let model = of("0", "0");
     assert_eq!(kept(&model), [("ESDC2A", "1 3")]);
     assert_eq!(notes(&model), 0);
