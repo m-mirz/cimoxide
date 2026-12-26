@@ -33,12 +33,14 @@ pub mod dgs;
 pub mod grid;
 pub mod matpower;
 pub mod psse;
+pub mod source;
 pub mod ucte;
 
 pub use cgmes24::Cgmes24Error;
 pub use dgs::DgsError;
 pub use matpower::MatpowerError;
 pub use psse::PsseError;
+pub use source::{SourceData, SourceRecord};
 pub use ucte::UcteError;
 
 /// A converted model.
@@ -50,6 +52,11 @@ pub struct Converted {
     pub files: Vec<(String, String)>,
     /// What the conversion invented, assumed or left out, one sentence each.
     pub notes: Vec<String>,
+    /// The mRIDs of the files' `FullModel`s, in the order of the files.
+    pub models: Vec<String>,
+    /// The values of what the notes say was left out, or written as something
+    /// near it.
+    pub source: SourceData,
 }
 
 /// How a conversion builds the model.

@@ -30,12 +30,13 @@
 //!
 //! What the file has and the model does not is noted, by class.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::parse::{DgsError, File, Object};
-use crate::build::{Builder, Header};
+use crate::build::{Builder, Finished, Header};
 use crate::grid::{self, SvState, UnionFind, kv_text, positive, terminal};
-use crate::{Converted, Options};
+use crate::source::Value;
+use crate::{Converted, Options, SourceData, SourceRecord};
 
 /// The base of the least impedance a branch gets, per unit of 100 MVA: no solver
 /// takes none.
@@ -128,6 +129,8 @@ pub(super) struct Map<'a> {
     pub short_circuit: bool,
     pub frequency: f64,
     notes: Vec<(String, usize)>,
+    /// The objects that something was left out of, or that were left out.
+    lost: BTreeSet<usize>,
 }
 
 /// The classes whose objects are converted, or read for those that are.
@@ -220,6 +223,7 @@ impl<'a> Map<'a> {
             short_circuit: false,
             frequency: 50.0,
             notes: Vec::new(),
+            lost: BTreeSet::new(),
         };
         let mut paths: HashMap<usize, String> = HashMap::new();
         let mut seen: HashMap<String, usize> = HashMap::new();
@@ -239,6 +243,13 @@ impl<'a> Map<'a> {
     /// Counts `text`, a note that begins with how many it is of.
     pub fn note(&mut self, text: &str) {
         self.note_of(1, text);
+    }
+
+    /// As [`note`](Self::note), of the object `i`, whose row is kept: which
+    /// columns say what was left out depends on who exported the file.
+    pub fn lose(&mut self, i: usize, text: &str) {
+        self.note(text);
+        self.lost.insert(i);
     }
 
     pub fn note_of(&mut self, count: usize, text: &str) {
@@ -355,11 +366,12 @@ impl<'a> Map<'a> {
             let o = self.object(i);
             let term = self.refer(i, "fold_id", "ElmTerm").map(|t| at[&t]);
             let Some(id) = o.text("obj_id") else {
-                self.note("cubicle(s) with nothing connected left out");
+                self.lose(i, "cubicle(s) with nothing connected left out");
                 continue;
             };
             let (Some(term), Some(element)) = (term, self.named(id, "Elm")) else {
-                self.note(
+                self.lose(
+                    i,
                     "cubicle(s) at a terminal, or connecting an element, that the file does not \
                      have: left out",
                 );
@@ -371,7 +383,10 @@ impl<'a> Map<'a> {
                 side = (0..).find(|k| !sides.contains_key(k)).expect("a side");
             }
             if sides.contains_key(&side) {
-                self.note("cubicle(s) connecting a side of an element that another one connects");
+                self.lose(
+                    i,
+                    "cubicle(s) connecting a side of an element that another one connects",
+                );
                 continue;
             }
             sides.insert(
@@ -402,7 +417,8 @@ impl<'a> Map<'a> {
             }
             let phases = o.text("cPhInfo").unwrap_or("abc");
             if ["a", "b", "c", "ab", "bc", "ac", "ca"].contains(&phases.trim_end_matches('N')) {
-                self.note(
+                self.lose(
+                    i,
                     "side(s) of elements at one or two phases only: written as balanced over \
                      three, with the same power",
                 );
@@ -412,11 +428,11 @@ impl<'a> Map<'a> {
             let sides = self.ends.get(&i);
             let Some([a, b]) = sides.and_then(|s| Some([s.get(&0)?.point, s.get(&1)?.point]))
             else {
-                self.note("coupler(s) not connected at both sides left out");
+                self.lose(i, "coupler(s) not connected at both sides left out");
                 continue;
             };
             if self.dc(a) != self.dc(b) {
-                self.note("coupler(s) between an AC and a DC terminal left out");
+                self.lose(i, "coupler(s) between an AC and a DC terminal left out");
                 continue;
             }
             self.joints.push(Joint {
@@ -453,11 +469,11 @@ impl<'a> Map<'a> {
             (ends, _) => ends,
         };
         let Some(ends) = ends else {
-            self.note(&format!("{what} not connected at every side left out"));
+            self.lose(i, &format!("{what} not connected at every side left out"));
             return None;
         };
         if ends.iter().any(|end| self.dc(end.point)) {
-            self.note(&format!("{what} at a DC terminal left out"));
+            self.lose(i, &format!("{what} at a DC terminal left out"));
             return None;
         }
         ends.try_into().ok()
@@ -766,6 +782,9 @@ impl<'a> Map<'a> {
         if let Some((id, held)) = self.controls.get(&root) {
             let (id, held) = (id.clone(), *held);
             if (held - kv).abs() > 1e-6 * kv {
+                // The row of what the cubicle connects has the other set point.
+                let of = self.object(end.cubicle).text("obj_id");
+                self.lost.extend(of.and_then(|id| self.named(id, "Elm")));
                 self.note(
                     "machine(s) hold a node's voltage together with another of a different set \
                      point: the first one's is used",
@@ -880,13 +899,14 @@ impl<'a> Map<'a> {
     /// Notes the classes that are not converted, with how many of each.
     fn unread(&mut self) {
         let mut counts: BTreeMap<&str, BTreeMap<&str, usize>> = BTreeMap::new();
-        for o in &self.file.objects {
+        for (i, o) in self.file.objects.iter().enumerate() {
             let class = o.class();
             // Types that nothing uses are no loss, and a graphic is its
             // diagram's.
             if !READ.contains(&class) && !class.starts_with("Typ") {
                 let of = counts.entry(kind_of(class)).or_default();
                 *of.entry(class).or_default() += 1;
+                self.lost.insert(i);
             }
         }
         for (kind, classes) in counts {
@@ -959,6 +979,15 @@ pub fn convert(file: &File, stem: &str, options: &Options) -> Result<Converted, 
     );
     map.unread();
 
+    let mut source = SourceData::of("dgs");
+    if let Some(version) = &file.version {
+        let version = Value::Text(version.clone());
+        source.values.push(("Version".into(), version));
+    }
+    source.records.extend(map.lost.iter().map(|i| {
+        let o = &file.objects[*i];
+        SourceRecord::new(o.class(), &o.id, file.row(o)).at(map.ids.get(i))
+    }));
     let notes = std::mem::take(&mut map.notes);
     let notes = notes.into_iter().map(|(text, n)| match n {
         0 => text,
@@ -967,9 +996,14 @@ pub fn convert(file: &File, stem: &str, options: &Options) -> Result<Converted, 
     let notes = notes.collect();
     let description = format!("Converted from the DGS file {stem} by cimoxide-import");
     let header = Header::new("dgs", description, options);
-    let files = map
+    let Finished { files, models } = map
         .b
         .finish(stem, &header, &codes)
         .map_err(|e| DgsError::Unsupported(format!("writing the model: {e}")))?;
-    Ok(Converted { files, notes })
+    Ok(Converted {
+        files,
+        notes,
+        models,
+        source,
+    })
 }

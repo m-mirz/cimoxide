@@ -15,7 +15,8 @@ use std::collections::{HashMap, VecDeque};
 
 use serde_json::{Map, Value};
 
-use super::parse::{Field, Header, PsseError, Reader, Record};
+use super::parse::{FACTS, Field, Header, INDUCTION, PsseError, Reader, Record, SWITCHED_SHUNT};
+use crate::source::{self, Fields, SourceRecord};
 
 /// Tables of one kind of record each: the section in a `.raw` file and the
 /// columns there, in their order. `|` separates names of the same column.
@@ -98,40 +99,16 @@ const PLAIN: [(&str, &str, &[&str]); 16] = [
         &["arfrom", "arto", "trid", "ptran"],
     ),
     ("owner", "owner", &["iowner", "owname"]),
-    (
-        "facts",
-        "FACTS device",
-        &[
-            "name", "ibus", "jbus", "mode", "pdes", "qdes", "vset", "shmx", "trmx", "vtmn", "vtmx",
-            "vsmx", "imx", "linx", "rmpct", "owner", "set1", "set2", "vsref", "fcreg", "nreg",
-            "mname",
-        ],
-    ),
-    (
-        "swshunt",
-        "switched shunt",
-        &[
-            "ibus", "shntid", "modsw", "adjm", "stat", "vswhi", "vswlo", "swreg", "nreg", "rmpct",
-            "rmidnt", "binit", "s1", "n1", "b1", "s2", "n2", "b2", "s3", "n3", "b3", "s4", "n4",
-            "b4", "s5", "n5", "b5", "s6", "n6", "b6", "s7", "n7", "b7", "s8", "n8", "b8",
-        ],
-    ),
+    ("facts", "FACTS device", &FACTS),
+    ("swshunt", "switched shunt", &SWITCHED_SHUNT),
     ("gne", "GNE device", &["name", "model", "nterm"]),
-    (
-        "indmach",
-        "induction machine",
-        &[
-            "ibus", "imid", "stat", "sc", "dc", "area", "zone", "owner", "tc", "bc", "mbase",
-            "ratekv", "pcode", "pset", "hconst", "aconst", "bconst", "dconst", "econst", "ra",
-            "xa", "xm", "r1", "x1", "r2", "x2", "x3",
-        ],
-    ),
+    ("indmach", "induction machine", &INDUCTION),
 ];
 
 const TRANSFORMER: [&[&str]; 5] = [
     &[
         "ibus", "jbus", "kbus", "ckt", "cw", "cz", "cm", "mag1", "mag2", "nmet", "name", "stat",
-        "o1", "f1", "o2",
+        "o1", "f1", "o2", "f2", "o3", "f3", "o4", "f4",
     ],
     &[
         "r1_2", "x1_2", "sbase1_2", "r2_3", "x2_3", "sbase2_3", "r3_1", "x3_1", "sbase3_1",
@@ -216,20 +193,25 @@ const TRANSFORMER: [&[&str]; 5] = [
     ],
 ];
 
-const TWO_TERMINAL: [&[&str]; 3] = [
-    &["name", "mdc", "rdc", "setvl", "vschd", "vcmod", "rcomp"],
+pub(super) const TWO_TERMINAL: [&[&str]; 3] = [
+    &[
+        "name", "mdc", "rdc", "setvl", "vschd", "vcmod", "rcomp", "delti", "met", "dcvmin",
+        "cccitmx", "cccacc",
+    ],
     &[
         "ipr", "nbr", "anmxr", "anmnr", "rcr", "xcr", "ebasr", "trr", "tapr", "tmxr", "tmnr",
-        "stpr",
+        "stpr", "icr", "ndr", "ifr", "itr", "idr", "xcapr",
     ],
     &[
         "ipi", "nbi", "anmxi", "anmni", "rci", "xci", "ebasi", "tri", "tapi", "tmxi", "tmni",
-        "stpi",
+        "stpi", "ici", "ndi", "ifi", "iti", "idi", "xcapi",
     ],
 ];
 
-const VSC: [&[&str]; 3] = [
-    &["name", "mdc", "rdc"],
+pub(super) const VSC: [&[&str]; 3] = [
+    &[
+        "name", "mdc", "rdc", "o1", "f1", "o2", "f2", "o3", "f3", "o4", "f4",
+    ],
     &[
         "ibus1", "type1", "mode1", "dcset1", "acset1", "aloss1", "bloss1", "minloss1", "smax1",
         "imax1", "pwf1", "maxq1", "minq1", "vsreg1", "nreg1", "rmpct1",
@@ -242,38 +224,52 @@ const VSC: [&[&str]; 3] = [
 
 const CORRECTION: &[&str] = &["itable", "tap", "refact", "imfact"];
 
-const MULTI_TERMINAL: &[&str] = &[
+pub(super) const MULTI_TERMINAL: &[&str] = &[
     "name", "nconv", "ndcbs", "ndcln", "mdc", "vconv", "vcmod", "vconvn",
 ];
 /// The tables of a multi-terminal line's converters, DC buses and DC links.
 /// The last column is the line each belongs to.
-const MULTI_TERMINAL_PARTS: [(&str, &[&str]); 3] = [
+pub(super) const MULTI_TERMINAL_PARTS: [(&str, &[&str]); 3] = [
     (
         "ntermdcconv",
         &[
-            "ib", "n", "angmx", "angmn", "rc", "xc", "ebas", "tr", "tap", "tpmx", "tpmn", "tstp",
-            "setvl", "name",
+            "ib", "n|nbrdg", "angmx", "angmn", "rc", "xc", "ebas", "tr", "tap", "tpmx", "tpmn",
+            "tstp", "setvl", "dcpf", "marg", "cnvcod", "name",
         ],
     ),
     (
         "ntermdcbus",
-        &["idc", "ib", "area", "zone", "dcname", "idc2", "name"],
+        &[
+            "idc", "ib", "area", "zone", "dcname", "idc2", "rgrnd", "owner", "name",
+        ],
     ),
     (
         "ntermdclink",
-        &["idc", "jdc", "dcckt", "met", "rdc", "name"],
+        &["idc", "jdc", "dcckt", "met", "rdc", "ldc", "name"],
     ),
 ];
 
 const SUBSTATION: &[&str] = &["isub", "name", "lati", "long"];
 /// The last column is the substation each belongs to.
-const NODE: &[&str] = &["inode", "name", "ibus", "isub"];
-const NODE_SWITCH: &[&str] = &["inode", "jnode", "swdid", "isub"];
+pub(super) const NODE: &[&str] = &["inode", "name", "ibus", "stat", "vm", "va", "isub"];
+pub(super) const NODE_SWITCH: &[&str] = &[
+    "inode", "jnode", "swdid", "name", "type", "stat", "nstat", "xpu", "rate1", "rate2", "rate3",
+    "isub",
+];
 
 /// Tables with nothing a conversion needs: the solver's settings, the names of
 /// the rating sets, and which node of a substation a device is at.
 const PASSED_OVER: [&str; 9] = [
     "caseid", "general", "gauss", "newton", "adjust", "tysl", "solver", "rating", "subterm",
+];
+
+/// Sections nothing reads any further, whose rows are kept with every column.
+const KEPT: [&str; 5] = [
+    "multi-section line",
+    "zone",
+    "inter-area transfer",
+    "owner",
+    "GNE device",
 ];
 
 /// One table of the file.
@@ -352,6 +348,25 @@ impl<'a> Table<'a> {
         Ok(out)
     }
 
+    /// The values given in row `k` but those of `columns`, by their columns.
+    fn row(&self, k: usize, columns: &[&str]) -> Fields {
+        let known = |name: &str| columns.iter().any(|c| c.split('|').any(|c| c == name));
+        let mut at: Vec<(&String, usize)> = self.at.iter().map(|(name, &i)| (name, i)).collect();
+        at.sort_by_key(|(_, i)| *i);
+        at.into_iter()
+            .filter(|(name, _)| !known(name))
+            .filter_map(|(name, i)| {
+                let value = match self.rows[k].get(i)? {
+                    Value::Null => return None,
+                    Value::Number(v) => source::Value::Number(v.as_f64()?),
+                    Value::String(text) => source::Value::Text(text.clone()),
+                    other => source::Value::Text(other.to_string()),
+                };
+                Some((name.clone(), value))
+            })
+            .collect()
+    }
+
     /// The values of `columns` in row `k`, as a record.
     fn record(&self, k: usize, columns: &'static [&'static str]) -> Result<Record, PsseError> {
         let mut out = Record {
@@ -359,6 +374,11 @@ impl<'a> Table<'a> {
             section: self.section,
             columns: Some(columns),
             fields: Vec::with_capacity(columns.len()),
+            more: if KEPT.contains(&self.section) {
+                self.row(k, columns)
+            } else {
+                Fields::new()
+            },
         };
         for column in columns {
             let value = column
@@ -525,9 +545,11 @@ pub(super) fn read(text: &str) -> Result<(Header, Reader), PsseError> {
         sections.entry(section).or_default().push_back(switches);
     }
 
-    let mut unknown = 0;
+    let mut unknown = Vec::new();
     for name in network.keys().filter(|k| !known.contains(&k.as_str())) {
-        unknown += Table::of(network, name, "unknown")?.rows.len();
+        let table = Table::of(network, name, "unknown")?;
+        let rows = 0..table.rows.len();
+        unknown.extend(rows.map(|k| SourceRecord::new(name, k + 1, table.row(k, &[]))));
     }
     Ok((header, Reader::Tables { sections, unknown }))
 }

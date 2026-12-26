@@ -13,6 +13,8 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use crate::source::{Fields, Value};
+
 /// Why a DGS file could not be converted.
 #[derive(Debug)]
 pub enum DgsError {
@@ -36,6 +38,8 @@ impl std::error::Error for DgsError {}
 struct Table {
     class: String,
     columns: HashMap<String, usize>,
+    /// Their names in the file's order, with whether they hold numbers.
+    named: Vec<(String, bool)>,
     width: usize,
 }
 
@@ -51,6 +55,23 @@ pub struct Object {
 impl Object {
     pub fn class(&self) -> &str {
         &self.table.class
+    }
+
+    /// All values given, by their columns. A number that is not set is none.
+    pub fn row(&self) -> Fields {
+        let columns = self.table.named.iter().zip(&self.values);
+        columns
+            .filter_map(|((name, numeric), text)| {
+                let text = text.trim();
+                let value = match number(text).filter(|_| *numeric) {
+                    Some(v) if v <= f64::from(i32::MIN) => return None,
+                    Some(v) => Value::Number(v),
+                    None if text.is_empty() => return None,
+                    None => Value::Text(text.to_string()),
+                };
+                Some((name.clone(), value))
+            })
+            .collect()
     }
 
     /// The value of `column`, where there is one.
@@ -133,6 +154,21 @@ pub struct File {
 const LARGEST: usize = 100_000;
 
 impl File {
+    /// The row of `object`, with the matrices it names in the `Matrix` table as
+    /// columns, as those of a table that has them itself.
+    pub fn row(&self, object: &Object) -> Fields {
+        let mut fields = object.row();
+        let named: Vec<String> = (fields.iter())
+            .filter_map(|(name, _)| Some(name.strip_suffix(":MATRIX")?.to_string()))
+            .collect();
+        for name in named {
+            for (i, row) in self.matrix(object, &name).into_iter().enumerate() {
+                fields.push((format!("{name}:{i}"), Value::Numbers(row)));
+            }
+        }
+        fields
+    }
+
     /// The matrix `name` of `object`, whether in columns of its own or in the
     /// `Matrix` table. What is missing in it is 0.
     pub fn matrix(&self, object: &Object, name: &str) -> Vec<Vec<f64>> {
@@ -220,15 +256,19 @@ pub fn parse(bytes: &[u8]) -> Result<File, DgsError> {
             let class = parts.next().unwrap_or_default().trim().to_string();
             // `loc_name(a:40)`; a column given twice counts once.
             let mut columns = HashMap::new();
+            let mut named = Vec::new();
             let mut width = 0;
             for (k, column) in parts.enumerate() {
-                let name = column.rsplit_once('(').map_or(column, |(name, _)| name);
+                let (name, kind) = column.rsplit_once('(').unwrap_or((column, "a"));
+                let numeric = kind.trim_start().starts_with(['r', 'i', 'd']);
+                named.push((name.trim().to_string(), numeric));
                 columns.entry(name.trim().to_string()).or_insert(k);
                 width = k + 1;
             }
             table = Some(Rc::new(Table {
                 class,
                 columns,
+                named,
                 width,
             }));
             continue;

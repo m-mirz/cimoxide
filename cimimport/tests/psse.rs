@@ -9,7 +9,8 @@ use std::path::PathBuf;
 use cimimport::psse::dc::dc_powers;
 use cimimport::psse::map::normalise;
 use cimimport::psse::parse::{self, Case};
-use cimimport::{Converted, Options, PsseError};
+use cimimport::source::Value;
+use cimimport::{Converted, Options, PsseError, SourceRecord};
 use cimmodel::{CimDataset, Element};
 
 const FILES: [&str; 11] = [
@@ -1721,6 +1722,111 @@ fn a_facts_devices_shunt_part_is_a_compensator() {
             model.notes
         );
     }
+    // What CGMES has no series part for is kept by the names of `.rawx`, with the
+    // compensator the shunt part became, if there is one.
+    let kept = |key: &str| kept(&model, "facts", key);
+    let [set_point, upfc] = kept("UPFC")[..] else {
+        panic!("{:?}", kept("UPFC"));
+    };
+    let compensator = named(&ds, "StaticVarCompensator", "UPFC").mrid();
+    assert_eq!(set_point.objects, [compensator]);
+    assert_eq!(upfc.objects, [compensator]);
+    assert_eq!(
+        set_point.fields,
+        [("vset".to_string(), Value::Number(1.02))]
+    );
+    for (column, value) in [("ibus", 2.0), ("jbus", 1.0), ("pdes", 10.0), ("linx", 0.05)] {
+        assert_eq!(number(upfc, column), Some(value), "{column}");
+    }
+    let [sssc] = kept("SSSC")[..] else {
+        panic!("{:?}", kept("SSSC"));
+    };
+    assert!(sssc.objects.is_empty());
+    assert_eq!(number(sssc, "qdes"), Some(5.0));
+    assert_eq!(number(sssc, "linx"), None, "the file does not give it");
+    assert_eq!(kept("GONE").len(), 1);
+    assert_eq!(kept("SVC").len(), 0);
+}
+
+/// The three rows of a line that has no place, whose columns are fewer before
+/// version 35 than `.rawx` has.
+#[test]
+fn a_dc_line_left_out_is_kept() {
+    let (model, _) = Raw {
+        bus: TWO_BUSES,
+        machine: SWING,
+        branch: "1,2,'1',0.01,0.1,0.02",
+        dc: "'D',1,5,100,0\n1,2,20,10,0,3,230,0.5,1,1.1,0.9,0.01,0,1,2,'1',0.25\n\
+             2,2,20,15,0,3,230,0.5,1,1.1,0.9,0.01,0,1,2,'1',0.75",
+        vsc: "'V',1,2.0\n1,2,2,150,0.95,100,0.5,50,200,1200,0.1,60,-50,0,80\n\
+              2,2,1,300,1.01,90,0.4,40,300,1000,0.2,70,-60,2,90",
+        ..Raw::default()
+    }
+    .convert();
+    assert!(
+        (model.notes.iter()).any(|n| n.starts_with("2 DC line(s) left out")),
+        "{:?}",
+        model.notes
+    );
+    let [line, one, two] = kept(&model, "vscdc", "V")[..] else {
+        panic!("{:?}", model.source.records);
+    };
+    assert_eq!(number(line, "rdc"), Some(2.0));
+    assert_eq!(number(one, "vsreg1"), Some(0.0));
+    assert_eq!(number(one, "nreg1"), None);
+    assert_eq!(number(one, "rmpct1"), Some(80.0));
+    assert_eq!(number(two, "rmpct2"), Some(90.0));
+    let [_, rectifier, inverter] = kept(&model, "twotermdc", "D")[..] else {
+        panic!("{:?}", model.source.records);
+    };
+    assert_eq!(number(rectifier, "ndr"), None);
+    assert_eq!(number(rectifier, "xcapr"), Some(0.25));
+    assert_eq!(number(inverter, "xcapi"), Some(0.75));
+}
+
+/// The records of the row `key` of `table`.
+fn kept<'a>(model: &'a Converted, table: &str, key: &str) -> Vec<&'a SourceRecord> {
+    let all = model.source.records.iter();
+    all.filter(|r| r.table == table && r.key == key).collect()
+}
+
+fn number(record: &SourceRecord, column: &str) -> Option<f64> {
+    record.fields.iter().find_map(|(name, v)| match v {
+        Value::Number(v) if name == column => Some(*v),
+        _ => None,
+    })
+}
+
+/// A `.raw` file has no names for its columns: they are those of the same
+/// file's `.rawx`, and so are the values.
+#[test]
+fn both_forms_of_version_35_keep_the_same() {
+    for stem in [
+        "IEEE_14_bus_completed_rev35",
+        "IEEE_14_bus_nodeBreaker_rev35",
+    ] {
+        let of = |ending: &str| convert(&format!("{stem}.{ending}")).source.records;
+        let (raw, rawx) = (of("raw"), of("rawx"));
+        assert_eq!(raw.len(), rawx.len(), "{stem}");
+        for (a, b) in raw.iter().zip(&rawx) {
+            assert_eq!(
+                (&a.table, &a.key, &a.objects),
+                (&b.table, &b.key, &b.objects)
+            );
+            for (name, value) in &a.fields {
+                let other = b.fields.iter().find(|(n, _)| n == name);
+                // A GNE device's values are lines in one and columns in the other.
+                if a.table != "gne" {
+                    assert_eq!(
+                        other.map(|(_, v)| v),
+                        Some(value),
+                        "{stem} {} {name}",
+                        a.key
+                    );
+                }
+            }
+        }
+    }
 }
 
 /// The power drawn is that of the machine's circuit at the bus's voltage.
@@ -1941,7 +2047,11 @@ fn what_rawx_cannot_say_is_an_error() {
         r#""bus": {"fields": ["ibus"], "data": [[1]]}, "new": {"fields": ["a"], "data": [[1], [2]]}"#,
     );
     assert_eq!(
-        case.unwrap().unread,
+        case.unwrap()
+            .unread
+            .iter()
+            .map(|(what, rows)| (*what, rows.len()))
+            .collect::<Vec<_>>(),
         [("row(s) of tables that are not known", 2)]
     );
 

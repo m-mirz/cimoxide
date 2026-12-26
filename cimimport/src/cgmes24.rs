@@ -15,8 +15,9 @@ use cimmodel::convert::dataset_to_xml_for_profile;
 use cimmodel::registry::type_registry;
 use cimmodel::{CimDataset, Element, FieldValue};
 
-use crate::Converted;
 use crate::build::uuid_v5;
+use crate::source::Value;
+use crate::{Converted, SourceData, SourceRecord};
 
 /// Why a set was not converted.
 #[derive(Debug)]
@@ -165,20 +166,59 @@ fn is_a(e: &Element, class: &str) -> bool {
         .any(|c| c.local == class)
 }
 
+/// `fields` of the object `id` of `class`, which stays in the model.
+fn of_object(class: &str, id: &str, fields: Vec<(String, FieldValue)>) -> SourceRecord {
+    let fields = fields.into_iter().map(|(key, v)| (key, value_of(&v)));
+    SourceRecord::new(class, id, fields.collect()).at([id])
+}
+
+/// The text of a field; of one that is there more than once, all of them.
+fn value_of(value: &FieldValue) -> Value {
+    let texts: Vec<&str> = value
+        .values()
+        .map(|v| match v {
+            cimmodel::base::Value::Text(t) | cimmodel::base::Value::Resource(t) => t,
+        })
+        .collect();
+    Value::Text(texts.join(" "))
+}
+
+/// A whole object, which has no place in the model.
+fn kept_object(id: &str, e: &Element) -> Option<SourceRecord> {
+    let mut fields: Vec<_> = (e.fields().iter())
+        .map(|(key, v)| (key.to_string(), value_of(v)))
+        .collect();
+    fields.sort_by(|a, b| a.0.cmp(&b.0));
+    let record = SourceRecord::new(e.local_name(), id, fields);
+    (!record.fields.is_empty()).then_some(record)
+}
+
 /// What the conversion did, and how often.
 #[derive(Default)]
-struct Notes(BTreeMap<String, usize>);
+struct Notes {
+    counts: BTreeMap<String, usize>,
+    lost: Vec<SourceRecord>,
+}
 
 impl Notes {
     fn count(&mut self, what: impl Into<String>, n: usize) {
         if n > 0 {
-            *self.0.entry(what.into()).or_default() += n;
+            *self.counts.entry(what.into()).or_default() += n;
         }
     }
 
-    fn lines(self) -> Vec<String> {
-        self.0
-            .into_iter()
+    /// Counts one more object `what` is of, with what it lost; nothing if that
+    /// is nothing.
+    fn lose(&mut self, what: impl Into<String>, record: SourceRecord) {
+        if !record.fields.is_empty() {
+            self.count(what, 1);
+            self.lost.push(record);
+        }
+    }
+
+    fn lines(&self) -> Vec<String> {
+        self.counts
+            .iter()
             .map(|(what, n)| format!("{what}: {n}"))
             .collect()
     }
@@ -230,12 +270,39 @@ pub fn convert(files: &[(&str, &str)]) -> Result<Converted, Cgmes24Error> {
 
     let mut out = Vec::new();
     let mut names = HashSet::new();
+    let mut models = Vec::new();
     for file in &set {
-        write(file, &mut out, &mut names, &mut notes)?;
+        models.extend(write(file, &mut out, &mut names, &mut notes)?);
     }
+    let lines = notes.lines();
+    // The data are kept in maps: by object, so that each run gives the same.
+    let mut records = notes.lost;
+    records.sort_by(|a, b| {
+        let key = |r: &SourceRecord| (r.table.clone(), r.key.clone(), r.fields[0].0.clone());
+        key(a).cmp(&key(b))
+    });
+    // One record for all of an object, whatever took its attributes, and
+    // whichever of the files they are in.
+    records.dedup_by(|next, first| {
+        let same =
+            (&next.table, &next.key, &next.objects) == (&first.table, &first.key, &first.objects);
+        if same {
+            for field in std::mem::take(&mut next.fields) {
+                if !first.fields.contains(&field) {
+                    first.fields.push(field);
+                }
+            }
+        }
+        same
+    });
     Ok(Converted {
         files: out,
-        notes: notes.lines(),
+        notes: lines,
+        models,
+        source: SourceData {
+            records,
+            ..SourceData::of("cgmes24")
+        },
     })
 }
 
@@ -404,13 +471,19 @@ fn boundary_points(file: &mut File, whole: &CimDataset, notes: &mut Notes) {
     for id in file.ids(|e| e.type_name() == "TopologicalNode") {
         let is_point = take(&mut file.ds, &id, "TopologicalNode.boundaryPoint")
             == Some(FieldValue::Text("true".into()));
+        let mut had = Vec::new();
         for field in BOUNDARY {
-            take(&mut file.ds, &id, &format!("TopologicalNode.{field}"));
+            let key = format!("TopologicalNode.{field}");
+            had.extend(take(&mut file.ds, &id, &key).map(|v| (key, v)));
         }
         if is_point && !with_node.contains(id.as_str()) {
-            notes.count(
+            had.push((
+                "TopologicalNode.boundaryPoint".into(),
+                FieldValue::Text("true".into()),
+            ));
+            notes.lose(
                 "Boundary data of topological nodes left out, as 3.0 has it at connectivity nodes and there is none",
-                1,
+                of_object("TopologicalNode", &id, had),
             );
         }
     }
@@ -521,18 +594,18 @@ fn load_responses(file: &mut File, notes: &mut Notes) {
             && e.get_bool("LoadResponseCharacteristic.exponentModel") == Some(false)
     };
     for id in file.ids(unused) {
-        let mut any = false;
+        let mut had = Vec::new();
         for key in [
             "LoadResponseCharacteristic.pVoltageExponent",
             "LoadResponseCharacteristic.qVoltageExponent",
             "LoadResponseCharacteristic.pFrequencyExponent",
             "LoadResponseCharacteristic.qFrequencyExponent",
         ] {
-            any |= take(&mut file.ds, &id, key).is_some();
+            had.extend(take(&mut file.ds, &id, key).map(|v| (key.to_string(), v)));
         }
-        notes.count(
+        notes.lose(
             "Load responses by coefficients whose exponents are left out",
-            any.into(),
+            of_object("LoadResponseCharacteristic", &id, had),
         );
     }
 }
@@ -545,23 +618,28 @@ fn unused_targets(file: &mut File, whole: &CimDataset, notes: &mut Notes) {
         is_a(e, "RegulatingControl") && e.get_bool("RegulatingControl.discrete") == Some(false)
     };
     for id in file.ids(continuous) {
-        let had = take(&mut file.ds, &id, "RegulatingControl.targetDeadband").is_some();
-        notes.count("Deadbands of continuous controls left out", had.into());
+        const KEY: &str = "RegulatingControl.targetDeadband";
+        let had = take(&mut file.ds, &id, KEY).map(|v| (KEY.to_string(), v));
+        let class = file.ds.entries[&id].type_name();
+        notes.lose(
+            "Deadbands of continuous controls left out",
+            of_object(class, &id, had.into_iter().collect()),
+        );
     }
     for id in file.ids(|e| e.type_name() == "EquivalentInjection") {
         let capable = whole.entries[&id].get_bool("EquivalentInjection.regulationCapability");
         let status = file.ds.entries[&id].get_bool("EquivalentInjection.regulationStatus");
         if capable == Some(false) && status != Some(true) {
-            let mut any = false;
+            let mut had = Vec::new();
             for key in [
                 "EquivalentInjection.regulationStatus",
                 "EquivalentInjection.regulationTarget",
             ] {
-                any |= take(&mut file.ds, &id, key).is_some();
+                had.extend(take(&mut file.ds, &id, key).map(|v| (key.to_string(), v)));
             }
-            notes.count(
+            notes.lose(
                 "Injections that cannot regulate, whose voltage target is left out",
-                any.into(),
+                of_object("EquivalentInjection", &id, had),
             );
         }
     }
@@ -700,10 +778,11 @@ fn boundary_topology(set: &mut Vec<File>, notes: &mut Notes) {
         "Boundary topological nodes put into the TP files that use them",
         placed.len(),
     );
-    notes.count(
-        "Boundary topological nodes left out, as nothing uses them",
-        nodes.keys().filter(|n| !placed.contains(*n)).count(),
-    );
+    for (id, e) in nodes.iter().filter(|(id, _)| !placed.contains(*id)) {
+        let what = "Boundary topological nodes left out, as nothing uses them";
+        notes.count(what, 1);
+        notes.lost.extend(kept_object(id, e));
+    }
     for file in set {
         let on = dependencies(file);
         if on.iter().any(|d| gone.contains(d)) {
@@ -745,8 +824,12 @@ fn limit_types(file: &mut File, notes: &mut Notes) {
                 1,
             );
         }
-        if lasting && take(&mut file.ds, &id, "OperationalLimitType.acceptableDuration").is_some() {
-            notes.count("Durations of permanent limit types left out", 1);
+        const DURATION: &str = "OperationalLimitType.acceptableDuration";
+        if lasting && let Some(v) = take(&mut file.ds, &id, DURATION) {
+            notes.lose(
+                "Durations of permanent limit types left out",
+                of_object("OperationalLimitType", &id, vec![(DURATION.to_string(), v)]),
+            );
         }
         if file.ds.entries[&id]
             .get("OperationalLimitType.direction")
@@ -819,12 +902,13 @@ fn machine_impedances(file: &mut File, whole: &CimDataset, notes: &mut Notes) {
         let voltage = rated.or_else(|| positive(nominal_voltage(machine, whole)));
         let power = positive(machine.get_f64("RotatingMachine.ratedS"));
         let (Some(u), Some(s)) = (voltage, power) else {
+            let mut had = Vec::new();
             for (key, _) in given {
-                take(&mut file.ds, &id, key);
+                had.extend(take(&mut file.ds, &id, key).map(|v| (key.to_string(), v)));
             }
-            notes.count(
+            notes.lose(
                 "Machines whose r0, x0, r2, x2 are left out, as no rating turns them from per unit to ohm",
-                1,
+                of_object("SynchronousMachine", &id, had),
             );
             continue;
         };
@@ -972,7 +1056,7 @@ fn into_hypothesis(set: &mut [File], at: usize, to: Option<usize>, notes: &mut N
             }
         }
     }
-    let mut unplaced = 0;
+    let mut unplaced = Vec::new();
     for id in file.ids(|e| e.type_name() == "EnergySource") {
         for key in ["EnergySource.voltageAngle", "EnergySource.voltageMagnitude"] {
             if let Some(value) = take(&mut file.ds, &id, key) {
@@ -980,9 +1064,13 @@ fn into_hypothesis(set: &mut [File], at: usize, to: Option<usize>, notes: &mut N
                     id.clone(),
                     file.ds.entries[&id].class(),
                     key.to_string(),
-                    value,
+                    value.clone(),
                 ));
-                unplaced += 1;
+                unplaced.push(of_object(
+                    "EnergySource",
+                    &id,
+                    vec![(key.to_string(), value)],
+                ));
             }
         }
     }
@@ -1004,10 +1092,12 @@ fn into_hypothesis(set: &mut [File], at: usize, to: Option<usize>, notes: &mut N
             "Equipment files with no SSH file beside them, whose limits are their normal values only",
             1,
         );
-        notes.count(
-            "Voltages of energy sources left out, as 3.0 has them in SSH",
-            unplaced,
-        );
+        for record in unplaced {
+            notes.lose(
+                "Voltages of energy sources left out, as 3.0 has them in SSH",
+                record,
+            );
+        }
         return;
     };
     let ds = &mut set[to].ds;
@@ -1031,7 +1121,7 @@ fn write(
     out: &mut Vec<(String, String)>,
     names: &mut HashSet<String>,
     notes: &mut Notes,
-) -> Result<(), Cgmes24Error> {
+) -> Result<Vec<String>, Cgmes24Error> {
     let error = |e: Box<dyn std::error::Error>| Cgmes24Error(format!("{}: {e}", file.name));
     let profiles = type_registry()
         .schema("cgmes")
@@ -1052,6 +1142,7 @@ fn write(
     let header = file.header().expect("read finds the profile there").clone();
     ds.remove(header.mrid());
     let mut written = CimDataset::new();
+    let mut models = Vec::new();
     for (i, code) in codes.iter().enumerate() {
         let uri = profiles
             .iter()
@@ -1085,9 +1176,10 @@ fn write(
         }
         written.merge(content);
         out.push((file_name(&file.name, code, i == 0, names), xml));
+        models.push(id);
     }
     lost(&ds, &written, notes);
-    Ok(())
+    Ok(models)
 }
 
 /// Counts what `read` holds and `written` does not.
@@ -1096,13 +1188,18 @@ fn lost(read: &CimDataset, written: &CimDataset, notes: &mut Notes) {
         let kept = written.entries.get(id);
         if kept.is_none() {
             notes.count(format!("{} objects left out", e.type_name()), 1);
+            notes.lost.extend(kept_object(id, e));
             continue;
         }
         // The mRID is the id itself, and files that only describe an object
         // do not repeat it.
         for key in e.fields().keys().filter(|k| **k != MRID) {
             if kept.is_none_or(|k| k.get(key).is_none()) {
-                notes.count(format!("{key} left out, as 3.0 has no place for it"), 1);
+                let value = e.fields()[*key].clone();
+                notes.lose(
+                    format!("{key} left out, as 3.0 has no place for it"),
+                    of_object(e.type_name(), id, vec![(key.to_string(), value)]),
+                );
             }
         }
     }
@@ -1114,6 +1211,7 @@ fn lost(read: &CimDataset, written: &CimDataset, notes: &mut Notes) {
             ),
             1,
         );
+        notes.lost.extend(kept_object(e.mrid(), e));
     }
 }
 

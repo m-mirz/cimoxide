@@ -52,13 +52,17 @@ impl Map<'_> {
             for i in self.of(class) {
                 let side = |k: i64| self.ends.get(&i).and_then(|s| s.get(&k)).copied();
                 let (Some(ac), Some(plus)) = (side(0), side(1)) else {
-                    self.note("converter(s) not connected at both the AC and the DC side left out");
+                    self.lose(
+                        i,
+                        "converter(s) not connected at both the AC and the DC side left out",
+                    );
                     continue;
                 };
                 let minus = side(2);
                 let dc = [Some(plus), minus];
                 if self.dc(ac.point) || dc.iter().flatten().any(|end| !self.dc(end.point)) {
-                    self.note(
+                    self.lose(
+                        i,
                         "converter(s) with an AC side at a DC terminal or vice versa left out",
                     );
                     continue;
@@ -315,7 +319,10 @@ impl Map<'_> {
             let o = self.object(i);
             let closed = o.is("on_off") && o.is("ciEarthed");
             let Some(end) = end.filter(|end| closed && self.dc(end.point)) else {
-                self.note("grounding switch(es) that are open or at an AC terminal left out");
+                self.lose(
+                    i,
+                    "grounding switch(es) that are open or at an AC terminal left out",
+                );
                 continue;
             };
             let kv = self.terms[self.points[end.point].term].kv;

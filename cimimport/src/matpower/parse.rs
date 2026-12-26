@@ -147,7 +147,26 @@ pub struct MatpowerCase {
     pub genfuel: Option<Vec<String>>,
     /// Fields assigned that the conversion does not map (`gencost`, `dcline`,
     /// …), in file order.
-    pub unmapped: Vec<String>,
+    pub unmapped: Vec<Unmapped>,
+}
+
+/// A field that the conversion does not map.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Unmapped {
+    /// `gencost` of `mpc.gencost`.
+    pub name: String,
+    pub data: Data,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Data {
+    /// A matrix; a single number is one of one row.
+    Rows(Vec<Vec<f64>>),
+    /// A cell array of texts.
+    Cells(Vec<String>),
+    /// Neither, or not what the case has in the end, and why. No error: the
+    /// model does without it.
+    Unread(&'static str),
 }
 
 /// Parses the text of a MATPOWER `.m` case.
@@ -183,6 +202,10 @@ pub fn parse(text: &str) -> Result<MatpowerCase, MatpowerError> {
                     "line {line}: mpc.{name} is modified by MATLAB code, which this converter \
                      does not run; use a case that states the matrices as plain data"
                 )));
+            }
+            // `mpc.gencost(:, 5) = …`: the literal is not what the case ends with.
+            if let Some(field) = case.unmapped.iter_mut().find(|u| u.name == name) {
+                field.data = Data::Unread(BY_CODE);
             }
             continue;
         }
@@ -245,8 +268,13 @@ pub fn parse(text: &str) -> Result<MatpowerCase, MatpowerError> {
                 i = end;
             }
             other => {
-                if !case.unmapped.iter().any(|u| u == other) {
-                    case.unmapped.push(other.to_string());
+                let data = unmapped_data(&code, j);
+                match case.unmapped.iter_mut().find(|u| u.name == other) {
+                    Some(field) => field.data = data,
+                    None => case.unmapped.push(Unmapped {
+                        name: other.to_string(),
+                        data,
+                    }),
                 }
             }
         }
@@ -279,6 +307,43 @@ pub fn parse(text: &str) -> Result<MatpowerCase, MatpowerError> {
         }
     }
     Ok(case)
+}
+
+const BY_CODE: &str = "MATLAB code computes or edits it";
+
+/// The value assigned at `j` to a field that is not mapped.
+fn unmapped_data(code: &str, j: usize) -> Data {
+    let rest = &code[j..];
+    // What follows the literal in its statement: `[…]'` or `[…] * 2` is code.
+    let alone = |end: usize| rest[end..statement_end(rest, end)].trim().is_empty();
+    match rest.as_bytes().first() {
+        Some(b'[') => match rest.find(']') {
+            Some(close) if alone(close + 1) => {
+                parse_matrix(&rest[1..close], 1).map_or(Data::Unread(BY_CODE), Data::Rows)
+            }
+            _ => Data::Unread(BY_CODE),
+        },
+        Some(b'{') => match cell_end(rest, 1) {
+            Some(close) if alone(close + 1) && only_texts(&rest[1..close]) => {
+                Data::Cells(parse_cells(&rest[1..close]))
+            }
+            _ => Data::Unread("it is no plain list of texts"),
+        },
+        _ => match rest[..statement_end(rest, 0)].trim().parse::<f64>() {
+            Ok(v) => Data::Rows(vec![vec![v]]),
+            Err(_) => Data::Unread(BY_CODE),
+        },
+    }
+}
+
+/// Whether a cell array's body has quoted texts and separators alone.
+fn only_texts(body: &str) -> bool {
+    // Between quotes at every odd piece; a doubled quote leaves an empty one.
+    body.split('\'').step_by(2).all(|between| {
+        between
+            .chars()
+            .all(|c| c.is_whitespace() || c == ';' || c == ',')
+    })
 }
 
 /// A bus number as MATPOWER writes it: a positive whole number.
@@ -484,7 +549,13 @@ mpc.bus_name = {
             Some(&["North", "O'Hare 1", "South", "Spare"].map(String::from)[..])
         );
         assert_eq!(case.genfuel, None);
-        assert_eq!(case.unmapped, ["gencost"]);
+        assert_eq!(
+            case.unmapped,
+            [Unmapped {
+                name: "gencost".into(),
+                data: Data::Rows(vec![vec![2.0, 0.0, 0.0, 2.0, 1.0, 0.0]]),
+            }]
+        );
     }
 
     #[test]
@@ -492,6 +563,35 @@ mpc.bus_name = {
         let text = format!("{CASE}\nmpc.bus(:, [PD, QD]) = mpc.bus(:, [PD, QD]) / 1e3;\n");
         let err = parse(&text).unwrap_err().to_string();
         assert!(err.contains("mpc.bus is modified by MATLAB code"), "{err}");
+    }
+
+    /// Of a field that is not mapped, only what the case has in the end is
+    /// kept; code that computes it is no error.
+    #[test]
+    fn unmapped_fields_are_read_where_they_are_plain_data() {
+        let of = |more: &str, name: &str| {
+            let case = parse(&format!("{CASE}\n{more}\n")).unwrap();
+            let field = case.unmapped.into_iter().find(|u| u.name == name);
+            field.unwrap().data
+        };
+        assert_eq!(of("mpc.n = 3;", "n"), Data::Rows(vec![vec![3.0]]));
+        assert_eq!(
+            of("mpc.gentype = {'UN'; 'O''X';\n};", "gentype"),
+            Data::Cells(vec!["UN".into(), "O'X".into()])
+        );
+        assert_eq!(
+            of("mpc.gencost = [1 2];", "gencost"),
+            Data::Rows(vec![vec![1.0, 2.0]])
+        );
+        for code in [
+            "mpc.gencost(:, 5) = 0;",
+            "mpc.gencost = mpc.gencost * 2;",
+            "mpc.gencost = [1 2] * 2;",
+            "mpc.gencost = [1 x];",
+            "mpc.gencost = {'a', 1};",
+        ] {
+            assert!(matches!(of(code, "gencost"), Data::Unread(_)), "{code}");
+        }
     }
 
     #[test]

@@ -6,6 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
+use cimimport::source::Value;
 use cimimport::ucte::parse::{self, UcteFile};
 use cimimport::{Converted, Options};
 use cimmodel::{CimDataset, Element};
@@ -699,4 +700,72 @@ fn phase_shifter_steps_match_pypowsybl() {
             );
         }
     }
+}
+
+/// Primary control and short-circuit data of a node, a regulation's target and
+/// a block that is not read.
+#[test]
+fn what_is_left_out_is_kept() {
+    let node = |code: &str, kind: u8, rest: &str| {
+        format!(
+            "{:<97}{rest}",
+            format!(
+                "{code:<9}{:<13} 0 {kind} 400.00 0.00000 0.00000 -100.00 0.00000",
+                ""
+            )
+        )
+    };
+    let text = format!(
+        "##C 2007.05.01\n##N\n##ZBE\n{}\n{}\n##T\n\
+         BBE1AA11 BBE2AA11 1 0 400.0 400.0 1000. 0.5000 10.000 0.000000 0.000000 5000\n\
+         ##R\nBBE1AA11 BBE2AA11 1  1.00 10   0 400.0\n##TT\nBBE1AA11 BBE2AA11 1 0 0 1\n",
+        node("BBE1AA11", 3, " 5.00 100.000 2500.00 10.0000"),
+        node("BBE2AA11", 0, ""),
+    );
+    let model = cimimport::ucte("x.uct", text.as_bytes(), &Options::default()).unwrap();
+    let (_, ds) = decode(&model);
+    let of = |table: &str| {
+        let mut all = model.source.records.iter().filter(|r| r.table == table);
+        let first = all
+            .next()
+            .unwrap_or_else(|| panic!("{table}: {:?}", model.source));
+        assert!(all.next().is_none(), "{table}");
+        first
+    };
+    let fields = |table: &str| -> Vec<(&str, f64)> {
+        let fields = of(table).fields.iter();
+        fields
+            .map(|(name, v)| match v {
+                Value::Number(v) => (name.as_str(), *v),
+                other => panic!("{other:?}"),
+            })
+            .collect()
+    };
+    assert_eq!(
+        fields("N"),
+        [
+            ("primary control static", 5.0),
+            ("primary control power", 100.0),
+            ("short-circuit power", 2500.0),
+            ("X/R", 10.0)
+        ]
+    );
+    assert_eq!(fields("R"), [("U", 400.0)]);
+    for table in ["N", "R"] {
+        for id in &of(table).objects {
+            assert!(ds.entries.contains_key(id), "{table}: {id}");
+        }
+        assert!(!of(table).objects.is_empty(), "{table}");
+    }
+    assert!(!of("R").reversed);
+    let line = Value::Text("BBE1AA11 BBE2AA11 1 0 0 1".into());
+    assert_eq!(of("TT").fields, [("line".to_string(), line)]);
+
+    // A regulation without steps does not keep the higher voltage at node 2.
+    let text = text
+        .replace("1 0 400.0 400.0", "1 0 220.0 400.0")
+        .replace("  1.00 10   0 400.0", " 0.00  0   0 400.0");
+    let model = cimimport::ucte("x.uct", text.as_bytes(), &Options::default()).unwrap();
+    let mut regulations = (model.source.records.iter()).filter(|r| r.table == "R");
+    assert!(regulations.all(|r| r.reversed), "{:?}", model.source);
 }

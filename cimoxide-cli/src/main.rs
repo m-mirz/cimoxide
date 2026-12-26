@@ -49,9 +49,9 @@ fn usage() -> ! {
         "  cimox convert <case.m | file.uct | file.raw | file.rawx | file.dgs ...> [--out <dir/>] [--zip]"
     );
     eprintln!(
-        "                [--no-breakers] [--no-name-grouping] [--time <2026-01-01T00:00:00Z>]"
+        "                [--no-breakers] [--no-name-grouping] [--time <2026-01-01T00:00:00Z>] [--keep-source]"
     );
-    eprintln!("  cimox convert <CGMES 2.4.15 xml-files...> --out <dir/> [--zip]");
+    eprintln!("  cimox convert <CGMES 2.4.15 xml-files...> --out <dir/> [--zip] [--keep-source]");
     eprintln!("  cimox convert --to json <xml-files...> [--out <output.json>]");
     eprintln!("  cimox convert --to xml  <input.json>   [--out <output.xml>]");
     eprintln!("  cimox convert --to xml  <input.json>   --profile EQ,SSH [--out <dir/>]");
@@ -103,6 +103,7 @@ fn main() {
     let mut input_files: Vec<PathBuf> = Vec::new();
     let mut import = cimimport::Options::default();
     let mut zip = false;
+    let mut keep_source = false;
 
     let mut i = 1usize;
     while i < args.len() {
@@ -132,6 +133,7 @@ fn main() {
                 profile_str = Some(args[i].clone());
             }
             "--zip" => zip = true,
+            "--keep-source" => keep_source = true,
             "--no-breakers" => import.breakers = false,
             "--no-name-grouping" => import.name_grouping = false,
             "--time" => {
@@ -162,7 +164,7 @@ fn main() {
             );
             usage();
         }
-        cmd_import_convert(&input_files, out_path.as_deref(), zip, &import);
+        cmd_import_convert(&input_files, out_path.as_deref(), zip, keep_source, &import);
         return;
     }
     if input_files.iter().any(convertible) {
@@ -179,12 +181,12 @@ fn main() {
         && !input_files.is_empty()
         && input_files.iter().all(xml)
     {
-        cmd_cgmes24(&input_files, out_path.as_deref(), zip);
+        cmd_cgmes24(&input_files, out_path.as_deref(), zip, keep_source);
         return;
     }
-    if zip || !import.breakers || !import.name_grouping || import.time.is_some() {
+    if zip || keep_source || !import.breakers || !import.name_grouping || import.time.is_some() {
         eprintln!(
-            "error: --zip, --no-breakers, --no-name-grouping and --time are for MATPOWER, UCTE-DEF, PSS/E and DGS files"
+            "error: --zip, --no-breakers, --no-name-grouping, --time and --keep-source are for MATPOWER, UCTE-DEF, PSS/E and DGS files (--zip and --keep-source for CGMES 2.4.15 sets too)"
         );
         usage();
     }
@@ -217,11 +219,14 @@ fn main() {
 
 /// Each MATPOWER, UCTE-DEF, PSS/E or DGS file converted to CGMES: its profiles written
 /// into `out` (default the current directory), or one `<stem>.zip` there.
+/// With `keep_source` the values the conversion left out go into
+/// `<stem>.source.json` beside them, not into the zip: it is no part of the model.
 /// The written paths go to stdout, what the conversion decided to stderr.
 fn cmd_import_convert(
     files: &[PathBuf],
     out: Option<&std::path::Path>,
     zip: bool,
+    keep_source: bool,
     options: &cimimport::Options,
 ) {
     let dir = out.unwrap_or_else(|| std::path::Path::new("."));
@@ -260,6 +265,20 @@ fn cmd_import_convert(
                 println!("{}", path.display());
             }
         }
+        if keep_source && model.source.is_empty() {
+            eprintln!("{name}: note: no values are kept, as none were left out");
+        } else if keep_source {
+            let stem = file
+                .file_stem()
+                .map_or("model".into(), |s| s.to_string_lossy());
+            let path = dir.join(format!("{stem}.source.json"));
+            let of = file.file_name().unwrap_or_default().to_string_lossy();
+            or_die(
+                std::fs::write(&path, model.source.to_json(&of)),
+                &format!("error writing {}", path.display()),
+            );
+            println!("{}", path.display());
+        }
         eprintln!(
             "{name}: converted from {format}, {} file(s), {} note(s)",
             model.files.len(),
@@ -270,8 +289,9 @@ fn cmd_import_convert(
 
 /// A CGMES 2.4.15 model set converted to CGMES 3.0, into `out`, or into one
 /// `cgmes3.zip` there. The files keep their names, so `out` must be said, and
-/// must not be where they are.
-fn cmd_cgmes24(files: &[PathBuf], out: Option<&std::path::Path>, zip: bool) {
+/// must not be where they are. With `keep_source` the values that have no place
+/// in 3.0 go into `cgmes3.source.json` there.
+fn cmd_cgmes24(files: &[PathBuf], out: Option<&std::path::Path>, zip: bool, keep_source: bool) {
     let texts: Vec<(String, String)> = files
         .iter()
         .map(|f| {
@@ -296,6 +316,23 @@ fn cmd_cgmes24(files: &[PathBuf], out: Option<&std::path::Path>, zip: bool) {
     for note in &model.notes {
         eprintln!("note: {note}");
     }
+    let write_kept = || {
+        if !keep_source {
+            return;
+        }
+        if model.source.is_empty() {
+            eprintln!("note: no values are kept, as none were left out");
+            return;
+        }
+        let path = dir.join("cgmes3.source.json");
+        let names = files.iter().filter_map(|f| f.file_name());
+        let names: Vec<_> = names.map(|n| n.to_string_lossy()).collect();
+        or_die(
+            std::fs::write(&path, model.source.to_json(&names.join(", "))),
+            &format!("error writing {}", path.display()),
+        );
+        println!("{}", path.display());
+    };
     if zip {
         let path = dir.join("cgmes3.zip");
         or_die(
@@ -303,6 +340,7 @@ fn cmd_cgmes24(files: &[PathBuf], out: Option<&std::path::Path>, zip: bool) {
             &format!("error writing {}", path.display()),
         );
         println!("{}", path.display());
+        write_kept();
         return;
     }
     let sources: Vec<PathBuf> = files.iter().filter_map(|f| f.canonicalize().ok()).collect();
@@ -324,6 +362,7 @@ fn cmd_cgmes24(files: &[PathBuf], out: Option<&std::path::Path>, zip: bool) {
         );
         println!("{}", path.display());
     }
+    write_kept();
 }
 
 /// `files` as `(name, text)` in a deflated zip at `path`.

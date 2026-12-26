@@ -1,6 +1,7 @@
 //! A DGS file made up for these tests, converted to CGMES: every value here is
 //! computed by hand from the types and elements below.
 
+use cimimport::source::Value;
 use cimimport::{Converted, DgsError, Options};
 use cimmodel::{CimDataset, Element};
 
@@ -450,4 +451,29 @@ fn what_is_left_out_is_noted() {
     assert!(has(
         "1 protection and measurement not converted: 1 ElmRelay"
     ));
+}
+
+/// The row of what was left out is there by the file's own column names, with
+/// the object it became.
+#[test]
+fn the_rows_of_what_is_left_out_are_kept() {
+    let (model, ds) = convert(&GRID.replace(";constv;1;0;Hydro", ";vdroop;1;0;Hydro"));
+    assert!(model.notes.iter().any(|n| n.contains("voltage droop")));
+    assert_eq!(model.source.format, "dgs");
+    let of = |key: &str| model.source.records.iter().find(|r| r.key == key);
+    let machine = of("32").unwrap();
+    assert_eq!(machine.table, "ElmSym");
+    assert_eq!(
+        machine.objects,
+        [named(&ds, "SynchronousMachine", "G1").mrid()]
+    );
+    let field = |name: &str| {
+        let field = machine.fields.iter().find(|(n, _)| n == name);
+        field.map(|(_, v)| v.clone())
+    };
+    assert_eq!(field("av_mode"), Some(Value::Text("vdroop".into())));
+    assert_eq!(field("usetp"), Some(Value::Number(1.02)));
+    // The cubicle that nothing is at.
+    assert!(of("29").unwrap().objects.is_empty());
+    assert!(of("30").is_none(), "nothing of the line is left out");
 }
