@@ -13,10 +13,12 @@
 //!   the reactance of a classical machine, are the power flow data's `ZSORCE`. A
 //!   step-up transformer of the machine's own (`XTRAN`) is added to each
 //!   reactance, as CGMES has no place for it.
-//! - **Saturation** is given by its factors at 1.0 and 1.2 per unit. In the
-//!   quadrature axis of a round rotor PSS/E takes the direct axis's in the
-//!   proportion of the reactances, and with salient poles none. The curve through
-//!   the two points, quadratic or a power, CGMES does not say.
+//! - **Saturation** is given by its factors at 1.0 and 1.2 per unit. A round
+//!   rotor has the same in both axes, and with salient poles there is none in the
+//!   quadrature axis. That it counts there in the proportion of the reactances,
+//!   (Xq - Xl) / (Xd - Xl), is in the block diagram of IEC 61970-302 as in PSS/E,
+//!   and not in the factors. The curve through the two points, quadratic or a
+//!   power, CGMES does not say.
 //! - A classical machine without inertia is PSS/E's infinite bus, and CGMES asks
 //!   for an inertia: it gets one that nothing moves, [`STIFF`].
 //! - **The measured voltage's time constant** is an exciter's in PSS/E, and of a
@@ -913,16 +915,10 @@ fn detailed(
         factors[1],
     );
     if round {
-        let magnetising = get("XD") - get("XL");
-        let share = if magnetising > 0.0 {
-            (get("XQ") - get("XL")) / magnetising
-        } else {
-            0.0
-        };
         let attr = "SynchronousMachineDetailed.saturationFactorQAxis";
-        b.num(id, attr, factors[0] * share);
+        b.num(id, attr, factors[0]);
         let attr = "SynchronousMachineDetailed.saturationFactor120QAxis";
-        b.num(id, attr, factors[1] * share);
+        b.num(id, attr, factors[1]);
     }
 }
 

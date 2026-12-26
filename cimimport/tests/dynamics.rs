@@ -146,7 +146,6 @@ fn a_machine_is_per_unit_of_its_rating() {
         [of("tpdo"), of("tppdo"), of("tpqo"), of("tppqo")],
         [8.0, 0.03, 0.4, 0.05]
     );
-    let q = 1.55 / 1.65;
     has(
         m,
         &[
@@ -156,11 +155,8 @@ fn a_machine_is_per_unit_of_its_rating() {
             ("RotatingMachineDynamics.statorLeakageReactance", 0.3),
             ("RotatingMachineDynamics.saturationFactor", 0.1),
             ("RotatingMachineDynamics.saturationFactor120", 0.3),
-            ("SynchronousMachineDetailed.saturationFactorQAxis", 0.1 * q),
-            (
-                "SynchronousMachineDetailed.saturationFactor120QAxis",
-                0.3 * q,
-            ),
+            ("SynchronousMachineDetailed.saturationFactorQAxis", 0.1),
+            ("SynchronousMachineDetailed.saturationFactor120QAxis", 0.3),
         ],
     );
     // Its governor is on MBASE.
