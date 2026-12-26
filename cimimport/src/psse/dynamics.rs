@@ -172,6 +172,9 @@ enum Role {
 enum To {
     /// The attribute of this name.
     Num(&'static str),
+    /// The attribute of this name, but 0 has the program choose, which the class
+    /// cannot say.
+    Given(&'static str),
     /// One that is true for 1 and false for this other value.
     Flag(&'static str, i64),
     /// One with an enumeration's value for each number.
@@ -191,7 +194,7 @@ enum To {
     Unused,
 }
 
-use To::{Bus, Flag, Kind, Measured, Num, Rating, Signal, Unused, Zero};
+use To::{Bus, Flag, Given, Kind, Measured, Num, Rating, Signal, Unused, Zero};
 
 /// A model with a class of its own.
 struct Control {
@@ -373,6 +376,96 @@ const CONTROLS: &[Control] = &[
         besides: &[("uelin", "ExcIEEEST1AUELselectorKind.ignoreUELsignal")],
     },
     Control {
+        name: "ESST3A",
+        class: "ExcIEEEST3A",
+        role: Role::Exciter,
+        parameters: &[
+            ("TR", Measured),
+            ("VIMAX", Num("vimax")),
+            ("VIMIN", Num("vimin")),
+            ("KM", Num("km")),
+            ("TC", Num("tc")),
+            ("TB", Num("tb")),
+            ("KA", Num("ka")),
+            ("TA", Num("ta")),
+            ("VRMAX", Num("vrmax")),
+            ("VRMIN", Num("vrmin")),
+            ("KG", Num("kg")),
+            ("KP", Num("kp")),
+            ("KI", Num("ki")),
+            ("VBMAX", Num("vbmax")),
+            ("KC", Num("kc")),
+            ("XL", Num("xl")),
+            ("VGMAX", Num("vgmax")),
+            ("THETAP", Num("thetap")),
+            ("TM", Num("tm")),
+            ("VMMAX", Num("vmmax")),
+            ("VMMIN", Num("vmmin")),
+        ],
+        besides: &[],
+    },
+    Control {
+        name: "EXST1",
+        class: "ExcST1A",
+        role: Role::Exciter,
+        parameters: &[
+            ("TR", Measured),
+            ("VIMAX", Num("vimax")),
+            ("VIMIN", Num("vimin")),
+            ("TC", Num("tc")),
+            ("TB", Num("tb")),
+            ("KA", Num("ka")),
+            ("TA", Num("ta")),
+            ("VRMAX", Num("vrmax")),
+            ("VRMIN", Num("vrmin")),
+            ("KC", Num("kc")),
+            ("KF", Num("kf")),
+            ("TF", Num("tf")),
+        ],
+        // The class has more: a second lead and lag, limits before the last ones, a
+        // current limiter and a reactance, here all without effect.
+        besides: &[
+            ("tc1", "0"),
+            ("tb1", "0"),
+            ("vamax", "999"),
+            ("vamin", "-999"),
+            ("klr", "0"),
+            ("ilr", "0"),
+            ("xe", "0"),
+        ],
+    },
+    Control {
+        name: "ESAC6A",
+        class: "ExcIEEEAC6A",
+        role: Role::Exciter,
+        parameters: &[
+            ("TR", Measured),
+            ("KA", Num("ka")),
+            ("TA", Num("ta")),
+            ("TK", Num("tk")),
+            ("TB", Num("tb")),
+            ("TC", Num("tc")),
+            ("VAMAX", Num("vamax")),
+            ("VAMIN", Num("vamin")),
+            ("VRMAX", Num("vrmax")),
+            ("VRMIN", Num("vrmin")),
+            ("TE", Num("te")),
+            ("VFELIM", Num("vfelim")),
+            ("KH", Num("kh")),
+            ("VHMAX", Num("vhmax")),
+            ("TH", Num("th")),
+            ("TJ", Num("tj")),
+            ("KC", Num("kc")),
+            ("KD", Num("kd")),
+            ("KE", Num("ke")),
+            ("E1", Num("ve1")),
+            ("SE1", Num("seve1")),
+            ("E2", Num("ve2")),
+            ("SE2", Num("seve2")),
+        ],
+        besides: &[],
+    },
+    Control {
         name: "ESDC1A",
         class: "ExcIEEEDC1A",
         role: Role::Exciter,
@@ -382,7 +475,7 @@ const CONTROLS: &[Control] = &[
             ("TA", Num("ta")),
             ("TB", Num("tb")),
             ("TC", Num("tc")),
-            ("VRMAX", Num("vrmax")),
+            ("VRMAX", Given("vrmax")),
             ("VRMIN", Num("vrmin")),
             ("KE", Num("ke")),
             ("TE", Num("te")),
@@ -397,6 +490,31 @@ const CONTROLS: &[Control] = &[
         // The exciter's output does not go below 0 in PSS/E. A limiter's signal,
         // of which there is none, would be at the gate.
         besides: &[("exclim", "true"), ("uelin", "true")],
+    },
+    Control {
+        name: "ESDC2A",
+        class: "ExcIEEEDC2A",
+        role: Role::Exciter,
+        parameters: &[
+            ("TR", Measured),
+            ("KA", Num("ka")),
+            ("TA", Num("ta")),
+            ("TB", Num("tb")),
+            ("TC", Num("tc")),
+            ("VRMAX", Given("vrmax")),
+            ("VRMIN", Num("vrmin")),
+            ("KE", Num("ke")),
+            ("TE", Num("te")),
+            ("KF", Num("kf")),
+            ("TF1", Num("tf")),
+            ("SWITCH", Zero),
+            ("E1", Num("efd1")),
+            ("SE1", Num("seefd1")),
+            ("E2", Num("efd2")),
+            ("SE2", Num("seefd2")),
+        ],
+        // As with ESDC1A, but here the limit is a number.
+        besides: &[("exclim", "0"), ("uelin", "true")],
     },
     Control {
         name: "TGOV1",
@@ -697,6 +815,7 @@ pub(super) fn write(b: &mut Builder, report: &mut Report, data: &Dynamics, at: &
     let machines = machines(b, report, data, at);
     let (mut exciters, mut seen) = (HashMap::new(), HashSet::new());
     let (mut lost, mut unfit, mut unattached) = (Vec::new(), Vec::new(), Vec::new());
+    let mut chosen = 0;
     // A stabilizer needs its exciter, which may be after it in the file.
     for stabilizers in [false, true] {
         for record in &data.records {
@@ -739,12 +858,21 @@ pub(super) fn write(b: &mut Builder, report: &mut Report, data: &Dynamics, at: &
                 unattached.push(source());
                 continue;
             }
+            // IEC 61970-302 has the constant chosen too, but for the regulator to
+            // begin at 0. PSS/E has it begin at a tenth of its limit.
+            let ke = values.numbers.iter().any(|&(a, v)| a == "ke" && v == 0.0);
+            chosen += usize::from(ke && control.name.starts_with("ESDC"));
             let object = write_control(b, control, &values, (machine.at, on), kind);
             if control.role == Role::Exciter {
                 exciters.insert(key, object);
             }
         }
     }
+    report.note(
+        chosen,
+        "DC exciter(s) with a KE of 0, which PSS/E computes from the operating point: written as \
+         0, from which another program may compute a slightly different one",
+    );
     let mut models: Vec<&str> = lost.iter().map(|r| r.table.as_str()).collect();
     models.sort_unstable();
     models.dedup();
@@ -966,9 +1094,13 @@ fn control_values(
                 signal = code;
                 let kind = match SIGNALS.get(usize::try_from(code).ok()?.wrapping_sub(1)) {
                     Some((kind, _)) => format!("InputSignalKind.{kind}"),
-                    // A second input that is not used, which the class asks for
-                    // all the same: its gain is 0 below.
-                    None if code == 0 => out.kinds.last()?.1.clone(),
+                    // A second input that is not used. The class asks for one all the
+                    // same, and another than the first: its gain is 0 below.
+                    None if code == 0 => {
+                        let first = &out.kinds.last()?.1;
+                        let mut kinds = SIGNALS.iter().map(|(k, _)| format!("InputSignalKind.{k}"));
+                        kinds.find(|kind| kind != first)?
+                    }
                     None => return None,
                 };
                 out.kinds.push((attr, kind));
@@ -987,6 +1119,8 @@ fn control_values(
             Measured => out.measured = value,
             Rating if value > 0.0 => out.base = value,
             Zero if value != 0.0 => return None,
+            Given(_) if value == 0.0 => return None,
+            Given(attr) => out.numbers.push((attr, value)),
             Rating | Zero | Unused => {}
         }
     }

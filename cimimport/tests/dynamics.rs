@@ -104,19 +104,15 @@ fn kept(model: &Model) -> Vec<(&str, &str)> {
         .collect()
 }
 
-#[test]
-fn every_control_is_written_whole() {
-    let model = convert(DYR);
-    assert_eq!(model.profiles, ["EQ", "SSH", "TP", "SV", "SC", "DY"]);
-    assert_eq!(kept(&model), []);
+/// What a validation finds of the objects of the dynamic data. An attribute the
+/// class asks for and no parameter gives would be missing.
+fn findings(model: &Model) -> Vec<String> {
     let written = model.clone().write().unwrap();
     assert!(written.files.last().unwrap().0.ends_with("t_DY.xml"));
     let decode = |(_, text): &(String, String)| CimDataset::decode_str(text).unwrap();
     let files: Vec<CimDataset> = written.files.iter().map(decode).collect();
-
-    // An attribute the class asks for and no parameter gives would be missing.
     let config = cimvalidation::combined_config(&files, None, None, false, false, Vec::new());
-    let found: Vec<String> = (cimvalidation::validate_files(files, &config).into_iter())
+    (cimvalidation::validate_files(files, &config).into_iter())
         .filter(|v| {
             let of = ["Exc", "Gov", "Pss", "SynchronousMachine", "VComp", "Remote"];
             of.iter().any(|c| v.class.starts_with(c)) && !v.rule_id.contains("shortCircuit")
@@ -124,8 +120,104 @@ fn every_control_is_written_whole() {
         // The power factor, which PSS/E does not have, and short-circuit data.
         .filter(|v| !v.rule_id.contains("mbaseEquation") && v.class != "SynchronousMachine")
         .map(|v| format!("{} {} {}", v.class, v.property, v.message))
-        .collect();
-    assert!(found.is_empty(), "{found:#?}");
+        .collect()
+}
+
+#[test]
+fn every_control_is_written_whole() {
+    let model = convert(DYR);
+    assert_eq!(model.profiles, ["EQ", "SSH", "TP", "SV", "SC", "DY"]);
+    assert_eq!(kept(&model), []);
+    assert_eq!(findings(&model), [""; 0]);
+}
+
+/// The other exciters, each with a stabilizer and another value for each
+/// parameter.
+#[test]
+fn an_exciter_has_each_parameter_in_its_place() {
+    let cases: [(&str, &str, &str, &str); 4] = [
+        (
+            "ESST3A",
+            "0.02 0.3 -0.2 8 1 5 20 0.01 99 -98 1.5 3.67 0.435 6.48 0.011 0.0098 4.86 3.33 0.4 97 -0.5",
+            "ExcIEEEST3A",
+            "tr vimax vimin km tc tb ka ta vrmax vrmin kg kp ki vbmax kc xl vgmax thetap tm vmmax vmmin",
+        ),
+        (
+            "EXST1",
+            "0.02 0.3 -0.2 1 10 75 0.03 9 -8 0.05 0.01 1.5",
+            "ExcST1A",
+            "tr vimax vimin tc tb ka ta vrmax vrmin kc kf tf",
+        ),
+        (
+            "ESAC6A",
+            "0.05 536 0.086 0.18 9 3 75 -74 44 -36 1.1 19 92 73 0.08 0.02 0.173 1.91 1.6 7.4 0.214 5.55 0.044",
+            "ExcIEEEAC6A",
+            "tr ka ta tk tb tc vamax vamin vrmax vrmin te vfelim kh vhmax th tj kc kd ke ve1 seve1 ve2 seve2",
+        ),
+        (
+            "ESDC2A",
+            "0.02 300 0.01 2 1 4.95 -4.9 1.2 1.33 0.1 0.675 0 2.29 0.117 3.05 0.279",
+            "ExcIEEEDC2A",
+            "tr ka ta tb tc vrmax vrmin ke te kf tf - efd1 seefd1 efd2 seefd2",
+        ),
+    ];
+    for (name, values, class, attrs) in cases {
+        let pss = "1 'IEEEST' '3' 1 0 0.01 0.0001 0 0 0 0 0 0 0 0 5 6 7 0.1 -0.1 0 0 /";
+        let dyr = format!("1 'GENROU' '3' {ROUND} /\n1 '{name}' '3' {values} /\n{pss}");
+        let model = convert(&dyr);
+        assert_eq!(kept(&model), [], "{name}");
+        let exciter = only(&model, class);
+        let mut given = 0;
+        for (attr, value) in attrs.split(' ').zip(values.split(' ')) {
+            given += 1;
+            let value: f64 = value.parse().unwrap();
+            match attr {
+                "-" => {}
+                "tr" => has(
+                    only(&model, "VCompIEEEType1"),
+                    &[("VCompIEEEType1.tr", value)],
+                ),
+                _ => has(exciter, &[(&format!("{class}.{attr}"), value)]),
+            }
+        }
+        assert_eq!(given, values.split(' ').count(), "{name}");
+        let on = "PowerSystemStabilizerDynamics.ExcitationSystemDynamics";
+        assert_eq!(only(&model, "Pss1A").get_ref(on), Some(exciter.mrid()));
+        assert_eq!(findings(&model), [""; 0], "{name}");
+    }
+}
+
+/// The class asks for a second input, of another kind than the first.
+#[test]
+fn an_input_that_is_not_used_has_no_gain() {
+    for first in [1, 3] {
+        let model = convert(&format!(
+            "1 'GENROU' '3' {ROUND} /\n1 'SEXS' '3' 0.1 10 100 0.05 -4 5 /\n\
+             1 'ST2CUT' '3' {first} 0 0 0 10 4 0.03 0 10 10 0.4 0.05 0.4 0.05 0 0 0.1 -0.1 0 0 /"
+        ));
+        has(only(&model, "Pss2ST"), &[("Pss2ST.k2", 0.0)]);
+        assert_eq!(findings(&model), [""; 0]);
+    }
+}
+
+/// PSS/E chooses what is 0: of the constant the class has it so too, of the limit
+/// it has not.
+#[test]
+fn a_dc_exciter_may_leave_values_to_the_program() {
+    let of = |vrmax: &str, ke: &str| {
+        convert(&format!(
+            "1 'GENROU' '3' {ROUND} /\n\
+             1 'ESDC2A' '3' 0.02 50 0.05 0 0 {vrmax} -3 {ke} 0.5 0.07 1.3 0 4 0.5 5.3 1.05 /"
+        ))
+    };
+    let notes = |model: &Model| model.notes.iter().filter(|n| n.contains("KE of 0")).count();
+    let model = of("4", "0");
+    has(only(&model, "ExcIEEEDC2A"), &[("ExcIEEEDC2A.ke", 0.0)]);
+    assert_eq!(notes(&model), 1);
+    assert_eq!(notes(&of("4", "1")), 0);
+    let model = of("0", "0");
+    assert_eq!(kept(&model), [("ESDC2A", "1 3")]);
+    assert_eq!(notes(&model), 0);
 }
 
 #[test]
