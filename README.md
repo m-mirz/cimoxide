@@ -19,17 +19,17 @@ cimox convert --to xml <input.json> [--profile EQ,SSH] [--out <output.xml|dir/>]
 # Convert MATPOWER cases (.m), UCTE-DEF files (.uct), PSS/E files (.raw, versions 32, 33 and
 # 35, and .rawx) and PowerFactory files (.dgs) to CGMES 3.0: <stem>_EQ.xml, _SSH, _TP, and _SV, _SC, _GL and _DL where the
 # file has their data, into --out (default .), or one <stem>.zip; the notes go to stderr.
-# --keep-source writes what CGMES has no place for (a MATPOWER case's costs, the series part of a
-# PSS/E FACTS device, a PowerFactory machine's droop) to <stem>.source.json, by the mRIDs of the
-# objects it belongs to, with the source's own names and units
+# What CGMES has no place for (a MATPOWER case's costs, the series part of a
+# PSS/E FACTS device, a PowerFactory machine's droop) goes beside them to <stem>.source.json, by the
+# mRIDs of the objects it belongs to, with the source's own names and units, unless --no-source is given
 cimox convert <case.m | file.uct | file.dgs ...> [--out <dir/>] [--zip]
               [--no-breakers] [--no-name-grouping] [--time <2026-01-01T00:00:00Z>]
-              [--keep-source]
+              [--no-source]
 
 # Convert a CGMES 2.4.15 model set, boundary files included, to CGMES 3.0. mRIDs and file names
-# stay; what changed or has no place in 3.0 goes to stderr, and its values, with --keep-source, to
+# stay; what changed or has no place in 3.0 goes to stderr, and its values to
 # cgmes3.source.json. Dynamics files are left out.
-cimox convert <xml-files...> --out <dir/> [--zip] [--keep-source]
+cimox convert <xml-files...> --out <dir/> [--zip] [--no-source]
 
 # Run SHACL + SPARQL validation
 cimox validate [--profiles EQ,SSH,...] [--solved] [--not-solved]

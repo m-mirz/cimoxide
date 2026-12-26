@@ -44,9 +44,9 @@ fn a_matpower_case_becomes_its_profiles() {
     ]);
     assert!(run.status.success(), "{}", text(&run.stderr));
     let written: Vec<String> = text(&run.stdout).lines().map(str::to_string).collect();
-    let names: Vec<String> = ["EQ", "SSH", "TP", "SV"]
+    let names: Vec<String> = ["_EQ.xml", "_SSH.xml", "_TP.xml", "_SV.xml", ".source.json"]
         .iter()
-        .map(|p| dir.join(format!("case14_{p}.xml")).display().to_string())
+        .map(|end| dir.join(format!("case14{end}")).display().to_string())
         .collect();
     assert_eq!(written, names, "the written paths, on stdout");
     for path in &names {
@@ -61,15 +61,14 @@ fn a_matpower_case_becomes_its_profiles() {
 }
 
 #[test]
-fn what_is_left_out_goes_beside_the_model_on_request() {
+fn what_is_left_out_goes_beside_the_model() {
     let case = grids().join("matpower/case14.m");
-    let dir = out("keep-source");
+    let dir = out("source");
     let run = cimox(&[
         "convert",
         case.to_str().unwrap(),
         "--out",
         dir.to_str().unwrap(),
-        "--keep-source",
     ]);
     assert!(run.status.success(), "{}", text(&run.stderr));
     let kept = dir.join("case14.source.json");
@@ -77,6 +76,17 @@ fn what_is_left_out_goes_beside_the_model_on_request() {
     let json = std::fs::read_to_string(kept).unwrap();
     assert!(json.contains("\"file\": \"case14.m\""), "{json}");
     assert_eq!(json.matches("\"table\":\"gencost\"").count(), 5, "{json}");
+
+    let dir = out("no-source");
+    let run = cimox(&[
+        "convert",
+        case.to_str().unwrap(),
+        "--out",
+        dir.to_str().unwrap(),
+        "--no-source",
+    ]);
+    assert!(run.status.success(), "{}", text(&run.stderr));
+    assert!(!dir.join("case14.source.json").exists());
 }
 
 #[test]
@@ -229,15 +239,6 @@ fn a_cgmes_2_4_set_becomes_3_0() {
     let new = std::fs::read_to_string(to.join("g_EQ.xml")).unwrap();
     assert!(new.contains("CoreEquipment-EU/3.0") && !new.contains("cim16"));
     let kept = to.join("cgmes3.source.json");
-    assert!(!kept.exists());
-    let run = cimox(&[
-        "convert",
-        eq,
-        "--out",
-        to.to_str().unwrap(),
-        "--keep-source",
-    ]);
-    assert!(run.status.success(), "{}", text(&run.stderr));
     let json = std::fs::read_to_string(kept).unwrap();
     assert!(json.contains("GeneratingUnit.initialP"), "{json}");
 }

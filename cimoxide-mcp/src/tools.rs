@@ -169,7 +169,7 @@ pub fn definitions() -> Value {
             "name": "convert",
             "title": "Convert MATPOWER, UCTE-DEF, PSS/E, PowerFactory or CGMES 2.4.15 to CGMES 3.0",
             "description": "Convert a MATPOWER case (`.m`), a UCTE-DEF file (`.uct`), a PSS/E file (`.raw`, versions 32, 33 and 35, or `.rawx`), a PowerFactory DGS file (`.dgs`) or a directory of CGMES 2.4.15 files to CGMES 3.0 and write its profiles (EQ, SSH, TP, and where the file has \
-    their data SV, SC, GL and DL) into a directory, a model set of its own that every other tool then reads by `path`. Returns the files written \
+    their data SV, SC, GL and DL) into a directory, a model set of its own that every other tool then reads by `path`. The values of what CGMES has no place for go beside them into `<name>.source.json`. Returns the files written \
     and the notes: what the conversion invented, assumed or left out (substations it grouped, breakers it added, data CGMES has no place for).",
             "inputSchema": { "type": "object", "properties": {
                 "source": { "type": "string", "description": "The `.m`, `.uct`, `.raw`, `.rawx` or `.dgs` file, or the directory of a CGMES 2.4.15 model set, relative to the workspace." },
@@ -1211,7 +1211,7 @@ fn convert(session: &mut Session, args: &Value) -> Result<String, String> {
         name_grouping: flag("name_grouping"),
         time: None,
     };
-    let model = if set {
+    let mut model = if set {
         if dir.canonicalize().ok() == path.canonicalize().ok() {
             return Err(
                 "`output` is the source's own directory; the files keep their names".into(),
@@ -1235,6 +1235,13 @@ fn convert(session: &mut Session, args: &Value) -> Result<String, String> {
         cimimport::convert(&shown, &bytes, &options)
             .map_err(|e| format!("converting {shown}: {e}"))?
     };
+    let stem = match set {
+        true => "cgmes3".into(),
+        false => path.file_stem().unwrap_or_default().to_string_lossy(),
+    };
+    let of = path.file_name().unwrap_or_default().to_string_lossy();
+    let kept = model.source.file(&stem, &of);
+    model.files.extend(kept);
     if !bool_arg(args, "overwrite")
         && let Some((name, _)) = model.files.iter().find(|(name, _)| dir.join(name).exists())
     {

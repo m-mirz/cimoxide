@@ -79,6 +79,12 @@ impl SourceData {
         self.records.is_empty()
     }
 
+    /// The file for it, `<stem>.source.json` and its text, to write beside the
+    /// model's; none where nothing was left out. `of` is the source's name.
+    pub fn file(&self, stem: &str, of: &str) -> Option<(String, String)> {
+        (!self.is_empty()).then(|| (format!("{stem}.source.json"), self.to_json(of)))
+    }
+
     /// As JSON, a record a line: `format`, `file` (the source's name), `values`
     /// and `records`. `objects`, `reversed` and `values` are left out where
     /// empty or false; a number JSON has no form for is a text, `inf`.
