@@ -4,7 +4,8 @@
 //!
 //! A conversion takes a file's contents and gives the model's files as text,
 //! EQ, SSH, TP and, where the source has them, SV, SC, GL and DL, with what it
-//! had to decide on the case's behalf as [`Converted::notes`]. Nothing here
+//! had to decide on the case's behalf as [`Converted::notes`]; [`read`] gives the
+//! model's objects instead, without a detour through text. Nothing here
 //! touches the filesystem, so the same code runs in the CLI, the language server
 //! and in WebAssembly.
 //!
@@ -26,6 +27,9 @@
 //! assert_eq!(names, ["two_EQ.xml", "two_SSH.xml", "two_TP.xml", "two_SV.xml"]);
 //! ```
 
+use cimmodel::CimDataset;
+use cimmodel::convert::dataset_to_xml_for_profile;
+
 pub mod build;
 pub mod cgmes24;
 pub mod dc;
@@ -43,7 +47,7 @@ pub use psse::PsseError;
 pub use source::{SourceData, SourceRecord};
 pub use ucte::UcteError;
 
-/// A converted model.
+/// A converted model as its files.
 #[derive(Clone, Debug)]
 pub struct Converted {
     /// `(file name, RDF/XML)`, one per profile: EQ, SSH, TP and, from a
@@ -57,6 +61,41 @@ pub struct Converted {
     /// The values of what the notes say was left out, or written as something
     /// near it.
     pub source: SourceData,
+}
+
+/// A converted model as its objects, all profiles in one dataset: for a program
+/// that goes on with them, and would only decode the files again.
+#[derive(Clone)]
+pub struct Model {
+    /// As the files of [`Converted`] would decode, but that no object is marked
+    /// as only described.
+    pub ds: CimDataset,
+    /// What the files' names start with.
+    pub stem: String,
+    /// The profiles the model has, by their codes: `EQ`.
+    pub profiles: Vec<&'static str>,
+    /// As [`Converted::notes`].
+    pub notes: Vec<String>,
+    /// As [`Converted::models`].
+    pub models: Vec<String>,
+    /// As [`Converted::source`].
+    pub source: SourceData,
+}
+
+impl Model {
+    /// The model's files, a `<stem>_<profile>.xml` for each profile.
+    pub fn write(self) -> Result<Converted, Box<dyn std::error::Error>> {
+        let files = self.profiles.iter().map(|code| {
+            let xml = dataset_to_xml_for_profile(&self.ds, code)?;
+            Ok((format!("{}_{code}.xml", self.stem), xml))
+        });
+        Ok(Converted {
+            files: files.collect::<Result<_, Box<dyn std::error::Error>>>()?,
+            notes: self.notes,
+            models: self.models,
+            source: self.source,
+        })
+    }
 }
 
 /// How a conversion builds the model.
@@ -93,7 +132,10 @@ pub fn matpower(
     options: &Options,
 ) -> Result<Converted, MatpowerError> {
     let case = matpower::parse::parse(text)?;
-    matpower::map::convert(&case, stem(file_name), options)
+    let model = matpower::map::convert(&case, stem(file_name), options)?;
+    model
+        .write()
+        .map_err(|e| MatpowerError::Unsupported(format!("writing the model: {e}")))
 }
 
 /// Converts the UCTE-DEF file `bytes`, read from the file `file_name`, whose
@@ -101,7 +143,8 @@ pub fn matpower(
 /// their columns are counted in bytes.
 pub fn ucte(file_name: &str, bytes: &[u8], options: &Options) -> Result<Converted, UcteError> {
     let file = ucte::parse::parse(bytes)?;
-    ucte::map::convert(&file, stem(file_name), options)
+    let model = ucte::map::convert(&file, stem(file_name), options)?;
+    model.write().map_err(|e| UcteError::Write(e.to_string()))
 }
 
 /// Converts the PSS/E power flow data `bytes`, read from the file `file_name`,
@@ -110,7 +153,10 @@ pub fn ucte(file_name: &str, bytes: &[u8], options: &Options) -> Result<Converte
 /// told by the bytes too.
 pub fn psse(file_name: &str, bytes: &[u8], options: &Options) -> Result<Converted, PsseError> {
     let case = psse::parse::parse(bytes)?;
-    psse::map::convert(&case, stem(file_name), options)
+    let model = psse::map::convert(&case, stem(file_name), options)?;
+    model
+        .write()
+        .map_err(|e| PsseError::Unsupported(format!("writing the model: {e}")))
 }
 
 /// Converts the PowerFactory DGS file `bytes`, read from the file `file_name`,
@@ -118,7 +164,10 @@ pub fn psse(file_name: &str, bytes: &[u8], options: &Options) -> Result<Converte
 /// Latin-1.
 pub fn dgs(file_name: &str, bytes: &[u8], options: &Options) -> Result<Converted, DgsError> {
     let file = dgs::parse::parse(bytes)?;
-    dgs::map::convert(&file, stem(file_name), options)
+    let model = dgs::map::convert(&file, stem(file_name), options)?;
+    model
+        .write()
+        .map_err(|e| DgsError::Unsupported(format!("writing the model: {e}")))
 }
 
 /// Converts a CGMES 2.4.15 model set, `(file name, RDF/XML)` each, to CGMES
@@ -223,6 +272,26 @@ pub fn convert(
         Some(Format::Ucte) => ucte(file_name, bytes, options).map_err(ConvertError::Ucte),
         Some(Format::Psse) => psse(file_name, bytes, options).map_err(ConvertError::Psse),
         Some(Format::Dgs) => dgs(file_name, bytes, options).map_err(ConvertError::Dgs),
+        None => Err(ConvertError::Unknown(file_name.to_string())),
+    }
+}
+
+/// As [`convert`], but gives the model's objects and writes no text.
+pub fn read(file_name: &str, bytes: &[u8], options: &Options) -> Result<Model, ConvertError> {
+    let stem = stem(file_name);
+    match Format::of(file_name) {
+        Some(Format::Matpower) => matpower::parse::parse(&String::from_utf8_lossy(bytes))
+            .and_then(|case| matpower::map::convert(&case, stem, options))
+            .map_err(ConvertError::Matpower),
+        Some(Format::Ucte) => ucte::parse::parse(bytes)
+            .and_then(|file| ucte::map::convert(&file, stem, options))
+            .map_err(ConvertError::Ucte),
+        Some(Format::Psse) => psse::parse::parse(bytes)
+            .and_then(|case| psse::map::convert(&case, stem, options))
+            .map_err(ConvertError::Psse),
+        Some(Format::Dgs) => dgs::parse::parse(bytes)
+            .and_then(|file| dgs::map::convert(&file, stem, options))
+            .map_err(ConvertError::Dgs),
         None => Err(ConvertError::Unknown(file_name.to_string())),
     }
 }

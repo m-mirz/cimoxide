@@ -58,7 +58,7 @@ use crate::grid::{
     machine_values, phase_changer, positive, ratings, terminal, transformer_end, voltage_control,
 };
 use crate::source::Value;
-use crate::{Converted, Options, SourceData, SourceRecord};
+use crate::{Model, Options, SourceData, SourceRecord};
 
 /// A row of `mpc.branch`, resolved.
 struct Branch {
@@ -76,11 +76,7 @@ fn col(row: &[f64], i: usize, default: f64) -> f64 {
     row.get(i).copied().unwrap_or(default)
 }
 
-pub fn convert(
-    case: &MatpowerCase,
-    stem: &str,
-    options: &Options,
-) -> Result<Converted, MatpowerError> {
+pub fn convert(case: &MatpowerCase, stem: &str, options: &Options) -> Result<Model, MatpowerError> {
     let n = case.bus.len();
     let base_mva = case.base_mva;
     let seed = case.name.as_deref().unwrap_or(stem);
@@ -740,11 +736,11 @@ pub fn convert(
 
     let description = format!("Converted from the MATPOWER case {seed} by cimoxide-import");
     let header = Header::new("matpower", description, options);
-    let Finished { files, models } = b
-        .finish(stem, &header, &crate::build::PROFILES)
-        .map_err(|e| MatpowerError::Unsupported(format!("writing the model: {e}")))?;
-    Ok(Converted {
-        files,
+    let Finished { ds, models } = b.finish(&header, &crate::build::PROFILES);
+    Ok(Model {
+        ds,
+        stem: stem.to_string(),
+        profiles: crate::build::PROFILES.to_vec(),
         notes,
         models,
         source,
