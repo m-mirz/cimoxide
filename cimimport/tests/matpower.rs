@@ -479,6 +479,139 @@ fn what_is_not_converted_is_said() {
     );
 }
 
+/// What is left out is kept as the case has it, by the mRIDs of what its rows became.
+#[test]
+fn what_is_not_converted_is_kept() {
+    use cimimport::source::Value;
+
+    let name = "pglib/pglib_opf_case300_ieee.m";
+    let (case, model) = (parse::parse(&text(name)).unwrap(), convert(name));
+    let (files, ds) = decode(&model);
+    let headers: Vec<&str> = files
+        .iter()
+        .map(|f| of_type(f, "FullModel")[0].mrid())
+        .collect();
+    assert_eq!(model.models, headers);
+    assert_eq!(model.source.format, "matpower");
+    assert_eq!(
+        model.source.values,
+        [("baseMVA".to_string(), Value::Number(case.base_mva))]
+    );
+    let of = |table: &str| -> Vec<_> {
+        let records = model.source.records.iter();
+        records.filter(|r| r.table == table).collect()
+    };
+    let described = |id: &str| {
+        ds.entries[id]
+            .get_str("IdentifiedObject.description")
+            .unwrap()
+    };
+
+    let costs = of("gencost");
+    assert_eq!(costs.len(), case.gens.len());
+    let parse::Data::Rows(rows) = &case.unmapped[0].data else {
+        panic!("gencost is a plain matrix")
+    };
+    for (record, row) in costs.iter().zip(rows) {
+        assert_eq!(record.objects.len(), 1);
+        assert_eq!(
+            described(&record.objects[0]),
+            format!("MATPOWER gen {}", record.key)
+        );
+        assert_eq!(
+            record.fields[4],
+            ("COST".into(), Value::Numbers(row[4..].to_vec()))
+        );
+    }
+
+    // The bus at each object's terminal 1, to say which way round the row is.
+    let first_bus: HashMap<&str, &str> = of_type(&ds, "Terminal")
+        .into_iter()
+        .filter(|t| t.get_str("ACDCTerminal.sequenceNumber") == Some("1"))
+        .map(|t| {
+            (
+                t.get_ref("Terminal.ConductingEquipment").unwrap(),
+                described(t.get_ref("Terminal.TopologicalNode").unwrap()),
+            )
+        })
+        .collect();
+    let limits = of("branch");
+    assert_eq!(limits.len(), case.branch.len());
+    for record in &limits {
+        let row = &case.branch[record.key.parse::<usize>().unwrap() - 1];
+        let object = record.objects[0].as_str();
+        assert_eq!(described(object), format!("MATPOWER branch {}", record.key));
+        assert_eq!(
+            record.fields,
+            [
+                ("ANGMIN".to_string(), Value::Number(row[parse::ANGMIN])),
+                ("ANGMAX".to_string(), Value::Number(row[parse::ANGMAX])),
+            ]
+        );
+        let first = row[if record.reversed {
+            parse::T_BUS
+        } else {
+            parse::F_BUS
+        }];
+        assert_eq!(first_bus[object], format!("MATPOWER bus {first}"));
+    }
+    assert!(limits.iter().any(|r| r.reversed) && limits.iter().any(|r| !r.reversed));
+}
+
+/// Zones and texts, columns CGMES has no place for, reactive costs, and values that
+/// are not what the case ends with.
+#[test]
+fn every_kind_of_left_out_data_is_kept_or_said_to_be_lost() {
+    use cimimport::source::Value;
+
+    let model = convert("matpower/case_ACTIVSg200.m");
+    let count = |table: &str| {
+        let records = model.source.records.iter();
+        records.filter(|r| r.table == table).count()
+    };
+    assert_eq!((count("bus"), count("gentype")), (200, 49));
+
+    let case = |more: &str| {
+        let text = format!(
+            "function mpc = t
+mpc.version = '2';
+mpc.baseMVA = 100;
+mpc.bus = [1 3 0 0 0 0 1 1 0 110 1 1.1 0.9; 2 1 50 10 0 0 1 1 0 110 1 1.1 0.9];
+mpc.gen = [1 50 10 99 -99 1 100 1 100 0 0 0 0 0 0 0 0 7 0 0 0.5];
+mpc.branch = [1 2 0.01 0.1 0.02 100 0 0 0 0 1 -360 360];
+{more}
+"
+        );
+        cimimport::matpower("t.m", &text, &Options::default()).unwrap()
+    };
+    let model = case("mpc.gencost = [2 0 0 2 3 0; 2 0 0 2 1 0];\nmpc.dcline = [1 2 1 10];");
+    let tables: Vec<(&str, &str, usize)> = model
+        .source
+        .records
+        .iter()
+        .map(|r| (r.table.as_str(), r.key.as_str(), r.objects.len()))
+        .collect();
+    assert_eq!(
+        tables,
+        [
+            ("gencost", "1", 1),
+            ("gencost_q", "1", 1),
+            ("dcline", "1", 0),
+            ("gen", "1", 1),
+            ("gen", "1", 1),
+        ]
+    );
+    let records = &model.source.records;
+    assert_eq!(records[0].objects, records[1].objects);
+    assert_eq!(records[3].fields[1], ("RAMP_10".into(), Value::Number(7.0)));
+    assert_eq!(records[4].fields, [("APF".into(), Value::Number(0.5))]);
+
+    let model = case("mpc.gencost = [2 0 0 2 3 0];\nmpc.gencost(:, 5) = 4;");
+    assert!(model.source.records.iter().all(|r| r.table != "gencost"));
+    assert!(model.notes.iter().any(|n| n
+        == "mpc.gencost not converted, and its values not kept: MATLAB code computes or edits it"));
+}
+
 /// The substations, each as the sorted names of its busbars.
 fn substations(ds: &CimDataset) -> Vec<Vec<String>> {
     let level_of: HashMap<&str, &str> = of_type(ds, "VoltageLevel")

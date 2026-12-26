@@ -45,12 +45,12 @@
 use std::collections::{BTreeMap, HashMap};
 
 use super::parse::*;
-use crate::build::{Builder, Header, NO_STATE};
+use crate::build::{Builder, Finished, Header, NO_STATE};
 use crate::grid::{
     End, Machine, Point, SvState, UnionFind, branch_end, bus, current_limit, limit_set, limit_type,
     machine_values, positive, tap_table, voltage_control,
 };
-use crate::{Converted, Options};
+use crate::{Converted, Options, SourceData};
 
 /// A generator's reactive limit where the file gives none, MVAr: as good as
 /// unlimited, as UCTE's own `9000` is.
@@ -955,10 +955,15 @@ pub fn convert(file: &UcteFile, stem: &str, options: &Options) -> Result<Convert
         scenario_time: time_of(stem),
         ..Header::new("ucte", description, options)
     };
-    let files = b
+    let Finished { files, models } = b
         .finish(stem, &header, &NO_STATE)
         .map_err(|e| UcteError::Write(e.to_string()))?;
-    Ok(Converted { files, notes })
+    Ok(Converted {
+        files,
+        notes,
+        models,
+        source: SourceData::of("ucte"),
+    })
 }
 
 /// The country on the far side of X-node `x` from `near`, where its code names

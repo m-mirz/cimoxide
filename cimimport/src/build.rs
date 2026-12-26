@@ -54,6 +54,14 @@ impl Header {
     }
 }
 
+/// What [`Builder::finish`] writes.
+pub struct Finished {
+    /// `(file name, RDF/XML)`, one per profile.
+    pub files: Vec<(String, String)>,
+    /// The mRIDs of their `FullModel`s.
+    pub models: Vec<String>,
+}
+
 pub struct Builder {
     pub ds: CimDataset,
     seed: String,
@@ -204,19 +212,20 @@ impl Builder {
     /// The model's files, one per profile of `codes` ([`PROFILES`],
     /// [`SHORT_CIRCUIT`], [`NO_STATE`] or others), each with its header; each depends on
     /// the one before it (SV on TP, TP on SSH, SSH on EQ), but SC, GL and DL on
-    /// EQ, and is named `<stem>_<profile>.xml`.
+    /// EQ, and is named `<stem>_<profile>.xml`. With them their headers' mRIDs.
     pub fn finish(
         mut self,
         stem: &str,
         header: &Header,
         codes: &[&str],
-    ) -> Result<Vec<(String, String)>, Box<dyn std::error::Error>> {
+    ) -> Result<Finished, Box<dyn std::error::Error>> {
         let profiles = self
             .reg
             .schema("cgmes")
             .expect("the CGMES family is registered")
             .profiles;
         let full_model = self.class("FullModel");
+        let mut models = Vec::with_capacity(codes.len());
         let mut previous: Option<String> = None;
         let mut equipment: Option<String> = None;
         for &code in codes {
@@ -252,17 +261,15 @@ impl Builder {
             if code == "EQ" {
                 equipment = Some(id.clone());
             }
+            models.push(id.clone());
             previous = Some(id);
         }
-        codes
-            .iter()
-            .map(|code| {
-                Ok((
-                    format!("{stem}_{code}.xml"),
-                    dataset_to_xml_for_profile(&self.ds, code)?,
-                ))
-            })
-            .collect()
+        let mut files = Vec::with_capacity(codes.len());
+        for code in codes {
+            let xml = dataset_to_xml_for_profile(&self.ds, code)?;
+            files.push((format!("{stem}_{code}.xml"), xml));
+        }
+        Ok(Finished { files, models })
     }
 }
 

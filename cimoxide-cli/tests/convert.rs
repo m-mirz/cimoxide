@@ -61,6 +61,25 @@ fn a_matpower_case_becomes_its_profiles() {
 }
 
 #[test]
+fn what_is_left_out_goes_beside_the_model_on_request() {
+    let case = grids().join("matpower/case14.m");
+    let dir = out("keep-source");
+    let run = cimox(&[
+        "convert",
+        case.to_str().unwrap(),
+        "--out",
+        dir.to_str().unwrap(),
+        "--keep-source",
+    ]);
+    assert!(run.status.success(), "{}", text(&run.stderr));
+    let kept = dir.join("case14.source.json");
+    assert!(text(&run.stdout).ends_with(&format!("{}\n", kept.display())));
+    let json = std::fs::read_to_string(kept).unwrap();
+    assert!(json.contains("\"file\": \"case14.m\""), "{json}");
+    assert_eq!(json.matches("\"table\":\"gencost\"").count(), 5, "{json}");
+}
+
+#[test]
 fn a_ucte_file_becomes_one_zip() {
     let file = grids().join("powsybl-open-rao/files/cases/common/TestCase12Nodes.uct");
     let dir = out("ucte");

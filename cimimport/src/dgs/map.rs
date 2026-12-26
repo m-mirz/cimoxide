@@ -33,9 +33,9 @@
 use std::collections::{BTreeMap, HashMap};
 
 use super::parse::{DgsError, File, Object};
-use crate::build::{Builder, Header};
+use crate::build::{Builder, Finished, Header};
 use crate::grid::{self, SvState, UnionFind, kv_text, positive, terminal};
-use crate::{Converted, Options};
+use crate::{Converted, Options, SourceData};
 
 /// The base of the least impedance a branch gets, per unit of 100 MVA: no solver
 /// takes none.
@@ -967,9 +967,14 @@ pub fn convert(file: &File, stem: &str, options: &Options) -> Result<Converted, 
     let notes = notes.collect();
     let description = format!("Converted from the DGS file {stem} by cimoxide-import");
     let header = Header::new("dgs", description, options);
-    let files = map
+    let Finished { files, models } = map
         .b
         .finish(stem, &header, &codes)
         .map_err(|e| DgsError::Unsupported(format!("writing the model: {e}")))?;
-    Ok(Converted { files, notes })
+    Ok(Converted {
+        files,
+        notes,
+        models,
+        source: SourceData::of("dgs"),
+    })
 }

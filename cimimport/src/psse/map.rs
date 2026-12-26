@@ -55,14 +55,14 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use super::dc::{self, Ac, Told};
 use super::motor;
 use super::parse::{Case, Correction, PsseError, Transformer, Winding};
-use crate::build::{Builder, Header};
+use crate::build::{Builder, Finished, Header};
 use crate::grid::{
     self, End, Impedance, Layout, Machine, Point, STAR, Steps, SvState, UnionFind, branch_class,
     branch_end, branch_values, end_values, fixed_shift, islands, limit_type, linear_shunt,
     machine_values, percent, phase_changer, phase_table, positive, ratings, ratio_changer,
     shunt_sections, tap_table, terminal, transformer_end, voltage_control,
 };
-use crate::{Converted, Options};
+use crate::{Converted, Options, SourceData};
 
 /// The reactance, per unit, given to a transformer that has no impedance: no
 /// solver takes none.
@@ -1785,10 +1785,15 @@ pub fn convert(case: &Case, stem: &str, options: &Options) -> Result<Converted, 
     } else {
         &crate::build::PROFILES
     };
-    let files = b
+    let Finished { files, models } = b
         .finish(stem, &header, profiles)
         .map_err(|e| PsseError::Unsupported(format!("writing the model: {e}")))?;
-    Ok(Converted { files, notes })
+    Ok(Converted {
+        files,
+        notes,
+        models,
+        source: SourceData::of("psse"),
+    })
 }
 
 /// Whether each step adds as much as the first.

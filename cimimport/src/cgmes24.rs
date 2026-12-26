@@ -15,8 +15,8 @@ use cimmodel::convert::dataset_to_xml_for_profile;
 use cimmodel::registry::type_registry;
 use cimmodel::{CimDataset, Element, FieldValue};
 
-use crate::Converted;
 use crate::build::uuid_v5;
+use crate::{Converted, SourceData};
 
 /// Why a set was not converted.
 #[derive(Debug)]
@@ -230,12 +230,15 @@ pub fn convert(files: &[(&str, &str)]) -> Result<Converted, Cgmes24Error> {
 
     let mut out = Vec::new();
     let mut names = HashSet::new();
+    let mut models = Vec::new();
     for file in &set {
-        write(file, &mut out, &mut names, &mut notes)?;
+        models.extend(write(file, &mut out, &mut names, &mut notes)?);
     }
     Ok(Converted {
         files: out,
         notes: notes.lines(),
+        models,
+        source: SourceData::of("cgmes24"),
     })
 }
 
@@ -1031,7 +1034,7 @@ fn write(
     out: &mut Vec<(String, String)>,
     names: &mut HashSet<String>,
     notes: &mut Notes,
-) -> Result<(), Cgmes24Error> {
+) -> Result<Vec<String>, Cgmes24Error> {
     let error = |e: Box<dyn std::error::Error>| Cgmes24Error(format!("{}: {e}", file.name));
     let profiles = type_registry()
         .schema("cgmes")
@@ -1052,6 +1055,7 @@ fn write(
     let header = file.header().expect("read finds the profile there").clone();
     ds.remove(header.mrid());
     let mut written = CimDataset::new();
+    let mut models = Vec::new();
     for (i, code) in codes.iter().enumerate() {
         let uri = profiles
             .iter()
@@ -1085,9 +1089,10 @@ fn write(
         }
         written.merge(content);
         out.push((file_name(&file.name, code, i == 0, names), xml));
+        models.push(id);
     }
     lost(&ds, &written, notes);
-    Ok(())
+    Ok(models)
 }
 
 /// Counts what `read` holds and `written` does not.

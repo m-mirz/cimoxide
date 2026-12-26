@@ -49,7 +49,7 @@ fn usage() -> ! {
         "  cimox convert <case.m | file.uct | file.raw | file.rawx | file.dgs ...> [--out <dir/>] [--zip]"
     );
     eprintln!(
-        "                [--no-breakers] [--no-name-grouping] [--time <2026-01-01T00:00:00Z>]"
+        "                [--no-breakers] [--no-name-grouping] [--time <2026-01-01T00:00:00Z>] [--keep-source]"
     );
     eprintln!("  cimox convert <CGMES 2.4.15 xml-files...> --out <dir/> [--zip]");
     eprintln!("  cimox convert --to json <xml-files...> [--out <output.json>]");
@@ -103,6 +103,7 @@ fn main() {
     let mut input_files: Vec<PathBuf> = Vec::new();
     let mut import = cimimport::Options::default();
     let mut zip = false;
+    let mut keep_source = false;
 
     let mut i = 1usize;
     while i < args.len() {
@@ -132,6 +133,7 @@ fn main() {
                 profile_str = Some(args[i].clone());
             }
             "--zip" => zip = true,
+            "--keep-source" => keep_source = true,
             "--no-breakers" => import.breakers = false,
             "--no-name-grouping" => import.name_grouping = false,
             "--time" => {
@@ -162,7 +164,7 @@ fn main() {
             );
             usage();
         }
-        cmd_import_convert(&input_files, out_path.as_deref(), zip, &import);
+        cmd_import_convert(&input_files, out_path.as_deref(), zip, keep_source, &import);
         return;
     }
     if input_files.iter().any(convertible) {
@@ -176,15 +178,16 @@ fn main() {
     if to_format.as_deref().is_none_or(|f| f == "cgmes")
         && profile_str.is_none()
         && import == cimimport::Options::default()
+        && !keep_source
         && !input_files.is_empty()
         && input_files.iter().all(xml)
     {
         cmd_cgmes24(&input_files, out_path.as_deref(), zip);
         return;
     }
-    if zip || !import.breakers || !import.name_grouping || import.time.is_some() {
+    if zip || keep_source || !import.breakers || !import.name_grouping || import.time.is_some() {
         eprintln!(
-            "error: --zip, --no-breakers, --no-name-grouping and --time are for MATPOWER, UCTE-DEF, PSS/E and DGS files"
+            "error: --zip, --no-breakers, --no-name-grouping, --time and --keep-source are for MATPOWER, UCTE-DEF, PSS/E and DGS files"
         );
         usage();
     }
@@ -217,11 +220,14 @@ fn main() {
 
 /// Each MATPOWER, UCTE-DEF, PSS/E or DGS file converted to CGMES: its profiles written
 /// into `out` (default the current directory), or one `<stem>.zip` there.
+/// With `keep_source` the values the conversion left out go into
+/// `<stem>.source.json` beside them, not into the zip: it is no part of the model.
 /// The written paths go to stdout, what the conversion decided to stderr.
 fn cmd_import_convert(
     files: &[PathBuf],
     out: Option<&std::path::Path>,
     zip: bool,
+    keep_source: bool,
     options: &cimimport::Options,
 ) {
     let dir = out.unwrap_or_else(|| std::path::Path::new("."));
@@ -259,6 +265,22 @@ fn cmd_import_convert(
                 );
                 println!("{}", path.display());
             }
+        }
+        if keep_source && model.source.is_empty() {
+            eprintln!(
+                "{name}: note: no values are kept: none were left out, or the format's are not kept yet"
+            );
+        } else if keep_source {
+            let stem = file
+                .file_stem()
+                .map_or("model".into(), |s| s.to_string_lossy());
+            let path = dir.join(format!("{stem}.source.json"));
+            let of = file.file_name().unwrap_or_default().to_string_lossy();
+            or_die(
+                std::fs::write(&path, model.source.to_json(&of)),
+                &format!("error writing {}", path.display()),
+            );
+            println!("{}", path.display());
         }
         eprintln!(
             "{name}: converted from {format}, {} file(s), {} note(s)",

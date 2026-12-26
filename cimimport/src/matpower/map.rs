@@ -50,14 +50,15 @@
 use std::collections::{BTreeMap, HashMap};
 
 use super::parse::*;
-use crate::build::{Builder, Header};
+use crate::build::{Builder, Finished, Header};
 pub use crate::grid::station_name;
 use crate::grid::{
     Bus, End, Impedance, Layout, Machine, STAR, SvState, UnionFind, branch_class, branch_end,
     branch_values, end_values, fixed_shift, islands, limit_type, linear_shunt, load,
     machine_values, phase_changer, positive, ratings, terminal, transformer_end, voltage_control,
 };
-use crate::{Converted, Options};
+use crate::source::Value;
+use crate::{Converted, Options, SourceData, SourceRecord};
 
 /// A row of `mpc.branch`, resolved.
 struct Branch {
@@ -373,6 +374,8 @@ pub fn convert(
 
     let (mut compensators, mut equivalent_branches) = (0usize, 0usize);
     let (mut charged, mut odd_impedance) = (0usize, 0usize);
+    // By row: whether terminal 1 is at the to side.
+    let mut reversed = Vec::with_capacity(branches.len());
     for br in &branches {
         let row = &case.branch[br.row];
         let (r, x, bch) = (row[BR_R], row[BR_X], row[BR_B]);
@@ -381,6 +384,7 @@ pub fn convert(
         // impedance. That is MATPOWER's to side unless the from side's
         // (tap·baseKV) is higher, when the transformer is built mirrored.
         let mirrored = br.transformer && tap * kv[br.from] > kv[br.to];
+        reversed.push(br.transformer && !mirrored);
         let z_base = kv[br.from] * kv[br.from] / base_mva;
         let z = Impedance {
             r: r * z_base,
@@ -715,67 +719,207 @@ pub fn convert(
     }
     sv.write(&mut b);
 
+    let objects = Objects {
+        bus: (0..n)
+            .map(|i| vec![node[i].clone(), tnode[i].clone()])
+            .collect(),
+        gens: (1..=case.gens.len())
+            .map(|k| b.id(&format!("gen:{k}")))
+            .collect(),
+        branch: branches.iter().map(|br| b.id(&br.key)).collect(),
+        reversed,
+    };
+    let mut source = SourceData::of("matpower");
+    source
+        .values
+        .push(("baseMVA".into(), Value::Number(base_mva)));
     for field in &case.unmapped {
-        notes.push(format!("mpc.{field} not converted"));
+        left_out_field(field, &objects, &mut source, &mut notes);
     }
-    notes.extend(ignored_columns(case));
+    left_out_columns(case, &objects, &mut source, &mut notes);
 
     let description = format!("Converted from the MATPOWER case {seed} by cimoxide-import");
     let header = Header::new("matpower", description, options);
-    let files = b
+    let Finished { files, models } = b
         .finish(stem, &header, &crate::build::PROFILES)
         .map_err(|e| MatpowerError::Unsupported(format!("writing the model: {e}")))?;
-    Ok(Converted { files, notes })
+    Ok(Converted {
+        files,
+        notes,
+        models,
+        source,
+    })
 }
 
-/// The columns that carry data CGMES has no place for, or that the conversion doesn't map, each
-/// noted where a case gives it. Mostly OPF input and results: the case itself keeps them, and
-/// the descriptions `MATPOWER bus/gen/branch {n}` find its rows again.
-fn ignored_columns(case: &MatpowerCase) -> Vec<String> {
-    // Rows with a non-zero value in columns `first..=last`.
-    let rows = |table: &[Vec<f64>], first: usize, last: usize| {
-        table
-            .iter()
-            .filter(|row| (first..=last).any(|i| col(row, i, 0.0) != 0.0))
-            .count()
+/// What the case's rows became, by row.
+struct Objects {
+    /// Its connectivity and its topological node.
+    bus: Vec<Vec<String>>,
+    gens: Vec<String>,
+    branch: Vec<String>,
+    /// Whether the branch's terminal 1 is at its to bus.
+    reversed: Vec<bool>,
+}
+
+const GENCOST: [&str; 4] = ["MODEL", "STARTUP", "SHUTDOWN", "NCOST"];
+
+/// Keeps a field of the case that the conversion does not map: `gencost` by its
+/// columns and generators, any other row by row.
+fn left_out_field(
+    field: &Unmapped,
+    objects: &Objects,
+    source: &mut SourceData,
+    notes: &mut Vec<String>,
+) {
+    let name = &field.name;
+    let record = |k: usize, fields| SourceRecord {
+        table: name.clone(),
+        key: (k + 1).to_string(),
+        fields,
+        ..SourceRecord::default()
     };
-    let mut notes = Vec::new();
+    let gens = objects.gens.len();
+    let records: Vec<SourceRecord> = match &field.data {
+        Data::Rows(rows) if name == "gencost" => rows
+            .iter()
+            .enumerate()
+            .map(|(k, row)| {
+                let mut fields: Vec<(String, Value)> = GENCOST
+                    .iter()
+                    .zip(row)
+                    .map(|(name, v)| (name.to_string(), Value::Number(*v)))
+                    .collect();
+                if let Some(cost) = row.get(GENCOST.len()..) {
+                    fields.push(("COST".into(), Value::Numbers(cost.to_vec())));
+                }
+                // A row per generator, or a second one for its reactive power. Any
+                // other number of rows does not say whose they are.
+                let whole = rows.len() == gens || rows.len() == 2 * gens;
+                let mut record = record(k, fields);
+                if whole {
+                    record.objects.push(objects.gens[k % gens].clone());
+                }
+                if whole && k >= gens {
+                    record.table = "gencost_q".into();
+                    record.key = (k - gens + 1).to_string();
+                }
+                record
+            })
+            .collect(),
+        Data::Rows(rows) => rows
+            .iter()
+            .enumerate()
+            .map(|(k, row)| record(k, vec![("row".into(), Value::Numbers(row.clone()))]))
+            .collect(),
+        Data::Cells(cells) => cells
+            .iter()
+            .enumerate()
+            .map(|(k, text)| record(k, vec![("row".into(), Value::Text(text.clone()))]))
+            .collect(),
+        Data::Unread(why) => {
+            notes.push(format!(
+                "mpc.{name} not converted, and its values not kept: {why}"
+            ));
+            return;
+        }
+    };
+    if records.is_empty() {
+        notes.push(format!("mpc.{name} not converted"));
+    }
+    source.leave_out(notes, records, |_| format!("mpc.{name} not converted"));
+}
+
+/// Keeps the columns that carry data CGMES has no place for, or that the conversion doesn't
+/// map, of the rows that give it. The results of an OPF are only noted: they are no data of the
+/// grid.
+fn left_out_columns(
+    case: &MatpowerCase,
+    objects: &Objects,
+    source: &mut SourceData,
+    notes: &mut Vec<String>,
+) {
+    let record = |table: &str, k: usize, row: &[f64], first: usize, names: &[&str]| SourceRecord {
+        table: table.to_string(),
+        key: (k + 1).to_string(),
+        fields: names
+            .iter()
+            .zip(row.get(first..).unwrap_or_default())
+            .map(|(name, v)| (name.to_string(), Value::Number(*v)))
+            .collect(),
+        ..SourceRecord::default()
+    };
+    let given =
+        |row: &[f64], first: usize, last: usize| (first..=last).any(|i| col(row, i, 0.0) != 0.0);
+
     let zones: std::collections::BTreeSet<i64> = case
         .bus
         .iter()
         .filter_map(|row| row.get(ZONE).map(|z| *z as i64))
         .collect();
     if zones.len() > 1 {
-        notes.push(format!("bus ZONE not converted ({} zones)", zones.len()));
+        let rows = case.bus.iter().enumerate();
+        let records = rows
+            .filter(|(_, row)| row.len() > ZONE)
+            .map(|(k, row)| SourceRecord {
+                objects: objects.bus[k].clone(),
+                ..record("bus", k, row, ZONE, &["ZONE"])
+            })
+            .collect();
+        source.leave_out(notes, records, |_| {
+            format!("bus ZONE not converted ({} zones)", zones.len())
+        });
     }
-    let mut note = |count: usize, what: &str| {
-        if count > 0 {
-            notes.push(format!("{what} of {count} row(s) not converted"));
-        }
-    };
-    note(
-        rows(&case.gens, PC1, QC2MAX),
-        "gen capability curve (PC1 to QC2MAX)",
-    );
-    note(
-        rows(&case.gens, RAMP_AGC, RAMP_Q),
-        "gen ramp rates (RAMP_AGC to RAMP_Q)",
-    );
-    note(rows(&case.gens, APF, APF), "gen APF");
+
+    let of_rows =
+        |what: &'static str| move |n: usize| format!("{what} of {n} row(s) not converted");
+    let gen_columns: [(usize, &[&str], &str); 3] = [
+        (
+            PC1,
+            &["PC1", "PC2", "QC1MIN", "QC1MAX", "QC2MIN", "QC2MAX"],
+            "gen capability curve (PC1 to QC2MAX)",
+        ),
+        (
+            RAMP_AGC,
+            &["RAMP_AGC", "RAMP_10", "RAMP_30", "RAMP_Q"],
+            "gen ramp rates (RAMP_AGC to RAMP_Q)",
+        ),
+        (APF, &["APF"], "gen APF"),
+    ];
+    for (first, names, what) in gen_columns {
+        let rows = case.gens.iter().enumerate();
+        let records = rows
+            .filter(|(_, row)| given(row, first, first + names.len() - 1))
+            .map(|(k, row)| SourceRecord {
+                objects: vec![objects.gens[k].clone()],
+                ..record("gen", k, row, first, names)
+            })
+            .collect();
+        source.leave_out(notes, records, of_rows(what));
+    }
     // A side limits only when it is non-zero and inside ±360 degrees, as MATPOWER reads it.
     let limiting = |a: f64| a != 0.0 && a.abs() < 360.0;
-    note(
-        case.branch
-            .iter()
-            .filter(|row| limiting(col(row, ANGMIN, 0.0)) || limiting(col(row, ANGMAX, 0.0)))
-            .count(),
-        "branch angle limits (ANGMIN, ANGMAX)",
+    let rows = case.branch.iter().enumerate();
+    let records = rows
+        .filter(|(_, row)| limiting(col(row, ANGMIN, 0.0)) || limiting(col(row, ANGMAX, 0.0)))
+        .map(|(k, row)| SourceRecord {
+            objects: vec![objects.branch[k].clone()],
+            reversed: objects.reversed[k],
+            ..record("branch", k, row, ANGMIN, &["ANGMIN", "ANGMAX"])
+        })
+        .collect();
+    source.leave_out(
+        notes,
+        records,
+        of_rows("branch angle limits (ANGMIN, ANGMAX)"),
     );
-    note(
-        rows(&case.bus, LAM_P, MU_VMIN)
-            + rows(&case.gens, MU_PMAX, MU_QMIN)
-            + rows(&case.branch, MU_SF, MU_ANGMAX),
-        "OPF results (LAM_P to MU_ANGMAX)",
-    );
-    notes
+
+    let results = |table: &[Vec<f64>], first: usize, last: usize| {
+        table.iter().filter(|row| given(row, first, last)).count()
+    };
+    let results = results(&case.bus, LAM_P, MU_VMIN)
+        + results(&case.gens, MU_PMAX, MU_QMIN)
+        + results(&case.branch, MU_SF, MU_ANGMAX);
+    if results > 0 {
+        notes.push(of_rows("OPF results (LAM_P to MU_ANGMAX)")(results));
+    }
 }
