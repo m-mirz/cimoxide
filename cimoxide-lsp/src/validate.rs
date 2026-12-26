@@ -22,6 +22,15 @@ use crate::index::{IdKind, Index};
 /// The code of the warning that a file is CGMES 2.4.15.
 pub const CGMES_2_4: &str = "cgmes-2.4.15";
 
+/// The first tag of `text`, for what is said of the whole file: a range that is
+/// empty would not be seen, and the first line can be the whole file.
+fn beginning(text: &str) -> Range {
+    let line = text.lines().next().unwrap_or_default();
+    let tag = &line[..line.find('>').map_or(line.len(), |at| at + 1)];
+    let end = Position::new(0, tag.encode_utf16().count() as u32);
+    Range::new(Position::default(), end)
+}
+
 /// What `cimox validate` takes as flags.
 #[derive(Debug, Default, Clone, serde::Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -199,7 +208,7 @@ pub fn validate(
             Ok(ds) => {
                 if ds.is_cgmes_2_4() {
                     diags.push(Diagnostic {
-                        range: Range::default(),
+                        range: beginning(text),
                         severity: Some(DiagnosticSeverity::WARNING),
                         code: Some(NumberOrString::String(CGMES_2_4.into())),
                         source: Some("cimoxide".into()),
@@ -500,6 +509,11 @@ mod tests {
                 .count()
         };
         assert_eq!((said(0), said(1)), (0, 1));
+        let shown = out[1].1.iter().find(|d| d.message.starts_with("CGMES"));
+        let first = files[1].1.lines().next().unwrap();
+        let range = shown.unwrap().range;
+        assert_eq!((range.start.character, range.end.line), (0, 0));
+        assert_eq!(range.end.character as usize, first.len());
     }
 
     #[test]

@@ -431,11 +431,21 @@ test("the warning of a CGMES 2.4.15 file offers to convert its set", async () =>
   await window.showTextDocument(old);
   const warning = await until("the warning", () => languages.getDiagnostics(old).find((d) => d.code === "cgmes-2.4.15"));
   const actions = await commands.executeCommand<CodeAction[]>("vscode.executeCodeActionProvider", old, warning.range);
-  const convert = actions.find((a) => a.title === "Convert the model set to CGMES 3.0")?.command;
+  const convert = actions.find((a) => a.title === "Convert to CGMES 3.0")?.command;
   assert.ok(convert, actions.map((a) => a.title).join(", "));
   const said = await answering(() => undefined, () => commands.executeCommand(convert.command, ...(convert.arguments ?? [])));
   assert.match(said.join(), /^Converted a_EQ\.xml from CGMES 2\.4\.15: 1 file in old-cgmes3/);
-  assert.ok(fs.readFileSync(path.join(data, "old-cgmes3", "a_EQ.xml"), "utf8").includes("CoreEquipment-EU/3.0"));
+  const converted = path.join(data, "old-cgmes3", "a_EQ.xml");
+  assert.ok(fs.readFileSync(converted, "utf8").includes("CoreEquipment-EU/3.0"));
+
+  // Selected in the Explorer, its files are one conversion; one that is 3.0 already is told of.
+  const other = Uri.file(path.join(dir, "b_EQ.xml"));
+  fs.copyFileSync(old.fsPath, other.fsPath);
+  fs.rmSync(path.join(data, "old-cgmes3"), { recursive: true });
+  const both = await answering(() => undefined, () => commands.executeCommand("cimoxide.convert", old, [old, other]));
+  assert.match(both.join(" | "), /^Converted a_EQ\.xml from CGMES 2\.4\.15: 2 files in old-cgmes3[^|]*$/);
+  const again = await answering(() => undefined, () => commands.executeCommand("cimoxide.convert", Uri.file(converted)));
+  assert.match(again.join(), /a_EQ\.xml not converted: .*2\.4\.15/);
   await commands.executeCommand("workbench.action.closeActiveEditor");
 });
 

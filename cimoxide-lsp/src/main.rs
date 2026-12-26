@@ -1284,7 +1284,7 @@ fn quick_fixes(
 fn conversion(uri: &Url, diagnostics: &[lsp_types::Diagnostic]) -> Option<CodeActionOrCommand> {
     let old = lsp_types::NumberOrString::String(validate::CGMES_2_4.into());
     let said = diagnostics.iter().find(|d| d.code.as_ref() == Some(&old))?;
-    let title = "Convert the model set to CGMES 3.0".to_string();
+    let title = "Convert to CGMES 3.0".to_string();
     Some(CodeActionOrCommand::CodeAction(CodeAction {
         title: title.clone(),
         kind: Some(CodeActionKind::QUICKFIX),

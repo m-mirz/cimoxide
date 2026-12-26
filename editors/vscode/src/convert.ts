@@ -1,6 +1,6 @@
 // Converts grids of other formats, and CGMES 2.4.15 model sets, to CGMES 3.0:
-// a file from the Explorer or the command palette, a set from the quick fix on
-// the warning that its files are 2.4.15. The language server converts
+// a file from the Explorer or the command palette, a set from any of its files
+// there or the quick fix on the warning that they are 2.4.15. The language server converts
 // (`cimoxide/convert`) into a folder of its own; the notes on what it assumed
 // or left out go to an output channel.
 
@@ -30,6 +30,8 @@ interface Done {
 
 const extension = (uri: Uri) => path.extname(uri.fsPath).slice(1).toLowerCase();
 const convertible = (uri: Uri) => FORMATS.includes(extension(uri));
+/** A CIM file, for all of its set; whether that is CGMES 2.4.15 the server says. */
+const cim = (uri: Uri) => extension(uri) === "xml";
 const adds = (uri: Uri) => ADDED.includes(extension(uri));
 
 /** A file to convert, and those that add to it. */
@@ -40,10 +42,11 @@ interface Source {
 
 /**
  * `uris` as models, as `cimimport::gather` does: a file that adds goes with the PSS/E one of its name, or
- * with the only one. One without any is told of.
+ * with the only one. One without any is told of. The CIM files of a folder are one set.
  */
 function gather(uris: Uri[]): Source[] {
-  const sources: Source[] = uris.filter((u) => !adds(u)).map((uri) => ({ uri, added: [] }));
+  const first = (u: Uri, i: number) => uris.findIndex((o) => cim(o) && target(o).fsPath === target(u).fsPath) === i;
+  const sources: Source[] = uris.filter((u, i) => !adds(u) && (!cim(u) || first(u, i))).map((uri) => ({ uri, added: [] }));
   const takes = sources.filter((s) => ["raw", "rawx"].includes(extension(s.uri)));
   const whole = (uri: Uri) => uri.fsPath.slice(0, -path.extname(uri.fsPath).length).toLowerCase();
   for (const uri of uris.filter(adds)) {
@@ -71,9 +74,9 @@ async function pick(): Promise<Uri[]> {
   const picked = await window.showOpenDialog({
     canSelectMany: true,
     defaultUri: active ? Uri.file(path.dirname(active.fsPath)) : workspace.workspaceFolders?.[0]?.uri,
-    filters: { "MATPOWER, UCTE-DEF, PSS/E, PowerFactory DGS": [...FORMATS, ...ADDED] },
+    filters: { "MATPOWER, UCTE-DEF, PSS/E, PowerFactory DGS, CGMES 2.4.15": [...FORMATS, ...ADDED, "xml"] },
     openLabel: "Convert",
-    title: "Convert to CGMES",
+    title: "Convert to CGMES 3.0",
   });
   return picked ?? [];
 }
@@ -140,7 +143,7 @@ export function registerConvert(context: ExtensionContext, client: () => Languag
     // From the Explorer: the file clicked and those selected; from the quick fix, the file's URI as text.
     commands.registerCommand("cimoxide.convert", async (uri?: Uri | string, uris?: Uri[]) => {
       const one = typeof uri === "string" ? Uri.parse(uri) : uri;
-      const selected = uris?.filter((u) => convertible(u) || adds(u)) ?? [];
+      const selected = uris?.filter((u) => convertible(u) || adds(u) || cim(u)) ?? [];
       const files = selected.length ? selected : one ? [one] : await pick();
       if (files.length) await convertAll(client(), notes, files);
     }),
