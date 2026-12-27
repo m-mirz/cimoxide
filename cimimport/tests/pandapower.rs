@@ -1,7 +1,8 @@
 //! pandapower networks converted to CGMES: `data/elements.json`, which
 //! pandapower 3.5 wrote with its load flow's results, has every element of a
 //! balanced network. Its values are checked, and variants of it. `data/faults.json`,
-//! written the same way, has short-circuit data, positions and FACTS devices.
+//! written the same way, has short-circuit data, positions and FACTS devices, and
+//! `data/direct_current.json` a DC link and DC grids.
 
 mod objects;
 
@@ -13,6 +14,7 @@ use cimmodel::{CimDataset, Element};
 
 const ELEMENTS: &str = include_str!("data/elements.json");
 const FAULTS: &str = include_str!("data/faults.json");
+const DIRECT: &str = include_str!("data/direct_current.json");
 
 fn convert(text: &str) -> (cimimport::Converted, Vec<CimDataset>, CimDataset) {
     let model = cimimport::pandapower("elements.json", text.as_bytes(), &Options::default());
@@ -418,4 +420,100 @@ fn a_validation_misses_only_what_the_file_does_not_say() {
     ];
     let missing = missing.map(|m| format!("sc:{m}-cardinality"));
     assert_eq!(found, BTreeSet::from(missing));
+}
+
+/// The value of `attr`, a number.
+fn number(e: &Element, attr: &str) -> f64 {
+    let text = e.get_str(attr).unwrap_or_else(|| panic!("no {attr}"));
+    text.parse().unwrap()
+}
+
+#[test]
+fn a_dc_link_loses_what_the_file_says() {
+    let (_, _, ds) = convert(DIRECT);
+    // 20 MW from the second bus to the first, less 2 % and 0.3 MW.
+    let [first, second] = [1, 2].map(|k| named(&ds, "VsConverter", &format!("D converter {k}")));
+    let mode = |e: &Element| e.get_ref("VsConverter.pPccControl").unwrap().to_string();
+    assert!(mode(first).ends_with(".udc") && mode(second).ends_with(".pPcc"));
+    near(first, "ACDCConverter.p", -19.3);
+    near(second, "ACDCConverter.targetPpcc", 20.0);
+    near(first, "VsConverter.targetUpcc", 1.01 * 110.0);
+    // At any current: a share of the power is an amount for each ampere.
+    let amps = number(first, "ACDCConverter.idc");
+    near(first, "ACDCConverter.idleLoss", 0.3);
+    let each = number(first, "ACDCConverter.switchingLoss");
+    assert!((each * amps - 0.4).abs() < 1e-9);
+    let curve = second.get_ref("VsConverter.CapabilityCurve").unwrap();
+    let points = of_type(&ds, "CurveData").into_iter();
+    let points: Vec<_> = points
+        .filter(|p| p.get_ref("CurveData.Curve") == Some(curve))
+        .collect();
+    assert_eq!(points.len(), 2);
+    near(points[0], "CurveData.y1value", -55.0);
+
+    objects::same("direct_current.json", DIRECT.as_bytes());
+}
+
+#[test]
+fn dc_grids_have_converters_between_their_buses_and_the_ground() {
+    let (_, files, ds) = convert(DIRECT);
+    // Two circuits of 100 km at 0.02 ohms/km.
+    let line = named(&ds, "DCLineSegment", "LD01");
+    near(line, "DCLineSegment.resistance", 1.0);
+
+    // What one takes from the DC grid it gives to the AC grid, less its losses.
+    let power = named(&ds, "VsConverter", "V0");
+    let p = number(power, "ACDCConverter.p");
+    let lost = number(power, "ACDCConverter.poleLossP");
+    assert!((p + 12.0 - lost).abs() < 1e-9, "{p} {lost}");
+    let ka = number(power, "ACDCConverter.idc") / 1e3;
+    let parts = number(power, "ACDCConverter.idleLoss")
+        + number(power, "ACDCConverter.resistiveLoss") * ka * ka;
+    assert!((parts - lost).abs() < 1e-9);
+    near(power, "VsConverter.targetQpcc", -3.0);
+    near(
+        named(&ds, "VsConverter", "V1"),
+        "ACDCConverter.targetUdc",
+        200.0,
+    );
+
+    // A stacked converter's second half has its negative pole at the grid.
+    let terminals = of_type(&ds, "ACDCConverterDCTerminal");
+    let pole = |converter: &str, node: &str| {
+        let id = named(&ds, "VsConverter", converter).mrid();
+        let node = named(&ds, "DCNode", node).mrid();
+        let of = |t: &&&Element| {
+            t.get_ref("ACDCConverterDCTerminal.DCConductingEquipment") == Some(id)
+                && t.get_ref("DCBaseTerminal.DCNode") == Some(node)
+        };
+        let t = terminals.iter().find(of).expect("a terminal there");
+        let pole = t.get_ref("ACDCConverterDCTerminal.polarity").unwrap();
+        pole.rsplit('.').next().unwrap().to_string()
+    };
+    assert_eq!(pole("S0", "DC2"), "positive");
+    assert_eq!(pole("S0 minus", "DC3"), "negative");
+    assert_eq!(pole("S1 minus", "DC5"), "negative");
+
+    let cfg = cimvalidation::combined_config(&files, None, None, false, false, Vec::new());
+    let found: BTreeSet<String> = (cimvalidation::validate_files(files, &cfg).into_iter())
+        .filter(|v| v.severity.ends_with("Violation"))
+        .map(|v| v.rule_id)
+        .collect();
+    assert_eq!(found, BTreeSet::new());
+}
+
+#[test]
+fn converters_without_results_have_what_their_grid_leaves() {
+    let unsolved = DIRECT.replacen(r#""converged": true"#, r#""converged": false"#, 1);
+    assert_ne!(unsolved, DIRECT);
+    let [(_, _, solved), (model, _, ds)] = [DIRECT, &unsolved].map(convert);
+    assert!(of_type(&ds, "SvVoltage").is_empty());
+    for name in ["V0", "V1", "S0", "S0 minus", "S1", "S1 minus"] {
+        let [a, b] = [&solved, &ds]
+            .map(|ds| number(named(ds, "VsConverter", name), "ACDCConverter.targetPpcc"));
+        // The rest is what the lines lose.
+        assert!((a - b).abs() < 0.02, "{name}: {a} {b}");
+    }
+    let told = |text: &str| model.notes.iter().any(|n| n.contains(text));
+    assert!(told("balance their DC grid"), "{:?}", model.notes);
 }

@@ -113,7 +113,7 @@ impl Map<'_> {
     }
 
     /// Whether `row` sets the angle of its grid, which is noted for it.
-    fn sets_angle(&mut self, bus: usize, on: bool) {
+    pub(super) fn sets_angle(&mut self, bus: usize, on: bool) {
         if on && self.bus_on(bus) {
             self.references.push(self.root[bus]);
         }

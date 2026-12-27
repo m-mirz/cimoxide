@@ -15,7 +15,7 @@
 //! - **What is out of service** is so in SSH, and what is at a bus out of service is
 //!   disconnected.
 //!
-//! [`super::branches`], [`super::injections`] and [`super::facts`] have the rest of the
+//! [`super::branches`], [`super::injections`], [`super::facts`] and [`super::dc`] have the rest of the
 //! grid, [`super::sequence`] what a short-circuit calculation needs besides, and
 //! [`super::places`] where it is.
 //!
@@ -421,6 +421,78 @@ const READ: &[(&str, &[&str])] = &[
     ),
     ("asymmetric_load", &["name", "bus", "scaling", "in_service"]),
     (
+        "dcline",
+        &[
+            "name",
+            "from_bus",
+            "to_bus",
+            "p_mw",
+            "loss_percent",
+            "loss_mw",
+            "vm_from_pu",
+            "vm_to_pu",
+            "max_p_mw",
+            "min_q_from_mvar",
+            "min_q_to_mvar",
+            "max_q_from_mvar",
+            "max_q_to_mvar",
+            "in_service",
+        ],
+    ),
+    ("bus_dc", &["name", "vn_kv", "in_service"]),
+    (
+        "line_dc",
+        &[
+            "name",
+            "std_type",
+            "from_bus_dc",
+            "to_bus_dc",
+            "length_km",
+            "r_ohm_per_km",
+            "g_us_per_km",
+            "parallel",
+            "in_service",
+        ],
+    ),
+    (
+        "vsc",
+        &[
+            "name",
+            "bus",
+            "bus_dc",
+            "r_ohm",
+            "x_ohm",
+            "r_dc_ohm",
+            "pl_dc_mw",
+            "control_mode_ac",
+            "control_value_ac",
+            "control_mode_dc",
+            "control_value_dc",
+            "controllable",
+            "in_service",
+            "ref_bus",
+        ],
+    ),
+    (
+        "vsc_stacked",
+        &[
+            "name",
+            "bus",
+            "bus_dc_plus",
+            "bus_dc_minus",
+            "r_ohm",
+            "x_ohm",
+            "r_dc_ohm",
+            "pl_dc_mw",
+            "control_mode_ac",
+            "control_value_ac",
+            "control_mode_dc",
+            "control_value_dc",
+            "controllable",
+            "in_service",
+        ],
+    ),
+    (
         "svc",
         &[
             "name",
@@ -533,7 +605,8 @@ const REFERRED: [&str; 2] = ["trafo_characteristic_table", "shunt_characteristic
 /// Whether `v` in `column` is what pandapower fills in, and says nothing.
 fn usual(table: &str, column: &str, v: &Json) -> bool {
     match (column, v) {
-        ("controllable", Json::Bool(v)) => *v == (table == "gen"),
+        ("controllable", Json::Bool(v)) => *v == ["gen", "vsc", "vsc_stacked"].contains(&table),
+        ("g_us_per_km", Json::Number(v)) if table == "line_dc" => v.as_f64() == Some(0.0),
         ("reactive_capability_curve" | "oltc" | "power_station_unit", Json::Bool(false)) => true,
         // Its unit says it.
         ("type", Json::String(v)) if ["gen", "sgen", "storage"].contains(&table) => {
@@ -1297,6 +1370,7 @@ pub fn convert(net: &Network, stem: &str, options: &Options) -> Result<Model, Pa
     map.injections();
     map.compensators();
     map.series_capacitors();
+    map.direct_current();
     map.places();
     map.voltage_limits();
 
