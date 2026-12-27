@@ -13,23 +13,28 @@ use cimmodel::CimDataset;
 /// of it where that is more: files round each part by itself.
 const TOLERANCE: f64 = 1e-6;
 
-/// A class of parts: the attributes that name its whole and its phase, and
-/// `(whole's, part's)` attributes that add up.
-struct Parts {
+/// A class for what equipment has at one phase, and where its values are. A load
+/// (`EnergyConsumer`) of 0.45 MW may have an `EnergyConsumerPhase` of 0.1 MW at A,
+/// one of 0.2 MW at B and one of 0.15 MW at C.
+struct PhaseClass {
     class: &'static str,
+    /// The attribute that refers to the equipment.
     whole: &'static str,
+    /// The attribute that names the phase.
     phase: &'static str,
+    /// Attributes of the equipment, each with the one that adds up to it over the
+    /// phases.
     sums: &'static [(&'static str, &'static str)],
 }
 
-const PARTS: &[Parts] = &[
-    Parts {
+const PHASE_CLASSES: &[PhaseClass] = &[
+    PhaseClass {
         class: "ACLineSegmentPhase",
         whole: "ACLineSegmentPhase.ACLineSegment",
         phase: "ACLineSegmentPhase.phase",
         sums: &[],
     },
-    Parts {
+    PhaseClass {
         class: "EnergyConsumerPhase",
         whole: "EnergyConsumerPhase.EnergyConsumer",
         phase: "EnergyConsumerPhase.phase",
@@ -38,13 +43,13 @@ const PARTS: &[Parts] = &[
             ("EnergyConsumer.q", "EnergyConsumerPhase.q"),
         ],
     },
-    Parts {
+    PhaseClass {
         class: "LinearShuntCompensatorPhase",
         whole: "ShuntCompensatorPhase.ShuntCompensator",
         phase: "ShuntCompensatorPhase.phase",
         sums: &[],
     },
-    Parts {
+    PhaseClass {
         class: "PowerElectronicsConnectionPhase",
         whole: "PowerElectronicsConnectionPhase.PowerElectronicsConnection",
         phase: "PowerElectronicsConnectionPhase.phase",
@@ -59,7 +64,7 @@ const PARTS: &[Parts] = &[
             ),
         ],
     },
-    Parts {
+    PhaseClass {
         class: "SwitchPhase",
         whole: "SwitchPhase.Switch",
         phase: "SwitchPhase.phaseSide1",
@@ -70,8 +75,8 @@ const PARTS: &[Parts] = &[
 /// The rules of the file by itself.
 pub fn validate(dataset: &CimDataset) -> Vec<Violation> {
     let mut v = Vec::new();
-    for parts in PARTS {
-        check_each_phase_once(dataset, parts, &mut v);
+    for of in PHASE_CLASSES {
+        check_each_phase_once(dataset, of, &mut v);
     }
     check_matrices(dataset, &mut v);
     check_line_phases(dataset, &mut v);
@@ -81,8 +86,8 @@ pub fn validate(dataset: &CimDataset) -> Vec<Violation> {
 /// The rules that read the EQ and SSH files too.
 pub fn validate_across(dataset: &CimDataset) -> Vec<Violation> {
     let mut v = Vec::new();
-    for parts in PARTS {
-        check_sums(dataset, parts, &mut v);
+    for of in PHASE_CLASSES {
+        check_sums(dataset, of, &mut v);
     }
     v
 }
@@ -127,31 +132,31 @@ fn by_whole<'a>(
     out
 }
 
-fn check_each_phase_once(dataset: &CimDataset, parts: &Parts, v: &mut Vec<Violation>) {
-    for part in of_class(dataset, parts.class) {
-        for key in [parts.whole, parts.phase] {
+fn check_each_phase_once(dataset: &CimDataset, of: &PhaseClass, v: &mut Vec<Violation>) {
+    for part in of_class(dataset, of.class) {
+        for key in [of.whole, of.phase] {
             if part.reference(key).is_none() {
                 v.push(violation(
                     &format!("{key}-required"),
                     part.id(),
-                    parts.class,
+                    of.class,
                     key,
                     "Missing required association or attribute.".into(),
                 ));
             }
         }
     }
-    for (whole, of_it) in by_whole(dataset, parts.class, parts.whole) {
+    for (whole, of_it) in by_whole(dataset, of.class, of.whole) {
         let mut seen = BTreeSet::new();
         for part in of_it {
-            if let Some(phase) = part.enumeration(parts.phase)
+            if let Some(phase) = part.enumeration(of.phase)
                 && !seen.insert(phase)
             {
                 v.push(violation(
-                    &format!("{}-unique", parts.phase),
+                    &format!("{}-unique", of.phase),
                     part.id(),
-                    parts.class,
-                    parts.phase,
+                    of.class,
+                    of.phase,
                     format!("Another part of {whole} has the phase {phase} too."),
                 ));
             }
@@ -247,15 +252,15 @@ fn check_line_phases(dataset: &CimDataset, v: &mut Vec<Violation>) {
     }
 }
 
-fn check_sums(dataset: &CimDataset, parts: &Parts, v: &mut Vec<Violation>) {
-    if parts.sums.is_empty() {
+fn check_sums(dataset: &CimDataset, of: &PhaseClass, v: &mut Vec<Violation>) {
+    if of.sums.is_empty() {
         return;
     }
-    for (whole, of_it) in by_whole(dataset, parts.class, parts.whole) {
+    for (whole, of_it) in by_whole(dataset, of.class, of.whole) {
         let Some(element) = dataset.entries.get(whole) else {
             continue;
         };
-        for (total, share) in parts.sums {
+        for (total, share) in of.sums {
             // An absent value is not zero: nothing to compare then.
             let Some(total_value) = Fields::of(element).f64(total) else {
                 continue;
