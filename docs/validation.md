@@ -1,0 +1,165 @@
+# Validation
+
+`cimgen` resolves the SHACL Turtle files into shape tables (`cgmes_shapes.rs`: 849 shapes,
+18,681 checks; `nc_shapes.rs`: 2,014 shapes, 14,889 checks), which `cimvalidation/src/bag.rs`
+interprets element by element. On RealGrid `cimox validate` takes about 1.4 s. Which file
+applies to which profile comes from NCP's manifests for NC and from
+`cimschema/src/shacl/cgmes_manifest.rs` for CGMES, which ships none. Profiles are detected
+from the file header (`md:Model.profile`, or NC's `dcterms:conformsTo`); a file without one
+is not validated.
+
+- A concrete `sh:targetClass` matches that class only; an abstract one (3 of 1,487 CGMES
+  targets) matches its concrete subclasses. Data carries no `rdfs:subClassOf`, and the APL
+  is written for literal matching.
+- `sh:datatype`, `sh:nodeKind` and `sh:closed` are checked against the text as written, so a
+  malformed number or an undeclared property is reported.
+- A finding is reported once per element and rule.
+- The SSH rule `IdentifiedObject.mRID-cardinality` applies only to elements written as
+  `cim:Equipment` (9,070 on RealGrid). Its rule id is shared by every profile, so `--silence`
+  hides a missing mRID in EQ too.
+- The 186 CGMES `sh:sparql` constraints and NCP's 35 are hand-written in
+  `cimvalidation/src/sparql/`. NCP's Complex files run once on the merged dataset.
+- Not covered for NC, reported as skips: 119 `cim16:`/`cim17:` target classes.
+
+## Simplification rules applied during import
+
+Specific to this tool; they may not hold for other engines.
+
+| Rule | Constraint removed / rewritten | Reason |
+|------|-------------------------------|--------|
+| 3 | `sh:minCount 0` | Vacuously true |
+| 4 | `sh:minCount 0` + `sh:maxCount 1` → `sh:maxCount 1` | Rule 3; the upper bound stays as a duplicate check |
+| 5 | `sh:minCount 1` + `sh:maxCount 1` → `sh:Required` | "Exactly one", checked once |
+| 6 | single-value `sh:in` → `sh:hasValue` | Equivalent |
+
+## Skipped constraints
+
+From `cargo run -p cimoxide-gen -- --skip-report`; the total matches the `Skipped` column of
+the profile table below.
+
+| Count | Category | Reason |
+|------:|---------|--------|
+| 178 | SPARQL-derived | `sh:sparql` constraints and `sh:SPARQLTarget` targets; hand-written instead (counted per `(property, component, sh:name)` entry, so not 186) |
+| 2 | Instance count of a class | `sh:targetNode` + `[ sh:inversePath rdf:type ]`; hand-written (`GeographicalRegion-EQ__4`, `TopologicalIsland-instance`, plus `All-HGEN2`) |
+| 6 | Target class not in the schema | Upstream defects (see below), or rule labels used as classes, all backing hand-written `sh:sparql` rules |
+| 3 | Unresolvable value list | Upstream defects: `cim:CSConverter` (×2), empty `sh:in ()` |
+| 7 | `sh:nodeKind` on compound/`rdf:type` paths | Blank-node-ness is not visible after decoding; the class half is checked |
+| **196** | **Total** | |
+
+cimgo covers the same 74 TTL files and also counts 12,269 non-`sh:sparql` constraints;
+compare per file with the `PERFILE` lines of `--rule-report`:
+`awk -F'\t' '{print $2, $5}'` on each tool's sorted `grep PERFILE` output, then `diff`.
+
+## Upstream SHACL TTL defects
+
+| File | Rule / shape | Defect |
+|------|------|--------|
+| 302 Dynamics Complex | `C:302:DY:GovHydroIEEE0.pmin:valueRangePair` | `sh:lessThan cim:GovHydroIEEE.pmax` — should be `GovHydroIEEE0.pmax` |
+| 302 Dynamics Complex | `C:302:DY:PFVArType1IEEEVArController.vvtmin:valueRangePair` | `PVFArType1…` — should be `PFVArType1…` |
+| 302 Dynamics Complex | `C:302:DY:ExcDC1A.efdmin:valueRangePair` | `ExcDC1A.edfmax` — should be `efdmax` |
+| 302 Dynamics Complex | `C:302:DY:PssIEEE4B.vhmin:valueRangePair` | `PssIEEE4V.vhmax` — should be `PssIEEE4B.vhmax` |
+| 600-2 Dynamics InverseAssociation | `SynchronousMachineDynamics.CrossCompoundTurbineGovernorDyanmics-cardinality` | class misspelt `Dyanmics` |
+| 600-2 Dynamics InverseAssociation | `SynchronousMachineDynamics.CrossCompoundTurbineGovernorDynamics-cardinality` | no such field; RDFS has `High`/`LowPressureSynchronousMachineDynamics` |
+| 600-2 Dynamics InverseAssociation | `CsConverter.CSCDynamics-cardinality` | `CSCDynamics.CsConverter` — RDFS spells `CSConverter` |
+| 600-2 Dynamics InverseAssociation | `VCompIEEEType2.GenICompensationForGenJ-cardinality` | RDFS spells `VcompIEEEType2` |
+| 600-2 Dynamics InverseAssociation | `WindContQIEC.WindTurbineType3or4IEC-cardinality` | RDFS spells `WIndContQIEC` |
+| 600-2 Dynamics InverseAssociation | `sh:targetClass` list | `cim:GovHydroIEEE1` does not exist |
+| 457 Dynamics CrossProfile (×2) | `CSCDynamics.CSConverter-valueType` | `sh:in (cim:CSConverter)` — class is `CsConverter` |
+| 301 Operation Complex | `C:301:OP:AccumulatorValue.value:valueRange` | field removed in CGMES 3.0 |
+| 600-2 Operation Simple | `Measurement.Terminal-valueType` | empty `sh:in ()` |
+| 600-2 SV Simple | `SvStatus.ConductingEquipment-valueType` | `sh:in` lists only `CsConverter`/`VsConverter`; cimoxide runs it per SV file, where it is silent |
+
+## SHACL Rules by Profile
+
+From `cargo run -p cimoxide-gen -- --rule-report` (grouping: `ttl_group_label` in
+`cimgen/src/shacl/ttl_report.rs`). "Checks" counts distinct `(path, component, sh:name)`
+patterns in the table; "Total" is every non-`sh:sparql` constraint in the group's TTL files.
+The table checks 98.4% of them.
+
+| Profile Group | Checks | Skipped | Total |
+|---------------|-------:|--------:|------:|
+| Equipment (EQ) | 1135 | 66 | 1201 |
+| Steady State Hypothesis (SSH) | 226 | 39 | 265 |
+| Dynamics (DY) | 9770 | 43 | 9813 |
+| State Variables (SV) | 130 | 12 | 142 |
+| Short Circuit (SC) | 326 | 7 | 333 |
+| Common / AllProfiles | 161 | 23 | 184 |
+| Topology (TP) | 45 | 3 | 48 |
+| DiagramLayout (DL) | 87 | 1 | 88 |
+| Operation (OP) | 193 | 2 | 195 |
+| **Total** | **12073** | **196** | **12269** |
+
+## SPARQL Check Coverage
+
+`sh:sparql` constraints are implemented as hand-written functions in
+`cimvalidation/src/sparql/`, each tagged with the source rule's ID and name. `--rule-report`
+resolves the call graph from each group's `validate()` and matches the resulting
+`Violation.name`s against the TTL files' `sh:name`s (split on `|`, so counts are per rule
+name, not per shape). Re-run it after changing checks. `C:600:ALL:NA:PROF10` counts toward
+Common without TTL backing.
+
+| Profile Group | Implemented | TTL Total | Coverage |
+|---------------|-------------:|----------:|---------:|
+| Equipment (EQ) | 68 | 68 | 100.0% |
+| Steady State Hypothesis (SSH) | 39 | 39 | 100.0% |
+| Dynamics (DY) | 40 | 40 | 100.0% |
+| State Variables (SV) | 11 | 11 | 100.0% |
+| Short Circuit (SC) | 7 | 7 | 100.0% |
+| Common / AllProfiles | 16 | 16 | 100.0% |
+| Topology (TP) | 3 | 3 | 100.0% |
+| DiagramLayout (DL) | 1 | 1 | 100.0% |
+| Operation (OP) | 1 | 1 | 100.0% |
+| CIMdesk quality | 15 | n/a | n/a |
+| **Total** | **186** | **186** | **100.0%** |
+
+## The profiles' own queries (`--sparql`)
+
+`cimox validate --sparql` runs the constraints' `sh:select` queries as written, with oxigraph
+through `cimsparql`, in place of the hand-written rules they cover; `--sparql=both` keeps the
+hand-written findings and lists on stderr where the two disagree. Python:
+`validate_files(..., sparql=True)`. The queries come from the files `CIMOXIDE_PROFILES` names
+(220 constraints in `CGMES-AP` and `NC-AP`); behind the `sparql-shapes` feature of
+`cimoxide-validation`, on in `cimox` and the wheel.
+
+```bash
+CIMOXIDE_PROFILES=CGMES-AP:NC-AP cimox validate --sparql=both model/*.xml
+```
+
+A model's files go into one store as their merge, where a triple two files both state counts
+once, and an NC file also into a named graph of its own for the rules run on each file.
+CGMES's constraints run on the merge, as ENTSO-E's reference
+validation runs the Complex files they sit in, gated by their file's profile and solved state
+(`cgmes_manifest::sparql_tags`); NC's follow its manifests, per file or on the merge. `$this`
+is joined with the shape's targets, matched literally, and `$PATH` replaced by its path, so a
+query runs once. On merged RealGrid the 105 that apply take 5.9 s; the store holds the model a
+second time.
+
+The hand-written rules stay the default: several queries cannot report what their description
+says, and those rules implement the description. `cimvalidation/tests/sparql_shapes.rs` runs
+both on the rules' fixtures and the CGMES conformance sets and fails on any difference not
+listed with its reason. Of the 25 listed, 15 queries can never fire (misspelt or undefined
+names such as `SvVoltage.ToplogicalNode`, `STRENDS(str(?value), ".")` for a whole number,
+contradictory filters, grouping by the counted terminal), 1 checks less than it describes, 5
+reach the topology only through ConnectivityNodes, 3 read the rule differently (the focus, the
+solved state, per file), and 1 is a duplicate id the decoder merges.
+
+## CIMdesk quality checks (`--quality`)
+
+`cimvalidation/src/sparql/quality.rs` implements 14 checks not in the CGMES SHACL files
+(the coverage table shows 15 names because `quality:Conductor.noLocation` covers AC and DC
+lines separately).
+
+| Class | Check |
+|-------|-------|
+| *(global)* | No `TapChangerControl`s / `RegulatingControl`s / `ShuntCompensator`s found |
+| *(global)* | No `Location` objects associated with line segments |
+| `Substation` | No child `VoltageLevel`s |
+| `ControlArea` | No child objects |
+| `ACLineSegment` | `x / r` ratio too large |
+| `BaseVoltage` | Two instances share the same `nominalVoltage` |
+| `PowerTransformer` | Both ends have the same `nominalVoltage` |
+| `ConnectivityNode` | Only one `Terminal` connected |
+| `Disconnector` | Connects nodes in different `VoltageLevel`s |
+| `ConformLoad` | Not in the same `EquipmentContainer` as its `TopologicalNode`s |
+| `RegulatingControl` | Target voltage 10–20 % off the regulated node's `nominalVoltage` |
+| EQBD `BaseVoltage` | MRID not listed in the equipment boundary dataset |

@@ -2,7 +2,7 @@
 // `name` (sh:name, e.g. "C:452:EQ:SynchronousMachine:aggregate") reachable from each profile
 // group's `validate()` entry point(s). Used by `cimgen --rule-report`, combined in
 // ttl_report.rs with the SPARQL constraint shapes actually defined in the CGMES SHACL TTL
-// files, to regenerate README.md's "SPARQL Check Coverage" table instead of hand-maintaining
+// files, to regenerate the "SPARQL Check Coverage" table of docs/validation.md instead of hand-maintaining
 // it.
 //
 // Matching is done on `Violation.name` rather than `rule_id`: sh:name is a plain string with
@@ -101,8 +101,8 @@ pub struct GroupReport {
     pub label: &'static str,
     /// Every distinct sh:name string reachable from the group's entry points. Combined in
     /// ttl_report.rs with the SPARQL constraint shapes actually defined in the CGMES SHACL TTL
-    /// files to produce the Implemented/Total/Coverage figures in README's "SPARQL Check
-    /// Coverage" table.
+    /// files to produce the Implemented/Total/Coverage figures in docs/validation.md's
+    /// "SPARQL Check Coverage" table.
     pub names: Vec<String>,
 }
 
