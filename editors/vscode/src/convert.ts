@@ -11,7 +11,7 @@ import { activeTabFile } from "./open";
 import { messageOf, plural } from "./text";
 
 /** The formats, by extension, as `cimimport::Format` has them; package.json's menu lists them too. */
-const FORMATS = ["m", "uct", "raw", "rawx", "dgs", "xiidm", "iidm"];
+const FORMATS = ["m", "uct", "raw", "rawx", "dgs", "xiidm", "iidm", "jiidm"];
 /** Files that add to a PSS/E one, as `cimimport::adds` has them. */
 const ADDED = ["seq", "dyr"];
 /** The code of the server's warning that a file is CGMES 2.4.15. */

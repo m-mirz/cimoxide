@@ -1,4 +1,4 @@
-//! Reading IIDM's XML.
+//! Reading IIDM's XML, and what both forms of a file share.
 //!
 //! Every version from 1.0 on is read by the names of its elements, which the
 //! versions only ever changed in a few places. [`parse`] brings those to the
@@ -32,10 +32,12 @@ const DEEPEST: usize = 100;
 /// Why an IIDM file could not be converted.
 #[derive(Debug)]
 pub enum IidmError {
-    /// Some other XML, or none.
+    /// Some other XML or JSON, or neither.
     NotIidm,
     /// XML that is not well-formed.
     Xml(String),
+    /// JSON that cannot be read.
+    Json(String),
     Unsupported(String),
 }
 
@@ -44,6 +46,7 @@ impl std::fmt::Display for IidmError {
         match self {
             Self::NotIidm => write!(f, "no IIDM file: it does not begin with an IIDM network"),
             Self::Xml(what) => write!(f, "the XML is not well-formed: {what}"),
+            Self::Json(what) => write!(f, "the JSON cannot be read: {what}"),
             Self::Unsupported(what) => write!(f, "{what}"),
         }
     }
@@ -145,7 +148,7 @@ impl Element {
         }
     }
 
-    fn take(&mut self, name: &str) -> Option<String> {
+    pub(super) fn take(&mut self, name: &str) -> Option<String> {
         let at = self.attributes.iter().position(|(key, _)| key == name)?;
         Some(self.attributes.remove(at).1)
     }
@@ -185,6 +188,9 @@ fn version(uri: &[u8]) -> Option<&str> {
 pub fn parse(bytes: &[u8]) -> Result<File, IidmError> {
     let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
     let text = String::from_utf8_lossy(bytes);
+    if super::json::is_json(&text) {
+        return super::json::parse(&text);
+    }
     let mut reader = NsReader::from_str(&text);
     let xml = |e: &dyn std::fmt::Display| IidmError::Xml(e.to_string());
     let mut minor = None;
@@ -229,13 +235,7 @@ pub fn parse(bytes: &[u8]) -> Result<File, IidmError> {
             };
             let of = of.filter(|_| start.local_name().as_ref() == b"network");
             let of = of.ok_or(IidmError::NotIidm)?;
-            let Some(("1", second)) = of.split_once('_') else {
-                return Err(IidmError::Unsupported(format!(
-                    "IIDM version {} is not read, only 1.x",
-                    of.replace('_', ".")
-                )));
-            };
-            minor = Some(second.parse().map_err(|_| IidmError::NotIidm)?);
+            minor = Some(second(&of.replace('_', "."))?);
         }
         if open.len() >= DEEPEST {
             return Err(IidmError::Unsupported("elements nested too deep".into()));
@@ -249,6 +249,26 @@ pub fn parse(bytes: &[u8]) -> Result<File, IidmError> {
     }
 }
 
+/// The second number of a version `1.x`.
+fn second(version: &str) -> Result<u32, IidmError> {
+    let Some(("1", second)) = version.split_once('.') else {
+        return Err(IidmError::Unsupported(format!(
+            "IIDM version {version} is not read, only 1.x"
+        )));
+    };
+    second.parse().map_err(|_| IidmError::NotIidm)
+}
+
+fn finish(minor: u32, mut network: Element) -> File {
+    halves(&mut network);
+    File { minor, network }
+}
+
+/// The file of a `network` that is read whole.
+pub(super) fn whole(version: &str, network: Element) -> Result<File, IidmError> {
+    Ok(finish(second(version)?, network))
+}
+
 /// `done` into the element it is in, or as the file if it is in none.
 fn close(
     done: Element,
@@ -257,10 +277,8 @@ fn close(
 ) -> Result<Option<File>, IidmError> {
     let done = renew(done);
     let Some(parent) = open.last_mut() else {
-        let mut network = done;
-        halves(&mut network);
         let minor = minor.ok_or(IidmError::NotIidm)?;
-        return Ok(Some(File { minor, network }));
+        return Ok(Some(finish(minor, done)));
     };
     parent.children.push(done);
     Ok(None)
@@ -282,7 +300,7 @@ fn element(start: &BytesStart, decoder: Decoder) -> Result<Element, Box<dyn std:
 }
 
 /// The element by its newer name and form.
-fn renew(mut e: Element) -> Element {
+pub(super) fn renew(mut e: Element) -> Element {
     match e.name.as_str() {
         "danglingLine" => e.name = "boundaryLine".into(),
         "shunt" => e.name = "shuntCompensator".into(),

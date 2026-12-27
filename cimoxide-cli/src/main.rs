@@ -46,7 +46,7 @@ fn usage() -> ! {
     eprintln!("Usage:");
     eprintln!("  cimox import [--json] <xml-files...>");
     eprintln!(
-        "  cimox convert <case.m | file.uct | file.raw [file.seq] [file.dyr] | file.rawx | file.dgs | file.xiidm ...> [--out <dir/>] [--zip]"
+        "  cimox convert <case.m | file.uct | file.raw [file.seq] [file.dyr] | file.rawx | file.dgs | file.xiidm | file.jiidm ...> [--out <dir/>] [--zip]"
     );
     eprintln!(
         "                [--no-breakers] [--no-name-grouping] [--time <2026-01-01T00:00:00Z>] [--no-source]"

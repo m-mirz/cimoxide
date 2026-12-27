@@ -479,6 +479,53 @@ fn a_transformers_windings_have_their_connection() {
 }
 
 #[test]
+fn json_gives_the_same_as_xml() {
+    let xml = r#"<iidm:network xmlns:iidm="http://www.powsybl.org/schema/iidm/1_15" xmlns:x="u" id="n" caseDate="2026-01-02T03:04:05.000+01:00" forecastDistance="0" sourceFormat="test">
+  <iidm:substation id="S" country="BE">
+    <iidm:voltageLevel id="V" nominalV="110.0" topologyKind="NODE_BREAKER">
+      <iidm:nodeBreakerTopology>
+        <iidm:busbarSection id="BAR" node="0"/>
+        <iidm:switch id="SW" kind="BREAKER" retained="true" open="false" node1="0" node2="1"/>
+        <iidm:bus v="112.0" angle="0.0" nodes="0,1"/>
+        <iidm:inj node="0" fictitiousP0="1.5"/>
+      </iidm:nodeBreakerTopology>
+      <iidm:battery id="B" targetP="5.0" targetQ="1.0" minP="-10.0" maxP="10.0" node="0"/>
+      <iidm:load id="L" loadType="UNDEFINED" p0="10.0" q0="2.0" node="1">
+        <iidm:alias type="other">C&amp;D</iidm:alias>
+        <iidm:property name="k" value="v"/>
+      </iidm:load>
+    </iidm:voltageLevel>
+  </iidm:substation>
+  <iidm:extension id="L"><x:detail fixedActivePower="4.0" fixedReactivePower="1.0" variableActivePower="6.0" variableReactivePower="1.0"/></iidm:extension>
+</iidm:network>"#;
+    let json = r#"{
+  "version": "1.15", "extensionVersions": [{"extensionName": "detail", "version": "1.0"}],
+  "id": "n", "caseDate": "2026-01-02T03:04:05.000+01:00", "forecastDistance": 0, "sourceFormat": "test",
+  "substations": [{"id": "S", "country": "BE", "voltageLevels": [{
+    "id": "V", "nominalV": 110.0, "topologyKind": "NODE_BREAKER",
+    "nodeBreakerTopology": {
+      "busbarSections": [{"id": "BAR", "node": 0}],
+      "switches": [{"id": "SW", "kind": "BREAKER", "retained": true, "open": false, "node1": 0, "node2": 1}],
+      "buses": [{"v": 112.0, "angle": 0.0, "nodes": [0, 1]}],
+      "fictitiousInjections": [{"node": 0, "fictitiousP0": 1.5}]
+    },
+    "batteries": [{"id": "B", "targetP": 5.0, "targetQ": 1.0, "minP": -10.0, "maxP": 10.0, "node": 0}],
+    "loads": [{"id": "L", "loadType": "UNDEFINED", "p0": 10.0, "q0": 2.0, "node": 1,
+      "aliases": [{"type": "other", "content": "C&D"}], "properties": [{"name": "k", "value": "v"}]}]
+  }]}],
+  "extensions": [{"id": "L", "detail": {"fixedActivePower": 4.0, "fixedReactivePower": 1.0, "variableActivePower": 6.0, "variableReactivePower": 1.0}}]
+}"#;
+    let (from_xml, _, ds) = convert("n.xiidm", xml.as_bytes());
+    let (from_json, _, _) = convert("n.jiidm", json.as_bytes());
+    near(named(&ds, "ConformLoad", "L"), "EnergyConsumer.pfixed", 4.0);
+    assert_eq!(of_type(&ds, "BatteryUnit").len(), 1);
+    assert_eq!(from_json.files, from_xml.files);
+    assert_eq!(from_json.notes, from_xml.notes);
+    assert_eq!(from_json.source.to_json("n"), from_xml.source.to_json("n"));
+    objects::same("n.jiidm", json.as_bytes());
+}
+
+#[test]
 fn a_file_without_a_grid_is_refused() {
     let none = r#"<iidm:network xmlns:iidm="http://www.powsybl.org/schema/iidm/1_12" id="n"/>"#;
     let refused = |text: &str| {

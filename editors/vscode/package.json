@@ -193,7 +193,7 @@
       "explorer/context": [
         {
           "command": "cimoxide.convert",
-          "when": "resourceScheme == file && resourceExtname =~ /^\\.(m|uct|raw|rawx|seq|dyr|dgs|xiidm|iidm|xml)$/i",
+          "when": "resourceScheme == file && resourceExtname =~ /^\\.(m|uct|raw|rawx|seq|dyr|dgs|xiidm|iidm|jiidm|xml)$/i",
           "group": "cimoxide@0"
         },
         {

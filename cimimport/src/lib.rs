@@ -206,7 +206,7 @@ pub enum Format {
     Psse,
     /// A PowerFactory DGS file, `.dgs`.
     Dgs,
-    /// A PowSyBl network, `.xiidm` or `.iidm`.
+    /// A PowSyBl network, `.xiidm`, `.iidm` or `.jiidm`.
     Iidm,
 }
 
@@ -222,7 +222,10 @@ impl Format {
             Some(Self::Psse)
         } else if name.ends_with(".dgs") {
             Some(Self::Dgs)
-        } else if name.ends_with(".xiidm") || name.ends_with(".iidm") {
+        } else if [".xiidm", ".iidm", ".jiidm"]
+            .iter()
+            .any(|e| name.ends_with(e))
+        {
             Some(Self::Iidm)
         } else {
             None
@@ -268,7 +271,7 @@ impl std::fmt::Display for ConvertError {
             ConvertError::Unknown(name) => write!(
                 f,
                 "{name} is no MATPOWER case (.m), UCTE-DEF file (.uct), PSS/E file (.raw), \
-                 PowerFactory file (.dgs) or IIDM file (.xiidm)"
+                 PowerFactory file (.dgs) or IIDM file (.xiidm, .jiidm)"
             ),
             ConvertError::Added(added, to) => write!(
                 f,
