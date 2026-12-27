@@ -139,6 +139,8 @@ pub(super) struct Map<'a> {
     pub unsaid: usize,
     /// Whether the GL has positions.
     pub placed: bool,
+    /// Whether the PH has something.
+    pub by_phase: bool,
     turns: Turns,
     /// The topological nodes with something that sets the angle.
     pub references: Vec<usize>,
@@ -384,7 +386,19 @@ const READ: &[(&str, &[&str])] = &[
     ),
     (
         "asymmetric_sgen",
-        &["name", "bus", "sn_mva", "scaling", "in_service"],
+        &[
+            "name",
+            "bus",
+            "p_a_mw",
+            "p_b_mw",
+            "p_c_mw",
+            "q_a_mvar",
+            "q_b_mvar",
+            "q_c_mvar",
+            "sn_mva",
+            "scaling",
+            "in_service",
+        ],
     ),
     (
         "storage",
@@ -419,7 +433,21 @@ const READ: &[(&str, &[&str])] = &[
             "in_service",
         ],
     ),
-    ("asymmetric_load", &["name", "bus", "scaling", "in_service"]),
+    (
+        "asymmetric_load",
+        &[
+            "name",
+            "bus",
+            "p_a_mw",
+            "p_b_mw",
+            "p_c_mw",
+            "q_a_mvar",
+            "q_b_mvar",
+            "q_c_mvar",
+            "scaling",
+            "in_service",
+        ],
+    ),
     (
         "dcline",
         &[
@@ -612,6 +640,8 @@ fn usual(table: &str, column: &str, v: &Json) -> bool {
         ("type", Json::String(v)) if ["gen", "sgen", "storage"].contains(&table) => {
             table == "storage" || injections::is_told(v)
         }
+        // The PH says it.
+        ("type", Json::String(v)) if v == "delta" && table.ends_with("load") => true,
         ("type" | "generator_type", Json::String(v)) => {
             matches!(v.as_str(), "wye" | "current_source" | "")
         }
@@ -647,6 +677,7 @@ impl<'a> Map<'a> {
             short_circuit: false,
             unsaid: 0,
             placed: false,
+            by_phase: false,
             turns: Turns::new(0),
             references: Vec::new(),
             controls: HashMap::new(),
@@ -1396,6 +1427,9 @@ pub fn convert(net: &Network, stem: &str, options: &Options) -> Result<Model, Pa
     }
     if map.placed {
         codes.push("GL");
+    }
+    if map.by_phase {
+        codes.push(cimmodel::phases::CODE);
     }
     if map.references.is_empty() {
         map.notes.push((

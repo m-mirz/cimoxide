@@ -10,13 +10,14 @@
 //!
 //! **Static generators** say what they are only in a free text. Those of a word for
 //! sun, wind or a battery are power electronics; the others are synchronous machines
-//! that control nothing.
+//! that control nothing. One that differs by phase is power electronics too, as the
+//! CIM has no machine by phase.
 
 use super::map::Map;
 use super::parse::Row;
 use crate::grid::{
-    Machine, UNLIMITED, injection_values, linear_shunt, load, load_response, machine_values,
-    shunt_sections,
+    BY_PHASE, Machine, UNLIMITED, injection_values, linear_shunt, load, load_response,
+    machine_values, parts_by_phase, shunt_sections,
 };
 
 /// What a static generator is, by the words in its type.
@@ -253,6 +254,16 @@ impl Map<'_> {
                     Source::Battery => Some("BatteryUnit"),
                     Source::Water | Source::Other => None,
                 };
+                let parts = Self::parts(row);
+                let unit = unit.or_else(|| {
+                    parts?;
+                    self.note(
+                        "static generator(s) that differ by phase written as photovoltaic: the CIM \
+                         has phases of power electronics only, and the file does not say what they \
+                         are",
+                    );
+                    Some("PhotoVoltaicUnit")
+                });
                 let mut unread = vec!["k", "rx", "lrc_pu", "kappa", "max_ik_ka", "generator_type"];
                 let t = if row.text("generator_type") == Some("async") {
                     unread = vec!["k", "kappa", "max_ik_ka"];
@@ -270,6 +281,10 @@ impl Map<'_> {
                     &unread,
                     "static generator(s) whose part in a short circuit is left out",
                 );
+                if let Some(parts) = parts {
+                    let taken = parts.map(|(p, q)| (-p, -q));
+                    self.by_phase(row, taken, None);
+                }
                 self.flow(t, bus, on, (-p, -q));
             }
         }
@@ -295,27 +310,50 @@ impl Map<'_> {
     }
 
     /// The set powers of `row`, of its phases together where it has them.
-    fn power(&mut self, row: Row) -> (f64, f64) {
+    fn power(&self, row: Row) -> (f64, f64) {
         let scaling = row.or("scaling", 1.0);
-        if !row.table.name.starts_with("asymmetric") {
-            return (
+        match Self::phases(row) {
+            Some(phases) => {
+                let sum = |of: fn(&(f64, f64)) -> f64| phases.iter().map(of).sum();
+                (sum(|s| s.0), sum(|s| s.1))
+            }
+            None => (
                 row.or("p_mw", 0.0) * scaling,
                 row.or("q_mvar", 0.0) * scaling,
-            );
+            ),
         }
-        let of = |power: &str, unit: &str| {
-            let phases = ["a", "b", "c"].map(|f| row.or(&format!("{power}_{f}_{unit}"), 0.0));
-            (phases, phases.iter().sum::<f64>() * scaling)
-        };
-        let ((p, whole_p), (q, whole_q)) = (of("p", "mw"), of("q", "mvar"));
-        if [p, q].iter().any(|f| f[0] != f[1] || f[1] != f[2]) {
+    }
+
+    /// The set powers of `row` at each phase, of a table that has them.
+    fn phases(row: Row) -> Option<[(f64, f64); 3]> {
+        if !row.table.name.starts_with("asymmetric") {
+            return None;
+        }
+        let scaling = row.or("scaling", 1.0);
+        let of = |column: String| row.or(&column, 0.0) * scaling;
+        Some(["a", "b", "c"].map(|f| (of(format!("p_{f}_mw")), of(format!("q_{f}_mvar")))))
+    }
+
+    /// [`phases`](Self::phases) that are not alike.
+    fn parts(row: Row) -> Option<[(f64, f64); 3]> {
+        Self::phases(row).filter(|s| s[0] != s[1] || s[1] != s[2])
+    }
+
+    /// Writes what `row` takes at each phase beside what it became.
+    fn by_phase(&mut self, row: Row, parts: [(f64, f64); 3], connection: Option<&str>) {
+        let of = (row.table.name.clone(), row.index().to_string());
+        let id = self.ids[&of].clone();
+        let key = format!("{}:{}", of.0, of.1);
+        if parts_by_phase(&mut self.b, &key, &row.name(), &id, parts, connection) {
+            self.note(BY_PHASE);
+            self.by_phase = true;
+        } else {
             self.lose(
                 row,
-                "load(s) and generator(s) that differ by phase, written as balanced with their \
-                 whole power",
+                "load(s) that differ by phase and have a negative power, written as an \
+                 EquivalentInjection, balanced with their whole power",
             );
         }
-        (whole_p, whole_q)
     }
 
     /// A `PowerElectronicsConnection` with a unit of `class`. Returns its terminal.
@@ -438,6 +476,13 @@ impl Map<'_> {
                 };
                 let (p, q) = self.power(row);
                 let (id, t) = self.simple_load(row, bus, on, (p, q));
+                // pandapower's star is between each phase and the earth.
+                let delta = row.text("type") == Some("delta");
+                if let Some(parts) = Self::parts(row) {
+                    self.by_phase(row, parts, Some(if delta { "D" } else { "Yn" }));
+                } else if delta {
+                    self.in_delta(row, &id);
+                }
                 // The rest of each is constant power.
                 let shares = ["p", "q"].map(|of| {
                     let share = |kind: &str| row.or(&format!("const_{kind}_{of}_percent"), 0.0);
@@ -471,6 +516,21 @@ impl Map<'_> {
                 let now = (of("p_mw", p), of("q_mvar", q));
                 self.flow(t, bus, on, now);
             }
+        }
+    }
+
+    /// A load of equal phases, `id`, that is connected in delta: the same in a
+    /// balanced grid as in star, and not in another.
+    fn in_delta(&mut self, row: Row, id: &str) {
+        if self.b.class_of(id) == "EnergyConsumer" {
+            let delta = "PhaseShuntConnectionKind.D";
+            self.b.value(id, "EnergyConsumer.phaseConnection", delta);
+            self.by_phase = true;
+        } else {
+            self.lose(
+                row,
+                "load(s) in delta with a negative power, written without that",
+            );
         }
     }
 

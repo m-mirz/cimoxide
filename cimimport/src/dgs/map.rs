@@ -127,6 +127,8 @@ pub(super) struct Map<'a> {
     /// Current limits' type, once there is one.
     patl: Option<String>,
     pub short_circuit: bool,
+    /// Whether the PH has something.
+    pub by_phase: bool,
     pub frequency: f64,
     notes: Vec<(String, usize)>,
     /// The objects that something was left out of, or that were left out.
@@ -134,6 +136,10 @@ pub(super) struct Map<'a> {
 }
 
 /// The classes whose objects are converted, or read for those that are.
+/// The note on a cubicle of fewer phases than what it connects becomes.
+pub const BALANCED: &str = "side(s) of elements at one or two phases only: written as balanced over three, with the \
+     same power";
+
 const READ: &[&str] = &[
     "ElmAsm",
     "ElmBranch",
@@ -221,6 +227,7 @@ impl<'a> Map<'a> {
             dc_lines: Vec::new(),
             patl: None,
             short_circuit: false,
+            by_phase: false,
             frequency: 50.0,
             notes: Vec::new(),
             lost: BTreeSet::new(),
@@ -415,13 +422,14 @@ impl<'a> Map<'a> {
                 let end = End { point, cubicle: i };
                 self.ends.entry(element).or_default().insert(side, end);
             }
+            // What is at one phase and has phases in the CIM is written so.
             let phases = o.text("cPhInfo").unwrap_or("abc");
-            if ["a", "b", "c", "ab", "bc", "ac", "ca"].contains(&phases.trim_end_matches('N')) {
-                self.lose(
-                    i,
-                    "side(s) of elements at one or two phases only: written as balanced over \
-                     three, with the same power",
-                );
+            let class = self.object(element).class();
+            let has_phases = ["ElmLod", "ElmLodmv", "ElmGenstat"].contains(&class);
+            if ["ab", "bc", "ac", "ca"].contains(&phases.trim_end_matches('N'))
+                || self.phase_at(i).is_some() && !has_phases
+            {
+                self.lose(i, BALANCED);
             }
         }
         for i in self.of("ElmCoup") {
@@ -446,6 +454,12 @@ impl<'a> Map<'a> {
             sets.union(j.points[0], j.points[1]);
         }
         self.root = (0..self.points.len()).map(|p| sets.find(p)).collect();
+    }
+
+    /// Which of the phases a, b and c the cubicle `i` connects, where it is one.
+    pub fn phase_at(&self, i: usize) -> Option<usize> {
+        let phases = self.object(i).text("cPhInfo")?.trim_end_matches('N');
+        ["a", "b", "c"].iter().position(|f| *f == phases)
     }
 
     pub fn dc(&self, point: usize) -> bool {
@@ -967,6 +981,7 @@ pub fn convert(file: &File, stem: &str, options: &Options) -> Result<Model, DgsE
         ("SC", map.short_circuit),
         ("GL", geographic),
         ("DL", diagrams),
+        (cimmodel::phases::CODE, map.by_phase),
     ] {
         if there {
             codes.push(code);

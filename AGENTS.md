@@ -137,7 +137,7 @@ Entry points: `validate_files(per_file, cfg)` (per-file checks in parallel, then
 cross-profile on the merged dataset), `validate_header`, `validate_profile_local`,
 `validate_crossprofile`, `validate_profile_shacl` / `validate_crossprofile_shacl` (table
 only, no SPARQL rules), `validate_nc_profile` / `validate_nc_merged`, `combined_config`.
-CGMES profiles: `EQ OP DY SV SSH SC GL DL EQBD`.
+CGMES profiles: `EQ OP DY SV SSH SC GL DL EQBD`; `PH` is ours (`cimmodel/src/phases.rs`).
 
 Hand-written SPARQL rules (`src/sparql/`) read attributes through `sparql::Fields`
 (`f64("Class.attr")`, `reference`, `enumeration`, …): last value of a repeated scalar,
