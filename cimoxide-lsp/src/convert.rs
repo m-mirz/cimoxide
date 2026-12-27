@@ -45,8 +45,10 @@ pub fn convert(p: &Params, set: impl FnOnce() -> Vec<(PathBuf, Arc<str>)>) -> Re
     };
     let (source, out) = (path(&p.uri)?, path(&p.out)?);
     let name = source.to_string_lossy();
-    let (from, mut model, sources) = match cimimport::Format::of(&name) {
-        Some(format) => {
+    // Of a `.json` file only its contents tell; `convert_with` says if it is none.
+    let known = cimimport::convertible(&name) || cimimport::may_be(&name);
+    let (from, mut model, sources) = match known {
+        true => {
             let bytes = std::fs::read(&source).map_err(|e| format!("reading {name}: {e}"))?;
             let mut added = (p.added.iter())
                 .map(|u| Ok(path(u)?.to_string_lossy().into_owned()))
@@ -63,9 +65,11 @@ pub fn convert(p: &Params, set: impl FnOnce() -> Vec<(PathBuf, Arc<str>)>) -> Re
             let options = cimimport::Options::default();
             let model = cimimport::convert_with(&name, &bytes, &added, &options)
                 .map_err(|e| e.to_string())?;
-            (format.name(), model, vec![source.clone()])
+            let format = cimimport::Format::told(&name, &bytes);
+            let from = format.map_or("", cimimport::Format::name);
+            (from, model, vec![source.clone()])
         }
-        None => {
+        false => {
             let files = set();
             let names: Vec<String> = files.iter().map(|(p, _)| p.display().to_string()).collect();
             let texts: Vec<(&str, &str)> = names

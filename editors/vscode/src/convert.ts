@@ -10,8 +10,11 @@ import { LanguageClient } from "vscode-languageclient/node";
 import { activeTabFile } from "./open";
 import { messageOf, plural } from "./text";
 
-/** The formats, by extension, as `cimimport::Format` has them; package.json's menu lists them too. */
-const FORMATS = ["m", "uct", "raw", "rawx", "dgs", "xiidm", "iidm", "jiidm"];
+/** The formats, by extension, as `cimimport::Format` has them; package.json's menu lists them too, but for
+ * `json`: most files of that kind are no grids, so those are converted from the command palette only. */
+const FORMATS = ["m", "uct", "raw", "rawx", "dgs", "xiidm", "iidm", "jiidm", "json"];
+/** `.json` files that the conversion and gridoxide write themselves, as `cimimport::may_be` has them. */
+const WRITTEN = /\.(source|gridox)\.json$/i;
 /** Files that add to a PSS/E one, as `cimimport::adds` has them. */
 const ADDED = ["seq", "dyr"];
 /** The code of the server's warning that a file is CGMES 2.4.15. */
@@ -29,7 +32,7 @@ interface Done {
 }
 
 const extension = (uri: Uri) => path.extname(uri.fsPath).slice(1).toLowerCase();
-const convertible = (uri: Uri) => FORMATS.includes(extension(uri));
+const convertible = (uri: Uri) => FORMATS.includes(extension(uri)) && !WRITTEN.test(uri.fsPath);
 /** A CIM file, for all of its set; whether that is CGMES 2.4.15 the server says. */
 const cim = (uri: Uri) => extension(uri) === "xml";
 const adds = (uri: Uri) => ADDED.includes(extension(uri));
@@ -57,6 +60,13 @@ function gather(uris: Uri[]): Source[] {
   return sources;
 }
 
+/** Whether `uri`, if it is JSON, is a pandapower network: many other files are JSON. */
+async function known(uri: Uri): Promise<boolean> {
+  if (extension(uri) !== "json") return true;
+  const head = Buffer.from(await workspace.fs.readFile(uri)).subarray(0, 4096).toString();
+  return head.includes("pandapowerNet");
+}
+
 /** Where `uri` is converted to: a folder beside it, named after it, or after the folder of its set. */
 function target(uri: Uri): Uri {
   const folder = path.dirname(uri.fsPath);
@@ -70,11 +80,11 @@ function target(uri: Uri): Uri {
 async function pick(): Promise<Uri[]> {
   const active = activeTabFile();
   const old = active && languages.getDiagnostics(active).some((d) => d.code === OLD);
-  if (active && (old || convertible(active))) return [active];
+  if (active && (old || (convertible(active) && (await known(active))))) return [active];
   const picked = await window.showOpenDialog({
     canSelectMany: true,
     defaultUri: active ? Uri.file(path.dirname(active.fsPath)) : workspace.workspaceFolders?.[0]?.uri,
-    filters: { "MATPOWER, UCTE-DEF, PSS/E, PowerFactory DGS, IIDM, CGMES 2.4.15": [...FORMATS, ...ADDED, "xml"] },
+    filters: { "MATPOWER, UCTE-DEF, PSS/E, PowerFactory DGS, IIDM, pandapower, CGMES 2.4.15": [...FORMATS, ...ADDED, "xml"] },
     openLabel: "Convert",
     title: "Convert to CGMES 3.0",
   });
