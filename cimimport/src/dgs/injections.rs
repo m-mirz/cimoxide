@@ -10,8 +10,8 @@
 use super::map::{End, Map};
 use super::parse::Object;
 use crate::grid::{
-    Machine, UNLIMITED, band, capability_curve, load, load_response, machine_values, positive,
-    shunt_sections, terminal,
+    Machine, UNLIMITED, band, capability_curve, injection_values, load, load_response,
+    machine_values, positive, shunt_sections, terminal,
 };
 use crate::psse::{motor, parse::InductionMachine};
 
@@ -540,7 +540,7 @@ impl Map<'_> {
                 );
             }
             self.regulate(&id, end, o.num("usetp").filter(|_| kind != "PQ"), on);
-            self.injection_values(&id, (p, q), o.or("Kpf", 0.0), reference && on);
+            injection_values(&mut self.b, &id, (p, q), o.or("Kpf", 0.0), reference && on);
             if let Some(mva) = o.positive("snss") {
                 self.short_circuit = true;
                 let b = &mut self.b;
@@ -576,27 +576,6 @@ impl Map<'_> {
             let set = (kind == "PQ").then_some((p, q));
             self.flow(i, &t, on, -1.0, set);
         }
-    }
-
-    /// What every `ExternalNetworkInjection` has.
-    fn injection_values(&mut self, id: &str, (p, q): (f64, f64), bias: f64, reference: bool) {
-        let b = &mut self.b;
-        b.num(id, "ExternalNetworkInjection.p", p);
-        b.num(id, "ExternalNetworkInjection.q", q);
-        for (attr, value) in [
-            ("minP", -UNLIMITED),
-            ("maxP", UNLIMITED),
-            ("minQ", -UNLIMITED),
-            ("maxQ", UNLIMITED),
-            ("governorSCD", bias),
-        ] {
-            b.num(id, &format!("ExternalNetworkInjection.{attr}"), value);
-        }
-        b.int(
-            id,
-            "ExternalNetworkInjection.referencePriority",
-            i64::from(reference),
-        );
     }
 
     /// Voltage sources: external grids of a fixed voltage and angle, behind an
@@ -669,7 +648,7 @@ impl Map<'_> {
             let id = self.equipment(i, "ExternalNetworkInjection", &place.vl, on);
             let t = self.connect((i, &id, &key), (0, 1), end, on);
             self.regulate(&id, end, Some(kv / place.kv), on);
-            self.injection_values(&id, (0.0, 0.0), 0.0, on);
+            injection_values(&mut self.b, &id, (0.0, 0.0), 0.0, on);
             if on {
                 self.references.push(self.root[end.point]);
             }

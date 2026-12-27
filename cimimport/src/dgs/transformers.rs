@@ -8,16 +8,7 @@
 //! two-winding transformer; PowerFactory has it halfway through the leakage
 //! impedance.
 //!
-//! **Where a tap changer is** decides what its steps do to the impedance. A
-//! PowerFactory tap is at the winding's terminals, or, of three windings and by
-//! choice, at the star point, and the leakage impedance keeps its ohms on the
-//! other side of it. CGMES states an end's ohms as seen from its terminal, so
-//! they move with the square of the ratio where a tap at the terminals is on
-//! the end that has them. The end then has the ohms of the neutral step, which
-//! are the nameplate's and what a short-circuit calculation starts from, and a
-//! table has how far each step's are from there. While such a tap changer is
-//! at its neutral step it gets none, as it would say nothing about the present
-//! state and is as large as all the rest of the transformer.
+//! [`crate::windings`] has what a tap changer does to the impedance, by where it is.
 //!
 //! **What a step does** is an added voltage of `dutap` percent at an angle of
 //! `phitr` degrees: along the winding's own, against it (180), or across, which
@@ -27,35 +18,8 @@
 
 use super::map::{End, Map};
 use super::parse::Object;
-use crate::grid::{
-    Impedance, Point, Steps, SvState, end_values, percent, phase_table, ratio_changer, tap_control,
-    tap_table, transformer_end,
-};
-
-/// Resistance and reactance, or their like: per unit of 1 MVA and the rated
-/// voltage.
-type Z = [f64; 2];
-
-/// A tap changer, and where it stands.
-struct Tap {
-    steps: Steps,
-    /// The voltage of each step against the rated one, and its angle, degrees.
-    points: Vec<(f64, f64)>,
-    /// Percent a step, where all are alike and shift no phase.
-    percent: Option<f64>,
-    /// Whether it is at the winding's terminals and not at the star point.
-    at_terminal: bool,
-}
-
-impl Tap {
-    fn at(&self, step: i64) -> (f64, f64) {
-        self.points[(step - self.steps.low) as usize]
-    }
-
-    fn shifts(&self) -> bool {
-        self.points.iter().any(|(_, angle)| *angle != 0.0)
-    }
-}
+use crate::grid::{Impedance, Steps, end_values, tap_control, transformer_end};
+use crate::windings::{Tap, Z, leakage, magnetising, star};
 
 /// A winding.
 struct Winding {
@@ -109,28 +73,6 @@ fn connection(text: Option<&str>) -> (&'static str, bool) {
         Some("ZN") => ("Zn", true),
         _ => ("Y", false),
     }
-}
-
-/// The impedance per unit of 1 MVA of `uk` percent and `loss` kW, both at `mva`.
-fn leakage(uk: f64, loss: f64, mva: f64) -> Z {
-    let z = uk / 100.0;
-    let r = loss / 1e3 / mva;
-    [r / mva, (z * z - r * r).max(0.0).sqrt().copysign(z) / mva]
-}
-
-/// The admittance per unit of 1 MVA of a no-load current of `percent` and `loss`
-/// kW, both at `mva`.
-fn magnetising(percent: f64, loss: f64, mva: f64) -> Z {
-    let y = percent / 100.0;
-    let g = loss / 1e3 / mva;
-    [g * mva, -(y * y - g * g).max(0.0).sqrt() * mva]
-}
-
-/// Three pairs' impedances, high to medium, medium to low and low to high, as a
-/// star's.
-fn star([hm, ml, lh]: [Z; 3]) -> Vec<Z> {
-    let arm = |a: Z, b: Z, c: Z| [0, 1].map(|i| (a[i] + b[i] - c[i]) / 2.0);
-    vec![arm(hm, lh, ml), arm(hm, ml, lh), arm(ml, lh, hm)]
 }
 
 /// The order of the windings that fits the voltages `kv` at sides 0, 1 and 2
@@ -217,30 +159,7 @@ impl Map<'_> {
             });
         }
         let (du, phi) = (t.or(c.voltage, 0.0) / 100.0, t.or(c.angle, 0.0));
-        if du == 0.0 && phi == 0.0 {
-            return None;
-        }
-        let (sin, cos) = phi.to_radians().sin_cos();
-        let along = sin.abs() < 1e-9;
-        let points = (low..=high)
-            .map(|step| {
-                let n = (step - neutral) as f64;
-                if du == 0.0 {
-                    (1.0, n * phi)
-                } else if along {
-                    (1.0 + n * du * cos, 0.0)
-                } else {
-                    let (re, im) = (1.0 + n * du * cos, n * du * sin);
-                    (re.hypot(im), im.atan2(re).to_degrees())
-                }
-            })
-            .collect();
-        Some(Tap {
-            steps,
-            points,
-            percent: (du != 0.0 && along).then_some(100.0 * du * cos),
-            at_terminal,
-        })
+        Tap::even(steps, du, phi, at_terminal)
     }
 
     pub(super) fn transformers(&mut self) {
@@ -627,50 +546,17 @@ impl Map<'_> {
                 // Whether the ohms of this end are seen through the tap.
                 let through = tap.at_terminal && (!two || n == 0);
                 let rows = table_of.filter(|&of| of == k).and(unit.varying.as_ref());
-                let points = tap.steps.low..=tap.steps.high;
-                let points: Vec<Point> = points
-                    .enumerate()
-                    .map(|(row, step)| {
-                        let (ratio, angle) = tap.at(step);
-                        let seen = if through { ratio * ratio } else { 1.0 };
-                        let of = |c: usize| {
-                            let (base, own) =
-                                (unit.z[k][c], rows.map_or(unit.z[k][c], |v| v.z[row][k][c]));
-                            if base == 0.0 {
-                                0.0
-                            } else {
-                                percent(own / base * seen)
-                            }
-                        };
-                        let y = if unit.y.0 == k && unit.y.1 != [0.0; 2] {
-                            percent(1.0 / seen)
-                        } else {
-                            0.0
-                        };
-                        Point {
-                            ratio,
-                            angle,
-                            change: [of(0), of(1), y, y],
-                        }
-                    })
-                    .collect();
+                let rows: Option<Vec<Z>> = rows.map(|v| v.z.iter().map(|z| z[k]).collect());
+                let magnetised = unit.y.0 == k && unit.y.1 != [0.0; 2];
+                let points = tap.table(unit.z[k], rows.as_deref(), magnetised, through);
                 // A tap changer's key, of a winding but the first with its number.
                 let own = match k {
                     0 => key.clone(),
                     k => format!("{key}:winding{}", k + 1),
                 };
-                let now = tap.at(tap.steps.at);
-                let moves = |p: &Point| p.change.iter().any(|v| *v != 0.0);
-                let needed = rows.is_some()
-                    || tap.percent.is_none()
-                    || (now != (1.0, 0.0) && points.iter().any(moves));
-                let table = needed.then(|| {
-                    let key = format!("{own}:tap table");
-                    tap_table(b, (&key, &name), tap.shifts(), tap.steps.low, points)
-                });
                 let control = on_load(&self.file.objects[i], k == controlled);
                 let of = (own.as_str(), name.as_str());
-                let changer = changer(b, of, &pte, w.kv, tap, table, control, &mut self.sv);
+                let changer = tap.write(b, of, &pte, w.kv, points, control, &mut self.sv);
                 changers[k] = Some((changer, tap.shifts()));
             }
             terminals[k] = t.clone();
@@ -816,50 +702,9 @@ fn on_load(o: &Object, controlled: bool) -> bool {
     controlled && o.is("ntrcn")
 }
 
-/// The tap changer itself, of an end rated `kv`.
-#[allow(clippy::too_many_arguments)]
-fn changer(
-    b: &mut crate::build::Builder,
-    of: (&str, &str),
-    end: &str,
-    kv: f64,
-    tap: &Tap,
-    table: Option<String>,
-    controlled: bool,
-    sv: &mut SvState,
-) -> String {
-    if tap.shifts() {
-        let table = table.expect("a phase shifter has a table");
-        return phase_table(
-            b, of, end, kv, tap.steps, &table, controlled, controlled, sv,
-        );
-    }
-    // Where steps differ, their mean.
-    let even = tap.percent.unwrap_or_else(|| {
-        let [first, last] = [tap.points[0], tap.points[tap.points.len() - 1]];
-        100.0 * (last.0 - first.0) / (tap.points.len() - 1) as f64
-    });
-    let id = ratio_changer(b, of, end, kv, tap.steps, even, controlled, controlled, sv);
-    if let Some(table) = table {
-        b.link(&id, "RatioTapChanger.RatioTapChangerTable", &table);
-    }
-    id
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_star_gives_its_pairs_back() {
-        let pairs = [[0.1, 1.0], [0.2, 3.0], [0.3, 2.0]];
-        let s = star(pairs);
-        for (pair, (a, b)) in pairs.iter().zip([(0, 1), (1, 2), (2, 0)]) {
-            for k in 0..2 {
-                assert!((s[a][k] + s[b][k] - pair[k]).abs() < 1e-12);
-            }
-        }
-    }
 
     #[test]
     fn windings_go_where_their_voltage_is() {

@@ -41,6 +41,7 @@ pub mod matpower;
 pub mod psse;
 pub mod source;
 pub mod ucte;
+pub mod windings;
 
 pub use cgmes24::Cgmes24Error;
 pub use dgs::DgsError;
