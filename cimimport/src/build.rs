@@ -142,6 +142,11 @@ impl Builder {
         self.called.contains_key(key)
     }
 
+    /// The class of the object `id`.
+    pub fn class_of(&self, id: &str) -> &str {
+        self.ds.entries[id].type_name()
+    }
+
     fn class(&self, name: &str) -> &'static ClassDef {
         self.reg
             .by_type_name(name)

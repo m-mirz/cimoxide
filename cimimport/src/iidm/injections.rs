@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 
 use super::branches::terminal_of;
+use super::extensions::MachineAt;
 use super::map::{End, Hold, Item, Map, describe, key_of, name_of, named};
 use super::parse::Element;
 use crate::grid::{
@@ -27,6 +28,18 @@ pub(super) struct Regulation {
     pub slope: Option<f64>,
     /// The terminal it looks at, if another than its own.
     pub at: Option<(String, usize)>,
+}
+
+/// The active and the reactive power of a load that are fixed and that vary, of
+/// a `detail`.
+fn parts(x: &Element) -> [[f64; 2]; 2] {
+    [("fixed", "subLoad1"), ("variable", "subLoad2")].map(|(new, old)| {
+        ["ActivePower", "ReactivePower"].map(|power| {
+            let names = [new, old].map(|part| format!("{part}{power}"));
+            x.first_num(&names.each_ref().map(String::as_str))
+                .unwrap_or(0.0)
+        })
+    })
 }
 
 impl Regulation {
@@ -283,7 +296,20 @@ impl Map<'_> {
             rated: [rated, kv],
             reference: false,
         };
-        machine_values(&mut self.b, &id, (key, name), &machine);
+        let unit = machine_values(&mut self.b, &id, (key, name), &machine);
+        self.machines.push(MachineAt {
+            element: e.id().into(),
+            id: id.clone(),
+            unit,
+            root: self.root[end.point],
+            on: end.on,
+            most: range[1].max(0.0),
+            rated: [rated, kv],
+        });
+        if let Some(x) = self.extension(e.id(), "coordinatedReactiveControl") {
+            let share = x.or("qPercent", 0.0);
+            self.b.num(&id, "SynchronousMachine.qPercent", share);
+        }
         if e.is("isCondenser") || e.is("hasCondenserCapability") {
             let kind = match (range[0] < 0.0, range[1] > 0.0) {
                 (false, true) => "generatorOrCondenser",
@@ -303,7 +329,23 @@ impl Map<'_> {
             let attr = "SynchronousMachine.InitialReactiveCapabilityCurve";
             b.link(&id, attr, &curve);
         }
-        let regulation = Regulation::of(e);
+        let mut regulation = Regulation::of(e);
+        // A machine holds one thing, the voltage first.
+        let name = "generatorRemoteReactivePowerControl";
+        if let Some(x) = self.extended(e.id(), name)
+            && x.is("enabled")
+            && !regulation.on
+        {
+            self.extension(e.id(), name);
+            regulation = Regulation {
+                on: true,
+                mode: "REACTIVE_POWER".into(),
+                target: x.num("targetQ"),
+                deadband: None,
+                slope: None,
+                at: terminal_of(x),
+            };
+        }
         let set = (!regulation.on).then_some((-p, -q));
         self.regulate(item, &id, regulation, false);
         self.flow(e, &t, end, set);
@@ -412,7 +454,14 @@ impl Map<'_> {
         let class = match named(e, "CGMES.originalClass") {
             Some(class @ ("ConformLoad" | "NonConformLoad" | "StationSupply")) => class,
             _ if e.get("loadType") == Some("AUXILIARY") => "StationSupply",
-            _ => "EnergyConsumer",
+            Some("EnergyConsumer") => "EnergyConsumer",
+            _ => match self.extended(e.id(), "detail").map(parts) {
+                Some([fixed, varies]) if varies == [0.0; 2] && fixed != [0.0; 2] => {
+                    "NonConformLoad"
+                }
+                Some(_) => "ConformLoad",
+                None => "EnergyConsumer",
+            },
         };
         let negative = p < 0.0 || q < 0.0;
         let id = match (negative, class) {
@@ -440,6 +489,11 @@ impl Map<'_> {
         };
         if !negative {
             self.uses(e, "CGMES.originalClass");
+            if let Some(x) = self.extension(e.id(), "detail") {
+                let [[p, q], _] = parts(x);
+                self.b.num(&id, "EnergyConsumer.pfixed", p);
+                self.b.num(&id, "EnergyConsumer.qfixed", q);
+            }
         }
         describe(&mut self.b, &id, e);
         self.ids.insert(e.id().into(), id.clone());
@@ -603,8 +657,12 @@ impl Map<'_> {
         let inductive = 1.0 / low.min(-LEAST_SUSCEPTANCE);
         b.num(&id, "StaticVarCompensator.capacitiveRating", capacitive);
         b.num(&id, "StaticVarCompensator.inductiveRating", inductive);
-        let slope = regulation.slope.unwrap_or(0.0);
-        b.num(&id, "StaticVarCompensator.slope", slope);
+        let slope = regulation.slope.or_else(|| {
+            let x = self.extension(e.id(), "voltagePerReactivePowerControl")?;
+            x.num("slope")
+        });
+        let b = &mut self.b;
+        b.num(&id, "StaticVarCompensator.slope", slope.unwrap_or(0.0));
         b.num(&id, "StaticVarCompensator.q", q);
         let regulation = Regulation {
             slope: None,

@@ -80,6 +80,9 @@ struct Winding {
     rated: f64,
     mva: Option<f64>,
     z: Impedance,
+    /// What turns ohms of the file into those at this winding: 0 where another
+    /// has the impedance.
+    scale: f64,
 }
 
 /// A tap changer's steps, the lowest first.
@@ -234,6 +237,7 @@ impl Map<'_> {
         self.ids.insert(e.id().into(), id.clone());
         self.service(&id, ends.iter().any(|end| end.on));
         branch_values(&mut self.b, &id, (key, name), &z, 0.0, &bv, &region);
+        self.line_sequence(&id, e);
         for (k, end) in ends.into_iter().enumerate() {
             let side = k + 1;
             self.call(
@@ -321,6 +325,11 @@ impl Map<'_> {
             } else {
                 Impedance::default()
             },
+            scale: match (k == holder, k) {
+                (true, 0) => (rated[0] / rated[1]).powi(2),
+                (true, _) => 1.0,
+                (false, _) => 0.0,
+            },
         });
         self.wind(item, &ends, &windings);
         self.join(ends);
@@ -350,6 +359,7 @@ impl Map<'_> {
                     g: value("g") / ratio,
                     b: value("b") / ratio,
                 },
+                scale: ratio,
             }
         });
         self.wind(item, &ends, &windings);
@@ -379,6 +389,7 @@ impl Map<'_> {
             .link(&id, "Equipment.EquipmentContainer", &substation);
         self.service(&id, ends.iter().filter(|end| end.on).count() > 0);
         let two = windings.len() == 2;
+        let clocks = self.clocks(e, windings.len());
         for (place, &k) in order.iter().enumerate() {
             let (w, n) = (&windings[k], place + 1);
             let side = w.side;
@@ -396,6 +407,13 @@ impl Map<'_> {
             if let Some(mva) = w.mva.filter(|s| positive(*s)) {
                 b.num(&end, "PowerTransformerEnd.ratedS", mva);
             }
+            if let Some(clocks) = &clocks {
+                // End 1 has the clock 0.
+                let clock = (clocks[k] - clocks[order[0]]).rem_euclid(12);
+                b.clear(&end, "PowerTransformerEnd.phaseAngleClock");
+                b.int(&end, "PowerTransformerEnd.phaseAngleClock", clock);
+            }
+            self.end_sequence(&end, e, (side, windings.len()), w.scale);
             self.limits(e, key, &side.to_string(), &t);
             if !two || side == 1 {
                 let suffix = if two { String::new() } else { side.to_string() };

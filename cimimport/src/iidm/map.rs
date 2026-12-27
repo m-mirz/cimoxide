@@ -13,7 +13,8 @@
 //! - **Networks in a network** make one model.
 //!
 //! [`super::branches`] has lines and transformers, [`super::injections`] what is
-//! at one node, [`super::dc`] direct current.
+//! at one node, [`super::dc`] direct current, [`super::extensions`] what
+//! extensions add.
 //!
 //! **mRIDs.** An id that is a UUID is the mRID, and so are the UUIDs that PowSyBl
 //! keeps, of a network read from CGMES, for what IIDM has no element for:
@@ -24,6 +25,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use super::extensions::MachineAt;
 use super::parse::{Element, File, IidmError, value_of};
 use crate::build::{Builder, Finished, Header, NO_STATE, PROFILES, is_uuid};
 use crate::grid::{SvState, UnionFind, kv_text, positive, terminal};
@@ -142,6 +144,20 @@ pub(super) struct Map<'a> {
     used: HashSet<(String, String)>,
     notes: Vec<(String, usize)>,
     pub records: Vec<SourceRecord>,
+    /// The extensions, by the id of what they are of and their name.
+    pub extensions: HashMap<(&'a str, &'a str), &'a Element>,
+    /// Those that were read.
+    pub read: HashSet<(String, String)>,
+    pub machines: Vec<MachineAt>,
+    /// The topological nodes that take the imbalance.
+    pub slack: Vec<usize>,
+    /// Those whose angles the load flow took as the reference.
+    pub references: Vec<usize>,
+    /// Whether any machine has a share of the imbalance by the file.
+    pub shared: bool,
+    /// Whether there are data for the SC and for the GL.
+    pub short_circuit: bool,
+    pub placed: bool,
 }
 
 /// How many sides each element with any has.
@@ -236,6 +252,14 @@ impl<'a> Map<'a> {
             used: HashSet::new(),
             notes: Vec::new(),
             records: Vec::new(),
+            extensions: HashMap::new(),
+            read: HashSet::new(),
+            machines: Vec::new(),
+            slack: Vec::new(),
+            references: Vec::new(),
+            shared: false,
+            short_circuit: false,
+            placed: false,
         }
     }
 
@@ -918,8 +942,13 @@ impl<'a> Map<'a> {
                 let tn = &self.nodes[*r][1];
                 self.b.link(&id, "TopologicalIsland.TopologicalNodes", tn);
             }
-            // The load flow's own choice has the angle 0.
-            if let Some(r) = members.iter().find(|r| self.volts[r].1.abs() < 1e-9) {
+            // Without the file saying it, the load flow's choice has the angle 0.
+            let zero = |r: &&usize| self.volts[r].1.abs() < 1e-9;
+            let slack = |r: &&usize| self.slack.contains(r);
+            let first = members.iter().find(|r| self.references.contains(r));
+            let first = first.or_else(|| members.iter().filter(zero).find(slack));
+            let first = first.or_else(|| members.iter().find(zero));
+            if let Some(r) = first.or_else(|| members.iter().find(slack)) {
                 let tn = &self.nodes[*r][1];
                 self.b
                     .link(&id, "TopologicalIsland.AngleRefTopologicalNode", tn);
@@ -959,6 +988,10 @@ impl<'a> Map<'a> {
         let mut names: BTreeMap<&str, usize> = BTreeMap::new();
         for e in extensions {
             for x in &e.children {
+                let of = (e.id().to_string(), x.name.clone());
+                if self.read.contains(&of) {
+                    continue;
+                }
                 *names.entry(&x.name).or_default() += 1;
                 self.keep(&x.name, e.id(), x.row());
             }
@@ -1033,6 +1066,11 @@ pub fn convert(file: &File, stem: &str, options: &Options) -> Result<Model, Iidm
             "the network has no voltage level, so no grid".into(),
         ));
     }
+    for e in map.others.get("extension").into_iter().flatten() {
+        for x in &e.children {
+            map.extensions.entry((e.id(), &x.name)).or_insert(x);
+        }
+    }
     map.sides();
     map.containers(stem);
     map.nodes();
@@ -1040,8 +1078,9 @@ pub fn convert(file: &File, stem: &str, options: &Options) -> Result<Model, Iidm
     map.injections();
     map.direct_current();
     map.controls();
+    map.extend();
 
-    let mut codes = &NO_STATE[..];
+    let mut codes = NO_STATE.to_vec();
     if map.volts.is_empty() {
         map.notes.push((
             "the file has no voltages of a load flow: no SV is written".into(),
@@ -1051,7 +1090,12 @@ pub fn convert(file: &File, stem: &str, options: &Options) -> Result<Model, Iidm
         map.state();
         let sv = std::mem::take(&mut map.sv);
         sv.write(&mut map.b);
-        codes = &PROFILES[..];
+        codes = PROFILES.to_vec();
+    }
+    for (there, code) in [(map.short_circuit, "SC"), (map.placed, "GL")] {
+        if there {
+            codes.push(code);
+        }
     }
     map.unread();
     let [aliases, properties] = map.names(&file.network);
@@ -1077,11 +1121,11 @@ pub fn convert(file: &File, stem: &str, options: &Options) -> Result<Model, Iidm
         scenario_time: file.network.get("caseDate").and_then(utc),
         ..Header::new("iidm", description, options)
     };
-    let Finished { ds, models } = map.b.finish(&header, codes);
+    let Finished { ds, models } = map.b.finish(&header, &codes);
     Ok(Model {
         ds,
         stem: stem.to_string(),
-        profiles: codes.to_vec(),
+        profiles: codes,
         notes,
         models,
         source,

@@ -1021,6 +1021,54 @@ pub fn islands(
     (extra, without)
 }
 
+/// The zero sequence of a line that `branch_values` wrote as `id`, a line, a
+/// series compensator or an equivalent branch: its impedance in ohms and, of a
+/// line, both ends' shunt admittances in siemens if known. False where it is of
+/// another class, which has none.
+pub fn zero_sequence(b: &mut Builder, id: &str, [r, x]: [f64; 2], y: Option<[f64; 2]>) -> bool {
+    match b.class_of(id) {
+        "ACLineSegment" => {
+            b.set_num(id, "ACLineSegment.r0", r);
+            b.set_num(id, "ACLineSegment.x0", x);
+            if let Some([g, y]) = y {
+                b.set_num(id, "ACLineSegment.g0ch", g);
+                b.set_num(id, "ACLineSegment.b0ch", y);
+            }
+        }
+        "SeriesCompensator" => {
+            b.set_num(id, "SeriesCompensator.r0", r);
+            b.set_num(id, "SeriesCompensator.x0", x);
+        }
+        "EquivalentBranch" => {
+            for end in ["12", "21"] {
+                b.set_num(id, &format!("EquivalentBranch.zeroR{end}"), r);
+                b.set_num(id, &format!("EquivalentBranch.zeroX{end}"), x);
+            }
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// Where each of `all` is, by its id: the longitude and latitude of its points.
+pub fn locations(b: &mut Builder, all: Vec<(String, Vec<[f64; 2]>)>) {
+    let system = b.add("CoordinateSystem", "wgs84", "WGS 84");
+    let urn = "urn:ogc:def:crs:EPSG::4326";
+    b.text(&system, "CoordinateSystem.crsUrn", urn);
+    for (id, points) in all {
+        let location = b.add("Location", &format!("location:{id}"), "");
+        b.link(&location, "Location.CoordinateSystem", &system);
+        b.link(&location, "Location.PowerSystemResources", &id);
+        for (k, [x, y]) in points.into_iter().enumerate() {
+            let point = b.add("PositionPoint", &format!("location:{id}:{}", k + 1), "");
+            b.link(&point, "PositionPoint.Location", &location);
+            b.int(&point, "PositionPoint.sequenceNumber", k as i64 + 1);
+            b.num(&point, "PositionPoint.xPosition", x);
+            b.num(&point, "PositionPoint.yPosition", y);
+        }
+    }
+}
+
 /// What the SV holds, gathered while the equipment is built.
 #[derive(Default)]
 pub struct SvState {

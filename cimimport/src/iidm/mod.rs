@@ -3,6 +3,7 @@
 
 pub mod branches;
 pub mod dc;
+pub mod extensions;
 pub mod injections;
 pub mod map;
 pub mod parse;

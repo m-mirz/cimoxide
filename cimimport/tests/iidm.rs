@@ -342,6 +342,142 @@ fn a_dc_grid_keeps_its_nodes_and_controls() {
     objects::same("grid.xiidm", text.as_bytes());
 }
 
+/// The small network with extensions that CGMES has a place for.
+fn extended() -> String {
+    let ours = [
+        (
+            "VH",
+            r#"<x:slackTerminal id="6d2f7e0a-11c4-4b0e-9a55-0d5a3c7b1e01"/>"#,
+        ),
+        (
+            "6d2f7e0a-11c4-4b0e-9a55-0d5a3c7b1e01",
+            r#"<x:activePowerControl participate="true" droop="4.0" participationFactor="1.5"/>
+    <x:generatorShortCircuit directTransX="115.52" directSubtransX="86.64" stepUpTransformerX="28.88"/>
+    <x:generatorFortescue rz="5.776" xz="57.76" rn="11.552" xn="115.52" grounded="true" groundingR="1.0" groundingX="2.0"/>
+    <x:coordinatedReactiveControl qPercent="60.0"/>"#,
+        ),
+        (
+            "LINE",
+            r#"<x:lineFortescue rz="6.0" xz="60.0" g1z="0.0" g2z="0.0" b1z="0.00003" b2z="0.00003"/>
+    <x:linePosition><x:coordinate longitude="4.5" latitude="50.5"/><x:coordinate longitude="4.6" latitude="50.6"/></x:linePosition>"#,
+        ),
+        (
+            "S1",
+            r#"<x:substationPosition><x:coordinate longitude="4.5" latitude="50.5"/></x:substationPosition><x:unknown a="1"/>"#,
+        ),
+    ];
+    let ours = ours.map(|(id, x)| format!(r#"<iidm:extension id="{id}">{x}</iidm:extension>"#));
+    let end = "</iidm:network>";
+    let first = r#"<iidm:network xmlns:iidm="#;
+    SMALL
+        .replace(first, r#"<iidm:network xmlns:x="u" xmlns:iidm="#)
+        .replace(end, &format!("{}{end}", ours.join("\n  ")))
+}
+
+#[test]
+fn extensions_with_a_place_in_cgmes_are_read() {
+    let text = extended();
+    let (model, _, ds) = convert("small.xiidm", text.as_bytes());
+
+    let machine = named(&ds, "SynchronousMachine", "G1");
+    let unit = named(&ds, "HydroGeneratingUnit", "G1");
+    assert_eq!(num(machine, "SynchronousMachine.referencePriority"), 1.0);
+    assert_eq!(num(machine, "SynchronousMachine.qPercent"), 60.0);
+    assert_eq!(num(unit, "GeneratingUnit.normalPF"), 1.5);
+    assert_eq!(num(unit, "GeneratingUnit.governorSCD"), 4.0);
+    // 380 kV and 250 MVA are 577.6 ohms. The step-up transformer is before the
+    // machine, in the positive sequence.
+    near(machine, "SynchronousMachine.satDirectSubtransX", 0.2);
+    near(machine, "SynchronousMachine.satDirectTransX", 0.25);
+    near(machine, "SynchronousMachine.r2", 0.02);
+    near(machine, "SynchronousMachine.x2", 0.2);
+    near(machine, "SynchronousMachine.r0", 0.01);
+    near(machine, "SynchronousMachine.x0", 0.1);
+    assert_eq!(machine.get_str("SynchronousMachine.earthing"), Some("true"));
+    near(machine, "SynchronousMachine.earthingStarPointX", 2.0);
+
+    let line = named(&ds, "ACLineSegment", "LINE");
+    near(line, "ACLineSegment.x0", 60.0);
+    near(line, "ACLineSegment.b0ch", 0.00006);
+    assert_eq!(of_type(&ds, "Location").len(), 2);
+    assert_eq!(of_type(&ds, "PositionPoint").len(), 3);
+
+    for code in ["SC", "GL"] {
+        let file = format!("small_{code}.xml");
+        assert!(model.files.iter().any(|(name, _)| *name == file), "{file}");
+    }
+    let left: Vec<&String> = (model.notes.iter())
+        .filter(|n| n.contains("extension(s) not converted"))
+        .collect();
+    assert_eq!(left, ["1 extension(s) not converted: 1 unknown"]);
+    objects::same("small.xiidm", text.as_bytes());
+}
+
+#[test]
+fn a_load_is_fixed_or_varies_with_its_group() {
+    let load = |id: &str| {
+        format!(
+            r#"<iidm:load id="{id}" loadType="UNDEFINED" p0="100.0" q0="50.0" bus="BA" connectableBus="BA"/>"#
+        )
+    };
+    let detail = |id: &str, [p, q]: [f64; 2]| {
+        let [vp, vq] = [100.0 - p, 50.0 - q];
+        format!(
+            r#"<iidm:extension id="{id}"><x:detail xmlns:x="u" fixedActivePower="{p}" fixedReactivePower="{q}" variableActivePower="{vp}" variableReactivePower="{vq}"/></iidm:extension>"#
+        )
+    };
+    let loads = ["FIXED", "BOTH", "PLAIN"].map(load).concat();
+    let rest = detail("FIXED", [100.0, 50.0]) + &detail("BOTH", [40.0, 20.0]);
+    let text = direct_current([&loads, ""], "", &rest);
+    let (_, files, ds) = convert("loads.xiidm", text.as_bytes());
+    near(
+        named(&ds, "NonConformLoad", "FIXED"),
+        "EnergyConsumer.pfixed",
+        100.0,
+    );
+    let both = named(&ds, "ConformLoad", "BOTH");
+    near(both, "EnergyConsumer.p", 100.0);
+    near(both, "EnergyConsumer.pfixed", 40.0);
+    near(both, "EnergyConsumer.qfixed", 20.0);
+    named(&ds, "EnergyConsumer", "PLAIN");
+    assert_eq!(broken(files), Vec::<String>::new());
+}
+
+#[test]
+fn a_transformers_windings_have_their_connection() {
+    // Side 1 has the lower voltage, so it is end 2.
+    let text = r#"<iidm:network xmlns:iidm="http://www.powsybl.org/schema/iidm/1_12" xmlns:x="u" id="t" caseDate="2026-01-02T03:04:05.000+01:00" forecastDistance="0" sourceFormat="test">
+  <iidm:substation id="S">
+    <iidm:voltageLevel id="VL" nominalV="100.0" topologyKind="BUS_BREAKER"><iidm:busBreakerTopology><iidm:bus id="BL"/></iidm:busBreakerTopology></iidm:voltageLevel>
+    <iidm:voltageLevel id="VH" nominalV="400.0" topologyKind="BUS_BREAKER"><iidm:busBreakerTopology><iidm:bus id="BH"/></iidm:busBreakerTopology></iidm:voltageLevel>
+    <iidm:twoWindingsTransformer id="T" r="1.0" x="40.0" g="0.0" b="0.0" ratedU1="100.0" ratedU2="400.0" bus1="BL" connectableBus1="BL" voltageLevelId1="VL" bus2="BH" connectableBus2="BH" voltageLevelId2="VH"/>
+  </iidm:substation>
+  <iidm:extension id="T">
+    <x:twoWindingsTransformerFortescue rz="2.0" xz="32.0" freeFluxes="true" connectionType1="DELTA" connectionType2="Y_GROUNDED" groundingR1="0.0" groundingX1="0.0" groundingR2="0.5" groundingX2="3.0"/>
+    <x:twoWindingsTransformerPhaseAngleClock phaseAngleClock="1"/>
+  </iidm:extension>
+</iidm:network>"#;
+    let (_, _, ds) = convert("t.xiidm", text.as_bytes());
+    let ends = of_type(&ds, "PowerTransformerEnd");
+    let end = |n: &str| {
+        let is = |e: &&&Element| e.get_str("TransformerEnd.endNumber") == Some(n);
+        *ends.iter().find(is).unwrap()
+    };
+    let [high, low] = [end("1"), end("2")];
+    let kind = |e: &Element| {
+        let of = e.get_ref("PowerTransformerEnd.connectionKind").unwrap();
+        of.rsplit('.').next().unwrap().to_string()
+    };
+    assert_eq!([kind(high), kind(low)], ["Yn", "D"]);
+    // The file has the impedances at side 2.
+    near(high, "PowerTransformerEnd.x", 40.0);
+    near(high, "PowerTransformerEnd.x0", 32.0);
+    near(low, "PowerTransformerEnd.x0", 0.0);
+    near(high, "TransformerEnd.xground", 3.0);
+    near(high, "PowerTransformerEnd.phaseAngleClock", 0.0);
+    near(low, "PowerTransformerEnd.phaseAngleClock", 11.0);
+}
+
 #[test]
 fn a_file_without_a_grid_is_refused() {
     let none = r#"<iidm:network xmlns:iidm="http://www.powsybl.org/schema/iidm/1_12" id="n"/>"#;
