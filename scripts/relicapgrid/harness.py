@@ -51,19 +51,20 @@ TRIPLETS_META_TYPES = {"Distribution", "NamespaceMap"}
 TRIPLETS_META_KEYS = {"label", "xml_base"}
 
 
-RELICAPGRID_SUBMODULE = CIMOXIDE_ROOT / "relicapgrid"
+RELICAPGRID_SUBMODULE = CIMOXIDE_ROOT / "testdata" / "relicapgrid"
 
 
 def relicap_dir():
     """The ReliCapGrid checkout: RELICAPGRID_DIR, else the relicapgrid submodule once
-    checked out (it is not by default: `git submodule update --init --checkout relicapgrid`)."""
+    checked out (it is not by default:
+    `git submodule update --init --checkout testdata/relicapgrid`)."""
     path = os.environ.get("RELICAPGRID_DIR")
     if path:
         return Path(path).resolve()
     if (RELICAPGRID_SUBMODULE / "Instance").is_dir():
         return RELICAPGRID_SUBMODULE
     raise RuntimeError("check out the relicapgrid submodule "
-                       "(git submodule update --init --checkout relicapgrid) or set RELICAPGRID_DIR")
+                       "(git submodule update --init --checkout testdata/relicapgrid) or set RELICAPGRID_DIR")
 
 
 @contextlib.contextmanager

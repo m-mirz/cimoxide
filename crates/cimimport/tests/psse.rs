@@ -29,11 +29,11 @@ const FILES: [&str; 11] = [
 
 fn read(name: &str) -> Vec<u8> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../benchmark-grids/powsybl-psse")
+        .join("../../testdata/benchmark-grids/powsybl-psse")
         .join(name);
     std::fs::read(&path).unwrap_or_else(|e| {
         panic!(
-            "{}: {e}; benchmark-grids is a submodule: git submodule update --init benchmark-grids",
+            "{}: {e}; benchmark-grids is a submodule: git submodule update --init testdata/benchmark-grids",
             path.display()
         )
     })

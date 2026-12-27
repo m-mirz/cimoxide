@@ -27,9 +27,10 @@ cargo fmt --all && cargo fmt --manifest-path crates/cimoxide-py/Cargo.toml   # C
 Formatting is rustfmt's defaults, no `rustfmt.toml`; the generated modules are declared
 `#[rustfmt::skip]`.
 
-Submodules: `CGMES-AP/` and `NC-AP/` (ENTSO-E's RDFS and SHACL), `CGMES-Test-Configurations/`,
-`benchmark-grids/` (for `cimimport`'s tests; the commit gridoxide pins) and `relicapgrid/` (for
-`scripts/relicapgrid`), which only `git submodule update --init --checkout relicapgrid` fetches.
+Submodules: `CGMES-AP/` and `NC-AP/` (ENTSO-E's RDFS and SHACL), and in `testdata/`
+`CGMES-Test-Configurations/`, `benchmark-grids/` (for `cimimport`'s tests; the commit gridoxide
+pins) and `relicapgrid/` (for `scripts/relicapgrid`), which only
+`git submodule update --init --checkout testdata/relicapgrid` fetches.
 
 ## Crates
 
@@ -213,7 +214,7 @@ story to the commit message.
 ## Example grids
 
 Keep example files in this repository few and small: most example grids belong in
-`benchmark-grids`, with their origin and licence in its `PROVENANCE.md`. A file whose licence does
+`testdata/benchmark-grids`, with their origin and licence in its `PROVENANCE.md`. A file whose licence does
 not allow that is for comparing locally and is not committed anywhere.
 
 ## Commits and pull requests

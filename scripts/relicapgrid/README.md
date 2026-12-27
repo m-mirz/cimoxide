@@ -8,16 +8,16 @@ with it. File groups and the triplets validation are imported from ReliCapGrid's
 
 ## Setup
 
-ReliCapGrid is cimoxide's `relicapgrid` submodule, pinned to the commit the results here are for.
+ReliCapGrid is cimoxide's `testdata/relicapgrid` submodule, pinned to the commit the results here are for.
 It is not checked out by `git submodule update --init --recursive`; fetch it explicitly:
 
 ```bash
-git submodule update --init --checkout relicapgrid    # entsoe/relicapgrid, cgmes-3.0_ncp-2.5_tc-2.0
+git submodule update --init --checkout testdata/relicapgrid    # entsoe/relicapgrid, cgmes-3.0_ncp-2.5_tc-2.0
 cd scripts/relicapgrid
 python3 -m venv .venv
 .venv/bin/pip install 'triplets[polars,oxigraph,validation]==0.2.0' 'pandas!=2.3.3' pytest maturin
 (cd ../../crates/cimoxide-py && VIRTUAL_ENV=$PWD/../../scripts/relicapgrid/.venv \
-    PATH=$PWD/../scripts/relicapgrid/.venv/bin:$PATH maturin develop --release)
+    PATH=$PWD/../../scripts/relicapgrid/.venv/bin:$PATH maturin develop --release)
 ```
 
 `RELICAPGRID_DIR` points the harness at another checkout instead. `KNOWN`, `TRIAGE`, the edits and

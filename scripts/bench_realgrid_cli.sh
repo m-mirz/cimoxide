@@ -10,7 +10,7 @@
 # Usage:
 #   scripts/bench_realgrid_cli.sh [-n repeat] [-d realgrid-dir]
 #
-# Defaults to 3 repetitions and CGMES-Test-Configurations/v3.0/RealGrid/RealGrid-Merged.
+# Defaults to 3 repetitions and testdata/CGMES-Test-Configurations/v3.0/RealGrid/RealGrid-Merged.
 # Builds cimoxide-cli in --release mode (a debug build would be meaningless here).
 
 set -euo pipefail
@@ -35,7 +35,7 @@ done
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 if [ -z "$realgrid_dir" ]; then
-	realgrid_dir="$repo_root/CGMES-Test-Configurations/v3.0/RealGrid/RealGrid-Merged"
+	realgrid_dir="$repo_root/testdata/CGMES-Test-Configurations/v3.0/RealGrid/RealGrid-Merged"
 fi
 
 if [ ! -d "$realgrid_dir" ]; then

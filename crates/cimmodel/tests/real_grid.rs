@@ -1,7 +1,7 @@
 use cimmodel::CimDataset;
 use std::path::Path;
 
-const BASE: &str = "../../CGMES-Test-Configurations/v3.0/RealGrid/RealGrid-Merged";
+const BASE: &str = "../../testdata/CGMES-Test-Configurations/v3.0/RealGrid/RealGrid-Merged";
 
 #[test]
 fn decode_eq_counts() {

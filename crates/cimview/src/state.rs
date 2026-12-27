@@ -219,7 +219,7 @@ mod tests {
 
     fn micro_grid() -> Vec<CimDataset> {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(
-            "../../CGMES-Test-Configurations/v3.0/MicroGrid/MicroGrid-Type1/MicroGrid-Type1-Merged",
+            "../../testdata/CGMES-Test-Configurations/v3.0/MicroGrid/MicroGrid-Type1/MicroGrid-Type1-Merged",
         );
         collect(&dir)
             .iter()

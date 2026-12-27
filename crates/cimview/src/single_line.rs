@@ -899,7 +899,7 @@ mod tests {
 
     fn grid(case: &str) -> Grid {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../CGMES-Test-Configurations/v3.0")
+            .join("../../testdata/CGMES-Test-Configurations/v3.0")
             .join(case);
         let files = collect(&dir);
         assert!(
@@ -1056,7 +1056,7 @@ mod tests {
             "RealGrid/RealGrid-Merged",
         ] {
             let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../CGMES-Test-Configurations/v3.0")
+                .join("../../testdata/CGMES-Test-Configurations/v3.0")
                 .join(case);
             if !dir.exists() {
                 continue;
@@ -1120,7 +1120,7 @@ mod tests {
         use crate::text::LineIndex;
 
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(
-            "../../CGMES-Test-Configurations/v3.0/MicroGrid/MicroGrid-Type1/MicroGrid-Type1-Merged",
+            "../../testdata/CGMES-Test-Configurations/v3.0/MicroGrid/MicroGrid-Type1/MicroGrid-Type1-Merged",
         );
         let read = collect(&dir);
         let set = validate(&read);

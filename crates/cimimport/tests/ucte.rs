@@ -1,4 +1,4 @@
-//! UCTE-DEF files from benchmark-grids (OpenRAO's, in the `benchmark-grids/`
+//! UCTE-DEF files from benchmark-grids (OpenRAO's, in the `testdata/benchmark-grids/`
 //! submodule) converted to CGMES: read back, validated, and checked against
 //! the files and against pypowsybl's conversion of three of them to IIDM
 //! (`powsybl-open-rao/converted/`).
@@ -12,11 +12,11 @@ use cimimport::{Converted, Options};
 use cimmodel::{CimDataset, Element};
 
 fn root() -> PathBuf {
-    let dir =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../benchmark-grids/powsybl-open-rao");
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../testdata/benchmark-grids/powsybl-open-rao");
     assert!(
         dir.is_dir(),
-        "benchmark-grids is a submodule: git submodule update --init benchmark-grids"
+        "benchmark-grids is a submodule: git submodule update --init testdata/benchmark-grids"
     );
     dir
 }

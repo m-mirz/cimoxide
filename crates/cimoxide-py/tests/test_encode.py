@@ -13,6 +13,7 @@ PST_EQ = os.path.join(
     "..",
     "..",
     "..",
+    "testdata",
     "CGMES-Test-Configurations",
     "v3.0",
     "PST",

@@ -13,7 +13,7 @@ const { runTests } = require("@vscode/test-electron");
 const UPNG = require("upng-js");
 
 const root = path.resolve(__dirname, "..");
-const configurations = path.resolve(root, "../../CGMES-Test-Configurations/v3.0");
+const configurations = path.resolve(root, "../../testdata/CGMES-Test-Configurations/v3.0");
 const out = path.join(root, "screenshots");
 const port = process.env.CIMOXIDE_SHOTS_PORT || "9333";
 

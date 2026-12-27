@@ -9,7 +9,7 @@ const { runTests } = require("@vscode/test-electron");
 
 async function main() {
   const root = path.resolve(__dirname, "..");
-  const data = path.resolve(root, "../../CGMES-Test-Configurations/v3.0/MicroGrid/MicroGid-BaseCase/MicroGrid-BaseCase-Merged");
+  const data = path.resolve(root, "../../testdata/CGMES-Test-Configurations/v3.0/MicroGrid/MicroGid-BaseCase/MicroGrid-BaseCase-Merged");
   if (!fs.existsSync(data)) throw new Error(`no test data at ${data}: git submodule update --init`);
   const server = path.join(root, "server", process.platform === "win32" ? "cimlsp.exe" : "cimlsp");
   if (!fs.existsSync(server)) throw new Error(`no ${server}: build cimlsp and copy it there`);

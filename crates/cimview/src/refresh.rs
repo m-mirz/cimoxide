@@ -181,7 +181,7 @@ mod tests {
 
     fn micro_grid() -> Vec<(String, String)> {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(
-            "../../CGMES-Test-Configurations/v3.0/MicroGrid/MicroGid-BaseCase/MicroGrid-BaseCase-Merged",
+            "../../testdata/CGMES-Test-Configurations/v3.0/MicroGrid/MicroGid-BaseCase/MicroGrid-BaseCase-Merged",
         );
         let mut names: Vec<_> = std::fs::read_dir(&dir)
             .unwrap()

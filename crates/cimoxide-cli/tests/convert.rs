@@ -4,10 +4,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 fn grids() -> PathBuf {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../benchmark-grids");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/benchmark-grids");
     assert!(
         dir.join("matpower").is_dir(),
-        "benchmark-grids is a submodule: git submodule update --init benchmark-grids"
+        "benchmark-grids is a submodule: git submodule update --init testdata/benchmark-grids"
     );
     dir
 }

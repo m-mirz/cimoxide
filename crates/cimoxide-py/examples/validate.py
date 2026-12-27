@@ -9,7 +9,7 @@ from pathlib import Path
 
 import cimoxide
 
-REALGRID = Path(__file__).parents[3] / "CGMES-Test-Configurations/v3.0/RealGrid/RealGrid-Merged"
+REALGRID = Path(__file__).parents[3] / "testdata/CGMES-Test-Configurations/v3.0/RealGrid/RealGrid-Merged"
 paths = sys.argv[1:] or [str(REALGRID / f"RealGrid_{p}.xml") for p in ("EQ", "SSH", "TP", "SV")]
 
 findings = cimoxide.validate_files(paths, common=True, quality=True)

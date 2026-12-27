@@ -181,7 +181,7 @@ fn profile_sv_does_not_define_topological_node() {
 #[test]
 fn smallgrid_ssh_equipment_stays_a_reference() {
     let ssh = Path::new(
-        "../../CGMES-Test-Configurations/v3.0/SmallGrid/SmallGrid-Merged/SmallGrid_SSH.xml",
+        "../../testdata/CGMES-Test-Configurations/v3.0/SmallGrid/SmallGrid-Merged/SmallGrid_SSH.xml",
     );
     if !ssh.exists() {
         return; // skip if the submodule is not checked out
@@ -200,7 +200,7 @@ fn smallgrid_ssh_equipment_stays_a_reference() {
 /// TopologicalNode as a definition (rdf:ID, mRID, name), as the source has them.
 #[test]
 fn smallgrid_tp_round_trip_keeps_topological_nodes() {
-    let dir = Path::new("../../CGMES-Test-Configurations/v3.0/SmallGrid/SmallGrid-Merged");
+    let dir = Path::new("../../testdata/CGMES-Test-Configurations/v3.0/SmallGrid/SmallGrid-Merged");
     let tp = dir.join("SmallGrid_TP.xml");
     if !tp.exists() {
         return; // skip if the submodule is not checked out
@@ -254,7 +254,7 @@ fn an_unknown_profile_is_an_error() {
 
 fn pst_eq_path() -> &'static Path {
     Path::new(
-        "../../CGMES-Test-Configurations/v3.0/PST/PST_PhaseTapChangerTable_Type3/PST_Type3_EQ.xml",
+        "../../testdata/CGMES-Test-Configurations/v3.0/PST/PST_PhaseTapChangerTable_Type3/PST_Type3_EQ.xml",
     )
 }
 
@@ -404,7 +404,9 @@ fn synthesized_header_id_is_deterministic_and_per_profile() {
 // assertion can catch a wrong prefix — these check the emitted text directly.
 
 fn eqbd_path() -> &'static Path {
-    Path::new("../../CGMES-Test-Configurations/v3.0/FullGrid/FullGrid-Merged/FullGrid_EQBD.xml")
+    Path::new(
+        "../../testdata/CGMES-Test-Configurations/v3.0/FullGrid/FullGrid-Merged/FullGrid_EQBD.xml",
+    )
 }
 
 fn decode_eqbd() -> CimDataset {
@@ -457,7 +459,7 @@ fn eu_namespace_is_preserved() {
 #[test]
 fn enum_values_are_absolute_iris() {
     let ds = CimDataset::decode_file(Path::new(
-        "../../CGMES-Test-Configurations/v3.0/FullGrid/FullGrid-Merged/FullGrid_EQ.xml",
+        "../../testdata/CGMES-Test-Configurations/v3.0/FullGrid/FullGrid-Merged/FullGrid_EQ.xml",
     ))
     .expect("decode failed");
     let xml = dataset_to_xml_for_profile(&ds, "EQ").expect("to_xml_for_profile failed");
@@ -511,7 +513,7 @@ fn eqbd_exports_its_elements() {
 /// origin of at least one attribute, so their existing behaviour is untouched.
 #[test]
 fn every_profile_round_trips_its_own_file() {
-    let base = Path::new("../../CGMES-Test-Configurations/v3.0/FullGrid/FullGrid-Merged");
+    let base = Path::new("../../testdata/CGMES-Test-Configurations/v3.0/FullGrid/FullGrid-Merged");
     if !base.exists() {
         panic!(
             "missing {} — run `git submodule update --init`",
@@ -554,7 +556,7 @@ fn json_hop_exports_identically() {
 // busbar sections, ... SmallGrid has 314 such statements, 5 of them `false`.
 
 fn smallgrid(profile: &str) -> std::path::PathBuf {
-    Path::new("../../CGMES-Test-Configurations/v3.0/SmallGrid/SmallGrid-Merged")
+    Path::new("../../testdata/CGMES-Test-Configurations/v3.0/SmallGrid/SmallGrid-Merged")
         .join(format!("SmallGrid_{profile}.xml"))
 }
 

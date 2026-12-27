@@ -1629,7 +1629,7 @@ mod tests {
     #[test]
     fn micro_grid() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../CGMES-Test-Configurations/v3.0/MicroGrid/MicroGid-BaseCase/MicroGrid-BaseCase-Merged");
+            .join("../../testdata/CGMES-Test-Configurations/v3.0/MicroGrid/MicroGid-BaseCase/MicroGrid-BaseCase-Merged");
         let files = collect(&dir);
         assert_eq!(
             files.len(),
@@ -1769,7 +1769,7 @@ mod tests {
     #[test]
     fn micro_grid_inside() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(
-            "../../CGMES-Test-Configurations/v3.0/MicroGrid/MicroGrid-Type1/MicroGrid-Type1-Merged",
+            "../../testdata/CGMES-Test-Configurations/v3.0/MicroGrid/MicroGrid-Type1/MicroGrid-Type1-Merged",
         );
         let mut files = collect(&dir);
         assert_eq!(

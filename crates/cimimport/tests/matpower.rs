@@ -1,4 +1,4 @@
-//! MATPOWER cases from benchmark-grids (the `benchmark-grids/` submodule)
+//! MATPOWER cases from benchmark-grids (the `testdata/benchmark-grids/` submodule)
 //! converted to CGMES: read back, validated, and checked against the case.
 
 use std::collections::{HashMap, HashSet};
@@ -9,10 +9,10 @@ use cimimport::{Converted, Options};
 use cimmodel::CimDataset;
 
 fn grids() -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../benchmark-grids");
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../testdata/benchmark-grids");
     assert!(
         dir.join("matpower").is_dir(),
-        "benchmark-grids is a submodule: git submodule update --init benchmark-grids"
+        "benchmark-grids is a submodule: git submodule update --init testdata/benchmark-grids"
     );
     dir
 }

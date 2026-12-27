@@ -15,7 +15,7 @@ fn repo_root() -> PathBuf {
 }
 
 fn full_grid(names: &[&str]) -> CimDataset {
-    let base = repo_root().join("CGMES-Test-Configurations/v3.0/FullGrid/FullGrid-Merged");
+    let base = repo_root().join("testdata/CGMES-Test-Configurations/v3.0/FullGrid/FullGrid-Merged");
     let paths: Vec<PathBuf> = names.iter().map(|n| base.join(n)).collect();
     if let Some(missing) = paths.iter().find(|p| !p.exists()) {
         panic!(
