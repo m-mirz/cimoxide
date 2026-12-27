@@ -16,7 +16,7 @@ git submodule update --init --checkout relicapgrid    # entsoe/relicapgrid, cgme
 cd scripts/relicapgrid
 python3 -m venv .venv
 .venv/bin/pip install 'triplets[polars,oxigraph,validation]==0.2.0' 'pandas!=2.3.3' pytest maturin
-(cd ../../cimoxide-py && VIRTUAL_ENV=$PWD/../scripts/relicapgrid/.venv \
+(cd ../../crates/cimoxide-py && VIRTUAL_ENV=$PWD/../../scripts/relicapgrid/.venv \
     PATH=$PWD/../scripts/relicapgrid/.venv/bin:$PATH maturin develop --release)
 ```
 

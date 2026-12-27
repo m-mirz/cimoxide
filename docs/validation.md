@@ -1,10 +1,10 @@
 # Validation
 
 `cimgen` resolves the SHACL Turtle files into shape tables (`cgmes_shapes.rs`: 849 shapes,
-18,681 checks; `nc_shapes.rs`: 2,014 shapes, 14,889 checks), which `cimvalidation/src/bag.rs`
+18,681 checks; `nc_shapes.rs`: 2,014 shapes, 14,889 checks), which `crates/cimvalidation/src/bag.rs`
 interprets element by element. On RealGrid `cimox validate` takes about 1.4 s. Which file
 applies to which profile comes from NCP's manifests for NC and from
-`cimschema/src/shacl/cgmes_manifest.rs` for CGMES, which ships none. Profiles are detected
+`crates/cimschema/src/shacl/cgmes_manifest.rs` for CGMES, which ships none. Profiles are detected
 from the file header (`md:Model.profile`, or NC's `dcterms:conformsTo`); a file without one
 is not validated.
 
@@ -18,7 +18,7 @@ is not validated.
   `cim:Equipment` (9,070 on RealGrid). Its rule id is shared by every profile, so `--silence`
   hides a missing mRID in EQ too.
 - The 186 CGMES `sh:sparql` constraints and NCP's 35 are hand-written in
-  `cimvalidation/src/sparql/`. NCP's Complex files run once on the merged dataset.
+  `crates/cimvalidation/src/sparql/`. NCP's Complex files run once on the merged dataset.
 - Not covered for NC, reported as skips: 119 `cim16:`/`cim17:` target classes.
 
 ## Simplification rules applied during import
@@ -72,7 +72,7 @@ compare per file with the `PERFILE` lines of `--rule-report`:
 ## SHACL Rules by Profile
 
 From `cargo run -p cimoxide-gen -- --rule-report` (grouping: `ttl_group_label` in
-`cimgen/src/shacl/ttl_report.rs`). "Checks" counts distinct `(path, component, sh:name)`
+`crates/cimgen/src/shacl/ttl_report.rs`). "Checks" counts distinct `(path, component, sh:name)`
 patterns in the table; "Total" is every non-`sh:sparql` constraint in the group's TTL files.
 The table checks 98.4% of them.
 
@@ -92,7 +92,7 @@ The table checks 98.4% of them.
 ## SPARQL Check Coverage
 
 `sh:sparql` constraints are implemented as hand-written functions in
-`cimvalidation/src/sparql/`, each tagged with the source rule's ID and name. `--rule-report`
+`crates/cimvalidation/src/sparql/`, each tagged with the source rule's ID and name. `--rule-report`
 resolves the call graph from each group's `validate()` and matches the resulting
 `Violation.name`s against the TTL files' `sh:name`s (split on `|`, so counts are per rule
 name, not per shape). Re-run it after changing checks. `C:600:ALL:NA:PROF10` counts toward
@@ -135,7 +135,7 @@ query runs once. On merged RealGrid the 105 that apply take 5.9 s; the store hol
 second time.
 
 The hand-written rules stay the default: several queries cannot report what their description
-says, and those rules implement the description. `cimvalidation/tests/sparql_shapes.rs` runs
+says, and those rules implement the description. `crates/cimvalidation/tests/sparql_shapes.rs` runs
 both on the rules' fixtures and the CGMES conformance sets and fails on any difference not
 listed with its reason. Of the 25 listed, 15 queries can never fire (misspelt or undefined
 names such as `SvVoltage.ToplogicalNode`, `STRENDS(str(?value), ".")` for a whole number,
@@ -145,7 +145,7 @@ solved state, per file), and 1 is a duplicate id the decoder merges.
 
 ## CIMdesk quality checks (`--quality`)
 
-`cimvalidation/src/sparql/quality.rs` implements 14 checks not in the CGMES SHACL files
+`crates/cimvalidation/src/sparql/quality.rs` implements 14 checks not in the CGMES SHACL files
 (the coverage table shows 15 names because `quality:Conductor.noLocation` covers AC and DC
 lines separately).
 

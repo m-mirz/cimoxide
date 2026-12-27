@@ -42,7 +42,7 @@ jobs:
         run: make generate
 
       - name: Build Python extension
-        run: cd cimoxide-py && ../.venv/bin/maturin develop --release
+        run: cd crates/cimoxide-py && ../../.venv/bin/maturin develop --release
 
       - name: Run Python tests
-        run: .venv/bin/pytest cimoxide-py/tests/ -v
+        run: .venv/bin/pytest crates/cimoxide-py/tests/ -v
