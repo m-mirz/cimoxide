@@ -244,7 +244,9 @@ fn fixtures(rules: &SparqlRules, into: &mut Findings) {
 
 /// A conformance set, every file of its directory, with the configuration its headers give.
 fn conformance(set: &str, rules: &SparqlRules, into: &mut Findings) {
-    let dir = root().join("CGMES-Test-Configurations/v3.0").join(set);
+    let dir = root()
+        .join("testdata/CGMES-Test-Configurations/v3.0")
+        .join(set);
     let mut paths: Vec<PathBuf> = std::fs::read_dir(&dir)
         .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
         .filter_map(|e| e.ok().map(|e| e.path()))

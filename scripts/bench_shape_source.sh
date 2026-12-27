@@ -118,7 +118,7 @@ median() {
 		awk '{a[NR]=$1} END {print (NR%2) ? a[(NR+1)/2] : int((a[NR/2]+a[NR/2+1])/2)}'
 }
 
-cgmes_dir="$repo_root/CGMES-Test-Configurations/v3.0/FullGrid/FullGrid-Merged"
+cgmes_dir="$repo_root/testdata/CGMES-Test-Configurations/v3.0/FullGrid/FullGrid-Merged"
 echo "=== 2. CGMES validation, for scale ==="
 if [ -d "$cgmes_dir" ]; then
 	cg_ms=()

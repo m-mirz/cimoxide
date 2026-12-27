@@ -497,7 +497,7 @@ mod tests {
 
     fn pages(dir: &str) -> Vec<(Page, Value)> {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../CGMES-Test-Configurations/v3.0/MicroGrid")
+            .join("../../testdata/CGMES-Test-Configurations/v3.0/MicroGrid")
             .join(dir);
         let files = crate::testing::collect(&dir);
         let set = crate::testing::validate(&files);

@@ -380,11 +380,11 @@ fn converting_twice_gives_the_same() {
 /// The files of one of ENTSO-E's sets, by name.
 fn entsoe(set: &str) -> Vec<(String, String)> {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../benchmark-grids/entsoe-cgmes-2.4.15")
+        .join("../../testdata/benchmark-grids/entsoe-cgmes-2.4.15")
         .join(set);
     let listing = std::fs::read_dir(&dir).unwrap_or_else(|e| {
         panic!(
-            "{}: {e}; benchmark-grids is a submodule: git submodule update --init benchmark-grids",
+            "{}: {e}; benchmark-grids is a submodule: git submodule update --init testdata/benchmark-grids",
             dir.display()
         )
     });

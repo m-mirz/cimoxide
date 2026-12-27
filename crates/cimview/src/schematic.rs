@@ -596,7 +596,7 @@ mod shared_count {
     fn shared_pieces() {
         for dir in ["SmallGrid/SmallGrid-Merged", "RealGrid/RealGrid-Merged"] {
             let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../CGMES-Test-Configurations/v3.0")
+                .join("../../testdata/CGMES-Test-Configurations/v3.0")
                 .join(dir);
             let read = crate::testing::collect(&path);
             let datasets: Vec<cimmodel::CimDataset> = read

@@ -8,7 +8,7 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use serde_json::{Value, json};
 
 const MICROGRID: &str =
-    "CGMES-Test-Configurations/v3.0/MicroGrid/MicroGid-BaseCase/MicroGrid-BaseCase-Merged";
+    "testdata/CGMES-Test-Configurations/v3.0/MicroGrid/MicroGid-BaseCase/MicroGrid-BaseCase-Merged";
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -139,7 +139,7 @@ fn finds_and_describes_objects() {
     let mut s = Server::start();
     let sets = s.ok(
         "list_model_sets",
-        json!({ "root": "CGMES-Test-Configurations/v3.0/MicroGrid/MicroGid-BaseCase" }),
+        json!({ "root": "testdata/CGMES-Test-Configurations/v3.0/MicroGrid/MicroGid-BaseCase" }),
     );
     assert!(sets.contains("MicroGrid-BaseCase-Merged/"), "{sets}");
     assert!(
@@ -307,7 +307,7 @@ fn validates_as_cimox_does() {
 /// together, as `cimox validate` takes them.
 #[test]
 fn takes_a_model_set_as_a_file_list() {
-    const BASE: &str = "CGMES-Test-Configurations/v3.0/MicroGrid/MicroGid-BaseCase";
+    const BASE: &str = "testdata/CGMES-Test-Configurations/v3.0/MicroGrid/MicroGid-BaseCase";
     let be = format!("{BASE}/MicroGrid-BE-MAS");
     let boundary = format!("{BASE}/MicroGrid-BD-MAS/20171002T0930Z_ENTSO-E_EQ_BD_2.xml");
     let mut files: Vec<PathBuf> = std::fs::read_dir(repo_root().join(&be))
@@ -378,7 +378,7 @@ fn takes_a_model_set_as_a_file_list() {
 /// as `--set-file` lists it now; with none listed, the workspace.
 #[test]
 fn reads_the_set_chosen_in_the_editor_by_default() {
-    const BASE: &str = "CGMES-Test-Configurations/v3.0/MicroGrid/MicroGid-BaseCase";
+    const BASE: &str = "testdata/CGMES-Test-Configurations/v3.0/MicroGrid/MicroGid-BaseCase";
     let be = repo_root().join(format!("{BASE}/MicroGrid-BE-MAS"));
     let boundary = repo_root().join(format!(
         "{BASE}/MicroGrid-BD-MAS/20171002T0930Z_ENTSO-E_EQ_BD_2.xml"
@@ -416,7 +416,7 @@ fn reads_the_set_chosen_in_the_editor_by_default() {
 /// told to.
 #[test]
 fn exports_as_cimmodel_does() {
-    const BASE: &str = "CGMES-Test-Configurations/v3.0/MicroGrid/MicroGid-BaseCase";
+    const BASE: &str = "testdata/CGMES-Test-Configurations/v3.0/MicroGrid/MicroGid-BaseCase";
     let be = format!("{BASE}/MicroGrid-BE-MAS");
     let boundary = format!("{BASE}/MicroGrid-BD-MAS/20171002T0930Z_ENTSO-E_EQ_BD_2.xml");
     let mut files: Vec<PathBuf> = std::fs::read_dir(repo_root().join(&be))
@@ -526,7 +526,7 @@ fn reports_defining_files_and_conflicts() {
 /// the result; the rest stays as read, and the set's files are never written.
 #[test]
 fn edits_and_writes_the_result() {
-    const BASE: &str = "CGMES-Test-Configurations/v3.0/MicroGrid/MicroGid-BaseCase";
+    const BASE: &str = "testdata/CGMES-Test-Configurations/v3.0/MicroGrid/MicroGid-BaseCase";
     let be = format!("{BASE}/MicroGrid-BE-MAS");
     let mut files: Vec<PathBuf> = std::fs::read_dir(repo_root().join(&be))
         .unwrap()
@@ -735,10 +735,10 @@ fn convert_writes_a_model_set_of_its_own() {
     let out = format!("{dir}/case14");
     let text = s.ok(
         "convert",
-        json!({ "source": "benchmark-grids/matpower/case14.m", "output": out }),
+        json!({ "source": "testdata/benchmark-grids/matpower/case14.m", "output": out }),
     );
     assert!(
-        text.starts_with("Converted benchmark-grids/matpower/case14.m from MATPOWER:"),
+        text.starts_with("Converted testdata/benchmark-grids/matpower/case14.m from MATPOWER:"),
         "{text}"
     );
     for profile in ["EQ", "SSH", "TP", "SV"] {
@@ -754,12 +754,12 @@ fn convert_writes_a_model_set_of_its_own() {
     assert!(summary.contains("BusbarSection"), "{summary}");
     let (again, err) = s.call(
         "convert",
-        json!({ "source": "benchmark-grids/matpower/case14.m", "output": out }),
+        json!({ "source": "testdata/benchmark-grids/matpower/case14.m", "output": out }),
     );
     assert!(err && again.contains("set `overwrite`"), "{again}");
     s.ok(
         "convert",
-        json!({ "source": "benchmark-grids/matpower/case14.m", "output": out, "overwrite": true, "breakers": false }),
+        json!({ "source": "testdata/benchmark-grids/matpower/case14.m", "output": out, "overwrite": true, "breakers": false }),
     );
     let eq = std::fs::read_to_string(repo_root().join(&out).join("case14_EQ.xml")).unwrap();
     assert!(
@@ -770,7 +770,9 @@ fn convert_writes_a_model_set_of_its_own() {
     // Without `output`, a directory named after the source, beside it.
     let uct = format!("{dir}/grid.uct");
     std::fs::copy(
-        repo_root().join("benchmark-grids/powsybl-open-rao/files/cases/common/TestCase12Nodes.uct"),
+        repo_root().join(
+            "testdata/benchmark-grids/powsybl-open-rao/files/cases/common/TestCase12Nodes.uct",
+        ),
         repo_root().join(&uct),
     )
     .unwrap();
@@ -785,7 +787,7 @@ fn convert_writes_a_model_set_of_its_own() {
     assert!(err && missing.contains("does not exist"), "{missing}");
     let (outside, err) = s.call(
         "convert",
-        json!({ "source": "benchmark-grids/matpower/case14.m", "output": "../outside" }),
+        json!({ "source": "testdata/benchmark-grids/matpower/case14.m", "output": "../outside" }),
     );
     assert!(err && outside.contains("output"), "{outside}");
     std::fs::remove_dir_all(repo_root().join(&dir)).unwrap();

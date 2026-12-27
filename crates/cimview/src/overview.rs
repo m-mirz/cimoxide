@@ -722,7 +722,7 @@ mod tests {
 
     fn drawn(dir: &str) -> (Grid, Page) {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../CGMES-Test-Configurations/v3.0")
+            .join("../../testdata/CGMES-Test-Configurations/v3.0")
             .join(dir);
         let set = crate::testing::validate(&crate::testing::collect(&dir));
         let page = page(&set.grid, "auto").unwrap();

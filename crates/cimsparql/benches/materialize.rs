@@ -12,7 +12,7 @@ use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 
 use cimsparql::{CimStore, GraphOptions, Stats, quads};
 
-const BASE: &str = "../../CGMES-Test-Configurations/v3.0/RealGrid/RealGrid-Merged";
+const BASE: &str = "../../testdata/CGMES-Test-Configurations/v3.0/RealGrid/RealGrid-Merged";
 
 fn load() -> CimDataset {
     let names = [

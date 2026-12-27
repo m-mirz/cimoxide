@@ -5,7 +5,7 @@ import pytest
 import cimoxide
 
 FULLGRID = os.path.join(
-    os.path.dirname(__file__), "../../../CGMES-Test-Configurations/v3.0/FullGrid/FullGrid-Merged"
+    os.path.dirname(__file__), "../../../testdata/CGMES-Test-Configurations/v3.0/FullGrid/FullGrid-Merged"
 )
 
 

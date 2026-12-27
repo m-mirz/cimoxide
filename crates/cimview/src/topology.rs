@@ -1135,7 +1135,7 @@ mod tests {
     /// MicroGrid's Type1 files (BE and NL, with SSH, TP, SV and a DL file).
     fn micro_grid() -> Read {
         collect(&Path::new(env!("CARGO_MANIFEST_DIR")).join(
-            "../../CGMES-Test-Configurations/v3.0/MicroGrid/MicroGrid-Type1/MicroGrid-Type1-Merged",
+            "../../testdata/CGMES-Test-Configurations/v3.0/MicroGrid/MicroGrid-Type1/MicroGrid-Type1-Merged",
         ))
     }
 

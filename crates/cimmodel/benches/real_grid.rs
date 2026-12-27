@@ -6,7 +6,7 @@ use cimmodel::CimDataset;
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use std::path::Path;
 
-const BASE: &str = "../../CGMES-Test-Configurations/v3.0/RealGrid/RealGrid-Merged";
+const BASE: &str = "../../testdata/CGMES-Test-Configurations/v3.0/RealGrid/RealGrid-Merged";
 
 fn load_files() -> Vec<(String, String)> {
     [
@@ -81,7 +81,7 @@ fn bench_per_profile(c: &mut Criterion) {
 /// Files land in the OS page cache after the warmup phase so I/O is warm but
 /// the full decode-from-disk path (open, BufRead, parse, instantiate) is exercised.
 fn bench_import(c: &mut Criterion) {
-    let base = Path::new("../../CGMES-Test-Configurations/v3.0/RealGrid/RealGrid-Merged");
+    let base = Path::new("../../testdata/CGMES-Test-Configurations/v3.0/RealGrid/RealGrid-Merged");
     let names = [
         "RealGrid_EQ.xml",
         "RealGrid_SSH.xml",

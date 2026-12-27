@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 #[test]
 fn the_objects_are_those_of_the_files() {
-    let grids = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../benchmark-grids");
+    let grids = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../testdata/benchmark-grids");
     let files = [
         "matpower/case14.m",
         "matpower/case118.m",
@@ -21,7 +21,7 @@ fn the_objects_are_those_of_the_files() {
         let path = grids.join(name);
         let bytes = std::fs::read(&path).unwrap_or_else(|e| {
             panic!(
-                "{}: {e}; benchmark-grids is a submodule: git submodule update --init benchmark-grids",
+                "{}: {e}; benchmark-grids is a submodule: git submodule update --init testdata/benchmark-grids",
                 path.display()
             )
         });

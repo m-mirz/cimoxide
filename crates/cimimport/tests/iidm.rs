@@ -561,7 +561,7 @@ const KEPT: &[&str] = &[
 
 /// Every IIDM file of benchmark-grids, sorted.
 fn files() -> Vec<PathBuf> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../benchmark-grids");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/benchmark-grids");
     let mut found = Vec::new();
     let mut dirs = vec![root];
     while let Some(dir) = dirs.pop() {
@@ -583,7 +583,7 @@ fn every_file_converts_and_validates() {
     let files = files();
     assert!(
         files.len() > 20,
-        "git submodule update --init benchmark-grids"
+        "git submodule update --init testdata/benchmark-grids"
     );
     let mut unexpected = Vec::new();
     for path in files {

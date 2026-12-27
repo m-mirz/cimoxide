@@ -376,7 +376,7 @@ mod real {
 
     const DIR: &str = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../CGMES-Test-Configurations/v3.0/MicroGrid/MicroGid-BaseCase"
+        "/../../testdata/CGMES-Test-Configurations/v3.0/MicroGrid/MicroGid-BaseCase"
     );
 
     fn read(path: &str) -> CimDataset {

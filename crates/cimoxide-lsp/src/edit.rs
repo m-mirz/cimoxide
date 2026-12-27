@@ -338,7 +338,7 @@ mod tests {
     /// MicroGrid's Type1 files, named by their URLs; `dl` whether its DL file is among them.
     fn micro_grid(dl: bool) -> Vec<(String, String)> {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(
-            "../../CGMES-Test-Configurations/v3.0/MicroGrid/MicroGrid-Type1/MicroGrid-Type1-Merged",
+            "../../testdata/CGMES-Test-Configurations/v3.0/MicroGrid/MicroGrid-Type1/MicroGrid-Type1-Merged",
         );
         let mut paths: Vec<_> = std::fs::read_dir(&dir)
             .unwrap()
