@@ -418,6 +418,21 @@ mpc.branch = [1 2 0.01 0.1 0 100 0 0 0 0 1 -360 360];
   assert.match(said.join(), /two\.m not converted/);
 });
 
+test("a pandapower network is converted, and a JSON file that is none is told of", async () => {
+  const dir = path.join(data, "networks");
+  fs.mkdirSync(dir);
+  const from = path.join(dir, "net.json");
+  fs.copyFileSync(path.join(__dirname, "../../../../cimimport/tests/data/elements.json"), from);
+  const said = await answering(() => undefined, () => commands.executeCommand("cimoxide.convert", Uri.file(from)));
+  assert.match(said.join(), /^Converted net\.json from pandapower: \d files in networks.net, \d+ notes?\.$/);
+  assert.ok(fs.existsSync(path.join(dir, "net", "net_EQ.xml")));
+
+  const other = path.join(dir, "package.json");
+  fs.writeFileSync(other, "{}");
+  const no = await answering(() => undefined, () => commands.executeCommand("cimoxide.convert", Uri.file(other)));
+  assert.match(no.join(), /package\.json not converted/);
+});
+
 test("the warning of a CGMES 2.4.15 file offers to convert its set", async () => {
   const dir = path.join(data, "old");
   fs.mkdirSync(dir);

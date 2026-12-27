@@ -1,7 +1,7 @@
 //! Importers from other power-grid formats into CGMES 3.0: MATPOWER cases
 //! ([`matpower`]), UCTE-DEF files ([`ucte()`]), PSS/E power flow data ([`psse()`])
-//! PowerFactory's DGS files ([`dgs()`]) and PowSyBl's IIDM ([`iidm()`]), and from CGMES
-//! 2.4.15 ([`cgmes24()`]).
+//! PowerFactory's DGS files ([`dgs()`]), PowSyBl's IIDM ([`iidm()`]) and pandapower's
+//! networks ([`pandapower()`]), and from CGMES 2.4.15 ([`cgmes24()`]).
 //!
 //! A conversion takes a file's contents and gives the model's files as text,
 //! EQ, SSH, TP and, where the source has them, SV, SC, GL, DL and DY, with what it
@@ -38,14 +38,17 @@ pub mod dgs;
 pub mod grid;
 pub mod iidm;
 pub mod matpower;
+pub mod pandapower;
 pub mod psse;
 pub mod source;
 pub mod ucte;
+pub mod windings;
 
 pub use cgmes24::Cgmes24Error;
 pub use dgs::DgsError;
 pub use iidm::IidmError;
 pub use matpower::MatpowerError;
+pub use pandapower::PandapowerError;
 pub use psse::PsseError;
 pub use source::{SourceData, SourceRecord};
 pub use ucte::UcteError;
@@ -183,6 +186,20 @@ pub fn iidm(file_name: &str, bytes: &[u8], options: &Options) -> Result<Converte
         .map_err(|e| IidmError::Unsupported(format!("writing the model: {e}")))
 }
 
+/// Converts the pandapower network `bytes`, as pandapower's `to_json` writes it, read
+/// from the file `file_name`, whose stem names the model's files.
+pub fn pandapower(
+    file_name: &str,
+    bytes: &[u8],
+    options: &Options,
+) -> Result<Converted, PandapowerError> {
+    let net = pandapower::parse::parse(bytes)?;
+    let model = pandapower::map::convert(&net, stem(file_name), options)?;
+    model
+        .write()
+        .map_err(|e| PandapowerError::Unsupported(format!("writing the model: {e}")))
+}
+
 /// Converts a CGMES 2.4.15 model set, `(file name, RDF/XML)` each, to CGMES
 /// 3.0. A set, not a file: a limit's value goes from the EQ file to the SSH
 /// file, and a boundary node's data comes from two. Files keep their names;
@@ -208,6 +225,9 @@ pub enum Format {
     Dgs,
     /// A PowSyBl network, `.xiidm`, `.iidm` or `.jiidm`.
     Iidm,
+    /// A pandapower network, `.json`, which other files are called too: see
+    /// [`Format::told`].
+    Pandapower,
 }
 
 impl Format {
@@ -232,6 +252,15 @@ impl Format {
         }
     }
 
+    /// The format of the file `file_name` with the contents `bytes`: by its extension
+    /// as [`Format::of`], or, of a `.json` file, by what is in it.
+    pub fn told(file_name: &str, bytes: &[u8]) -> Option<Self> {
+        Self::of(file_name).or_else(|| {
+            let found = may_be(file_name) && pandapower::parse::is_pandapower(bytes);
+            found.then_some(Self::Pandapower)
+        })
+    }
+
     /// `MATPOWER`, `UCTE-DEF`: how a front end names it.
     pub fn name(self) -> &'static str {
         match self {
@@ -240,11 +269,21 @@ impl Format {
             Self::Psse => "PSS/E",
             Self::Dgs => "PowerFactory DGS",
             Self::Iidm => "IIDM",
+            Self::Pandapower => "pandapower",
         }
     }
 }
 
-/// Whether `file_name` names a file one of the converters reads.
+/// Whether `file_name`, a `.json` file, may be one that a converter reads, which only
+/// what is in it tells ([`Format::told`]).
+pub fn may_be(file_name: &str) -> bool {
+    let name = file_name.to_ascii_lowercase();
+    // What the converters and gridoxide write themselves.
+    name.ends_with(".json") && !name.ends_with(".source.json") && !name.ends_with(".gridox.json")
+}
+
+/// Whether `file_name` names a file one of the converters reads. Of a `.json` file
+/// that is not known by its name: [`may_be`].
 pub fn convertible(file_name: &str) -> bool {
     Format::of(file_name).is_some()
 }
@@ -252,7 +291,7 @@ pub fn convertible(file_name: &str) -> bool {
 /// Why [`convert`] failed.
 #[derive(Debug)]
 pub enum ConvertError {
-    /// The file name names no format a converter reads.
+    /// No format a converter reads, by the file's name or by what is in it.
     Unknown(String),
     /// A file that does not add to the other one, or not beside another.
     Added(String, String),
@@ -263,6 +302,7 @@ pub enum ConvertError {
     Psse(PsseError),
     Dgs(DgsError),
     Iidm(IidmError),
+    Pandapower(PandapowerError),
 }
 
 impl std::fmt::Display for ConvertError {
@@ -271,7 +311,8 @@ impl std::fmt::Display for ConvertError {
             ConvertError::Unknown(name) => write!(
                 f,
                 "{name} is no MATPOWER case (.m), UCTE-DEF file (.uct), PSS/E file (.raw), \
-                 PowerFactory file (.dgs) or IIDM file (.xiidm, .jiidm)"
+                 PowerFactory file (.dgs), IIDM file (.xiidm, .jiidm) or pandapower network \
+                 (.json)"
             ),
             ConvertError::Added(added, to) => write!(
                 f,
@@ -291,6 +332,7 @@ impl std::fmt::Display for ConvertError {
             ConvertError::Psse(e) => write!(f, "{e}"),
             ConvertError::Dgs(e) => write!(f, "{e}"),
             ConvertError::Iidm(e) => write!(f, "{e}"),
+            ConvertError::Pandapower(e) => write!(f, "{e}"),
         }
     }
 }
@@ -298,13 +340,14 @@ impl std::fmt::Display for ConvertError {
 impl std::error::Error for ConvertError {}
 
 /// Converts the file `bytes`, read from `file_name`, by the format its
-/// extension names: what a front end that takes any convertible file calls.
+/// extension names, or a `.json` file's contents: what a front end that takes any
+/// convertible file calls.
 pub fn convert(
     file_name: &str,
     bytes: &[u8],
     options: &Options,
 ) -> Result<Converted, ConvertError> {
-    match Format::of(file_name) {
+    match Format::told(file_name, bytes) {
         // MATPOWER cases are ASCII; a stray byte in a comment costs only
         // that character.
         Some(Format::Matpower) => matpower(file_name, &String::from_utf8_lossy(bytes), options)
@@ -313,6 +356,9 @@ pub fn convert(
         Some(Format::Psse) => psse(file_name, bytes, options).map_err(ConvertError::Psse),
         Some(Format::Dgs) => dgs(file_name, bytes, options).map_err(ConvertError::Dgs),
         Some(Format::Iidm) => iidm(file_name, bytes, options).map_err(ConvertError::Iidm),
+        Some(Format::Pandapower) => {
+            pandapower(file_name, bytes, options).map_err(ConvertError::Pandapower)
+        }
         None => Err(ConvertError::Unknown(file_name.to_string())),
     }
 }
@@ -320,7 +366,7 @@ pub fn convert(
 /// As [`convert`], but gives the model's objects and writes no text.
 pub fn read(file_name: &str, bytes: &[u8], options: &Options) -> Result<Model, ConvertError> {
     let stem = stem(file_name);
-    match Format::of(file_name) {
+    match Format::told(file_name, bytes) {
         Some(Format::Matpower) => matpower::parse::parse(&String::from_utf8_lossy(bytes))
             .and_then(|case| matpower::map::convert(&case, stem, options))
             .map_err(ConvertError::Matpower),
@@ -336,6 +382,9 @@ pub fn read(file_name: &str, bytes: &[u8], options: &Options) -> Result<Model, C
         Some(Format::Iidm) => iidm::parse::parse(bytes)
             .and_then(|file| iidm::map::convert(&file, stem, options))
             .map_err(ConvertError::Iidm),
+        Some(Format::Pandapower) => pandapower::parse::parse(bytes)
+            .and_then(|net| pandapower::map::convert(&net, stem, options))
+            .map_err(ConvertError::Pandapower),
         None => Err(ConvertError::Unknown(file_name.to_string())),
     }
 }

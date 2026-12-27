@@ -821,6 +821,26 @@ pub fn machine_values(b: &mut Builder, id: &str, (key, name): (&str, &str), m: &
     unit
 }
 
+/// What every `ExternalNetworkInjection` has. `p` and `q` are what it takes.
+pub fn injection_values(b: &mut Builder, id: &str, (p, q): (f64, f64), bias: f64, reference: bool) {
+    for (attr, value) in [
+        ("p", p),
+        ("q", q),
+        ("minP", -UNLIMITED),
+        ("maxP", UNLIMITED),
+        ("minQ", -UNLIMITED),
+        ("maxQ", UNLIMITED),
+        ("governorSCD", bias),
+    ] {
+        b.num(id, &format!("ExternalNetworkInjection.{attr}"), value);
+    }
+    b.int(
+        id,
+        "ExternalNetworkInjection.referencePriority",
+        i64::from(reference),
+    );
+}
+
 /// A capability curve of `class`: at each active power, the lowest and the
 /// highest reactive power.
 pub fn capability_curve(

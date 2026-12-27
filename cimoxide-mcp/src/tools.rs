@@ -168,11 +168,11 @@ pub fn definitions() -> Value {
         {
             "name": "convert",
             "title": "Convert MATPOWER, UCTE-DEF, PSS/E, PowerFactory or CGMES 2.4.15 to CGMES 3.0",
-            "description": "Convert a MATPOWER case (`.m`), a UCTE-DEF file (`.uct`), a PSS/E file (`.raw`, versions 32, 33 and 35, or `.rawx`; the sequence data of a `.seq` and the dynamic data of a `.dyr` beside it, by the same name, go into the model), a PowerFactory DGS file (`.dgs`), a PowSyBl IIDM file (`.xiidm`, `.jiidm`) or a directory of CGMES 2.4.15 files to CGMES 3.0 and write its profiles (EQ, SSH, TP, and where the file has \
+            "description": "Convert a MATPOWER case (`.m`), a UCTE-DEF file (`.uct`), a PSS/E file (`.raw`, versions 32, 33 and 35, or `.rawx`; the sequence data of a `.seq` and the dynamic data of a `.dyr` beside it, by the same name, go into the model), a PowerFactory DGS file (`.dgs`), a PowSyBl IIDM file (`.xiidm`, `.jiidm`), a pandapower network (`.json`, as `to_json` writes it) or a directory of CGMES 2.4.15 files to CGMES 3.0 and write its profiles (EQ, SSH, TP, and where the file has \
     their data SV, SC, GL, DL and DY) into a directory, a model set of its own that every other tool then reads by `path`. The values of what CGMES has no place for go beside them into `<name>.source.json`. Returns the files written \
     and the notes: what the conversion invented, assumed or left out (substations it grouped, breakers it added, data CGMES has no place for).",
             "inputSchema": { "type": "object", "properties": {
-                "source": { "type": "string", "description": "The `.m`, `.uct`, `.raw`, `.rawx`, `.dgs`, `.xiidm` or `.jiidm` file, or the directory of a CGMES 2.4.15 model set, relative to the workspace." },
+                "source": { "type": "string", "description": "The `.m`, `.uct`, `.raw`, `.rawx`, `.dgs`, `.xiidm`, `.jiidm` or pandapower `.json` file, or the directory of a CGMES 2.4.15 model set, relative to the workspace." },
                 "output": { "type": "string", "description": "Directory to write into, relative to the workspace and inside it. Default: one named after the source, beside it (`grids/case14.m` → `grids/case14/`; a CGMES 2.4.15 set `grids/be/` → `grids/be-cgmes3/`)." },
                 "breakers": { "type": "boolean", "description": "A breaker at each end of each branch, so a branch can be switched (default true)." },
                 "name_grouping": { "type": "boolean", "description": "MATPOWER and PSS/E: buses whose names differ only in a trailing number, and which a branch joins, in one substation (default true)." },
@@ -1164,19 +1164,25 @@ fn deliver(
     Ok(msg)
 }
 
-/// A MATPOWER, UCTE-DEF, PSS/E, DGS or IIDM file, or a CGMES 2.4.15 model set, converted to
+/// A MATPOWER, UCTE-DEF, PSS/E, DGS, IIDM or pandapower file, or a CGMES 2.4.15 model set, converted to
 /// CGMES 3.0, its profiles written into a directory of their own.
 fn convert(session: &mut Session, args: &Value) -> Result<String, String> {
     let source = str_arg(args, "source").ok_or(
-        "`source` is required: a `.m`, `.uct`, `.raw`, `.rawx`, `.dgs`, `.xiidm` or `.jiidm` file, or a directory of CGMES 2.4.15 files",
+        "`source` is required: a `.m`, `.uct`, `.raw`, `.rawx`, `.dgs`, `.xiidm`, `.jiidm` or pandapower `.json` file, or a directory of CGMES 2.4.15 files",
     )?;
     let path = session.resolve(Some(source));
     let shown = session.relative(&path);
     let set = path.is_dir();
-    let format = cimimport::Format::of(&shown);
+    // Of a `.json` file only its contents tell.
+    let format = match cimimport::may_be(&shown) && path.is_file() {
+        true => std::fs::read(&path)
+            .map_err(|e| format!("reading {shown}: {e}"))
+            .map(|bytes| cimimport::Format::told(&shown, &bytes))?,
+        false => cimimport::Format::of(&shown),
+    };
     if !set && format.is_none() {
         return Err(format!(
-            "{shown} is no MATPOWER case (`.m`), UCTE-DEF file (`.uct`), PSS/E file (`.raw`, `.rawx`), PowerFactory DGS file (`.dgs`), IIDM file (`.xiidm`, `.jiidm`) or directory of CGMES 2.4.15 files"
+            "{shown} is no MATPOWER case (`.m`), UCTE-DEF file (`.uct`), PSS/E file (`.raw`, `.rawx`), PowerFactory DGS file (`.dgs`), IIDM file (`.xiidm`, `.jiidm`), pandapower network (`.json`) or directory of CGMES 2.4.15 files"
         ));
     }
     if !set && !path.is_file() {

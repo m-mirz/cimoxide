@@ -46,7 +46,7 @@ fn usage() -> ! {
     eprintln!("Usage:");
     eprintln!("  cimox import [--json] <xml-files...>");
     eprintln!(
-        "  cimox convert <case.m | file.uct | file.raw [file.seq] [file.dyr] | file.rawx | file.dgs | file.xiidm | file.jiidm ...> [--out <dir/>] [--zip]"
+        "  cimox convert <case.m | file.uct | file.raw [file.seq] [file.dyr] | file.rawx | file.dgs | file.xiidm | file.jiidm | net.json ...> [--out <dir/>] [--zip]"
     );
     eprintln!(
         "                [--no-breakers] [--no-name-grouping] [--time <2026-01-01T00:00:00Z>] [--no-source]"
@@ -155,15 +155,19 @@ fn main() {
         i += 1;
     }
 
-    // MATPOWER, UCTE-DEF, PSS/E, DGS and IIDM files convert to CGMES, whatever else is asked.
+    // MATPOWER, UCTE-DEF, PSS/E, DGS, IIDM and pandapower files convert to CGMES, whatever else
+    // is asked. What a `.json` file is, its contents say: CIM objects are kept as JSON too.
     let convertible = |p: &PathBuf| {
         let name = p.to_string_lossy();
-        cimimport::convertible(&name) || cimimport::adds(&name)
+        cimimport::convertible(&name)
+            || cimimport::adds(&name)
+            || cimimport::may_be(&name)
+                && std::fs::read(p).is_ok_and(|b| cimimport::Format::told(&name, &b).is_some())
     };
     if !input_files.is_empty() && input_files.iter().all(convertible) {
         if to_format.as_deref().is_some_and(|f| f != "cgmes") || profile_str.is_some() {
             eprintln!(
-                "error: MATPOWER, UCTE-DEF, PSS/E, DGS and IIDM files convert to CGMES; drop --to and --profile"
+                "error: MATPOWER, UCTE-DEF, PSS/E, DGS, IIDM and pandapower files convert to CGMES; drop --to and --profile"
             );
             usage();
         }
@@ -172,7 +176,7 @@ fn main() {
     }
     if input_files.iter().any(convertible) {
         eprintln!(
-            "error: convert MATPOWER, UCTE-DEF, PSS/E, DGS or IIDM files on their own, not with CIM files"
+            "error: convert MATPOWER, UCTE-DEF, PSS/E, DGS, IIDM or pandapower files on their own, not with CIM files"
         );
         usage();
     }
@@ -189,7 +193,7 @@ fn main() {
     }
     if zip || !keep_source || !import.breakers || !import.name_grouping || import.time.is_some() {
         eprintln!(
-            "error: --zip, --no-breakers, --no-name-grouping, --time and --no-source are for MATPOWER, UCTE-DEF, PSS/E, DGS and IIDM files (--zip and --no-source for CGMES 2.4.15 sets too)"
+            "error: --zip, --no-breakers, --no-name-grouping, --time and --no-source are for MATPOWER, UCTE-DEF, PSS/E, DGS, IIDM and pandapower files (--zip and --no-source for CGMES 2.4.15 sets too)"
         );
         usage();
     }
@@ -220,7 +224,7 @@ fn main() {
     }
 }
 
-/// Each MATPOWER, UCTE-DEF, PSS/E, DGS or IIDM file converted to CGMES: its profiles written
+/// Each MATPOWER, UCTE-DEF, PSS/E, DGS, IIDM or pandapower file converted to CGMES: its profiles written
 /// into `out` (default the current directory), or one `<stem>.zip` there.
 /// With `keep_source` the values the conversion left out go into
 /// `<stem>.source.json` beside them, not into the zip: it is no part of the model.
@@ -259,7 +263,7 @@ fn cmd_import_convert(
             cimimport::convert_with(&name, &bytes, &added, options),
             &format!("error converting {name}"),
         );
-        let format = cimimport::Format::of(&name).map_or("", cimimport::Format::name);
+        let format = cimimport::Format::told(&name, &bytes).map_or("", cimimport::Format::name);
         for note in &model.notes {
             eprintln!("{name}: note: {note}");
         }
