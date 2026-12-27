@@ -71,7 +71,7 @@ impl Map<'_> {
 
     /// The node of `row`, and whether it is in service there. Notes one of `what`
     /// without a bus.
-    fn at_bus(&mut self, row: Row, what: &str) -> Option<(usize, bool)> {
+    pub(super) fn at_bus(&mut self, row: Row, what: &str) -> Option<(usize, bool)> {
         let Some(bus) = self.bus_of(row, "bus") else {
             self.lose(row, &format!("{what} at a bus that is not there left out"));
             return None;
@@ -80,7 +80,13 @@ impl Map<'_> {
     }
 
     /// The equipment of `class` that `row` becomes, with its terminal.
-    fn at_node(&mut self, row: Row, class: &str, bus: usize, on: bool) -> (String, String) {
+    pub(super) fn at_node(
+        &mut self,
+        row: Row,
+        class: &str,
+        bus: usize,
+        on: bool,
+    ) -> (String, String) {
         let vl = self.place(bus).vl.clone();
         let id = self.equipment(row, class, &vl, on);
         let key = format!("{}:{}", row.table.name, row.index());
@@ -90,16 +96,16 @@ impl Map<'_> {
     }
 
     /// What the terminal `t` takes, for the SV.
-    fn flow(&mut self, t: String, bus: usize, on: bool, (p, q): (f64, f64)) {
+    pub(super) fn flow(&mut self, t: String, bus: usize, on: bool, (p, q): (f64, f64)) {
         let live = on && self.bus_on(bus);
         self.sv
             .flow
             .push(if live { (t, p, q) } else { (t, 0.0, 0.0) });
     }
 
-    /// The voltage control of the machine `id`, on where `on`.
-    fn regulate(&mut self, id: &str, row: Row, bus: usize, on: bool) {
-        let kv = row.or("vm_pu", 1.0) * self.kv(bus);
+    /// The control of the equipment `id` that holds `vm` per unit, on where `on`.
+    pub(super) fn regulate(&mut self, id: &str, row: Row, bus: usize, vm: f64, on: bool) {
+        let kv = vm * self.kv(bus);
         let control = self.holds(row, bus, kv);
         self.b
             .link(id, "RegulatingCondEq.RegulatingControl", &control);
@@ -119,12 +125,13 @@ impl Map<'_> {
                 continue;
             };
             let (id, t) = self.at_node(row, "ExternalNetworkInjection", bus, on);
-            self.regulate(&id, row, bus, on);
+            self.regulate(&id, row, bus, row.or("vm_pu", 1.0), on);
             let result = self.results(row);
             let of = |column: &str| result.and_then(|r| r.num(column)).map(|v| -v);
             let (p, q) = (of("p_mw"), of("q_mvar"));
             let now = (p.unwrap_or(0.0), q.unwrap_or(0.0));
             injection_values(&mut self.b, &id, now, 0.0, on);
+            self.grid_fault(row, &id, self.kv(bus));
             self.sets_angle(bus, on);
             if row.or("va_degree", 0.0) != 0.0 {
                 self.lose(
@@ -144,7 +151,7 @@ impl Map<'_> {
                 continue;
             };
             let (id, t) = self.at_node(row, "SynchronousMachine", bus, on);
-            self.regulate(&id, row, bus, on);
+            self.regulate(&id, row, bus, row.or("vm_pu", 1.0), on);
             let result = self.results(row);
             let of = |column: &str| result.and_then(|r| r.num(column));
             let scaling = row.or("scaling", 1.0);
@@ -158,6 +165,7 @@ impl Map<'_> {
                 source: source(row.text("type")),
             };
             self.machine(row, &id, bus, on, &output, slack);
+            self.machine_fault(row, &id);
             if slack {
                 self.sets_angle(bus, on);
             }
@@ -245,7 +253,11 @@ impl Map<'_> {
                     Source::Battery => Some("BatteryUnit"),
                     Source::Water | Source::Other => None,
                 };
-                let t = if let Some(unit) = unit {
+                let mut unread = vec!["k", "rx", "lrc_pu", "kappa", "max_ik_ka", "generator_type"];
+                let t = if row.text("generator_type") == Some("async") {
+                    unread = vec!["k", "kappa", "max_ik_ka"];
+                    self.asynchronous(row, bus, on, &output)
+                } else if let Some(unit) = unit {
                     self.electronic(row, bus, on, &output, unit)
                 } else {
                     let (id, t) = self.at_node(row, "SynchronousMachine", bus, on);
@@ -253,9 +265,33 @@ impl Map<'_> {
                     self.machine(row, &id, bus, on, &output, false);
                     t
                 };
+                self.keep(
+                    row,
+                    &unread,
+                    "static generator(s) whose part in a short circuit is left out",
+                );
                 self.flow(t, bus, on, (-p, -q));
             }
         }
+    }
+
+    /// An asynchronous generator. Returns its terminal.
+    fn asynchronous(&mut self, row: Row, bus: usize, on: bool, output: &Output) -> String {
+        let (id, t) = self.at_node(row, "AsynchronousMachine", bus, on);
+        let (p, q, kv) = (output.p, output.q, self.kv(bus));
+        let b = &mut self.b;
+        b.num(&id, "RotatingMachine.ratedU", kv);
+        b.num(&id, "RotatingMachine.ratedS", Self::rating(row, (p, q)));
+        b.num(&id, "RotatingMachine.p", -p);
+        b.num(&id, "RotatingMachine.q", -q);
+        b.value(
+            &id,
+            "AsynchronousMachine.asynchronousMachineType",
+            "AsynchronousMachineKind.generator",
+        );
+        b.flag(&id, "RegulatingCondEq.controlEnabled", false);
+        self.starting(row, &id, None);
+        t
     }
 
     /// The set powers of `row`, of its phases together where it has them.
@@ -469,6 +505,7 @@ impl Map<'_> {
                 "AsynchronousMachineKind.motor",
             );
             b.flag(&id, "RegulatingCondEq.controlEnabled", false);
+            self.starting(row, &id, Some((mechanical, rated)));
             self.flow(t, bus, on, (p, q));
         }
     }
@@ -611,39 +648,54 @@ impl Map<'_> {
                     self.shunt_beside(row, "shunt", bus, y, on);
                 }
                 if table == "xward" {
-                    self.behind_impedance(row, bus, on);
+                    self.source_behind(row, bus, on, row.or("vm_pu", 1.0), "SynchronousMachine");
                 }
             }
         }
     }
 
-    /// The source of an extended ward equivalent, as a condenser.
-    fn behind_impedance(&mut self, row: Row, bus: usize, on: bool) {
-        let key = format!("xward:{}", row.index());
+    /// The resistance and reactance, in ohms, of the `SeriesCompensator` `id`.
+    pub(super) fn series_values(&mut self, id: &str, bv: &str, (r, x): (f64, f64)) {
+        let b = &mut self.b;
+        b.link(id, "ConductingEquipment.BaseVoltage", bv);
+        b.num(id, "SeriesCompensator.r", r);
+        b.num(id, "SeriesCompensator.x", x);
+        b.flag(id, "SeriesCompensator.varistorPresent", false);
+    }
+
+    /// The source of an extended ward equivalent, as a condenser, or a synchronous
+    /// compensator, behind the impedance of `row`, where it holds `vm` per unit.
+    /// `class` is what becomes of it. Returns it.
+    pub(super) fn source_behind(
+        &mut self,
+        row: Row,
+        bus: usize,
+        on: bool,
+        vm: f64,
+        class: &str,
+    ) -> String {
+        let key = format!("{}:{}", row.table.name, row.index());
         let name = row.name();
         let place = self.place(bus).clone();
         let inner = self.inner(&format!("{key}:source"), &format!("{name} source"), bus);
         let branch = format!("{key}:impedance");
-        let class = "SeriesCompensator";
-        let id = self.part(&branch, &format!("{name} impedance"), class, &place.vl, on);
+        let of = format!("{name} impedance");
+        let id = self.part(&branch, &of, "SeriesCompensator", &place.vl, on);
         let (r, mut x) = (row.or("r_ohm", 0.0), row.or("x_ohm", 0.0));
         if r == 0.0 && x == 0.0 {
             x = Self::least_x(self.kv(bus));
         }
-        let b = &mut self.b;
-        b.link(&id, "ConductingEquipment.BaseVoltage", &place.bv);
-        b.num(&id, "SeriesCompensator.r", r);
-        b.num(&id, "SeriesCompensator.x", x);
-        b.flag(&id, "SeriesCompensator.varistorPresent", false);
+        self.series_values(&id, &place.bv, (r, x));
+        self.unsaid += 1;
         let connected = self.bus_on(bus);
         self.connect(&id, &branch, 1, bus, connected);
         self.connect(&id, &branch, 2, inner, connected);
 
         let source = format!("{key}:condenser");
         let of = format!("{name} source");
-        let id = self.part(&source, &of, "SynchronousMachine", &place.vl, on);
+        let id = self.part(&source, &of, class, &place.vl, on);
         let t = self.connect(&id, &source, 1, inner, connected);
-        self.regulate(&id, row, inner, on);
+        self.regulate(&id, row, inner, vm, on);
         let kv = self.kv(bus);
         // The results have the voltage inside, and what all of it takes.
         let result = self.results(row);
@@ -656,24 +708,29 @@ impl Map<'_> {
                 q = given(vm * kv, angle, outer, degrees, (r, x));
             }
         }
-        let machine = Machine {
-            unit: "ThermalGeneratingUnit",
-            substation: &place.substation,
-            in_service: on,
-            p_range: [0.0, 0.0],
-            p: 0.0,
-            q_range: [-UNLIMITED, UNLIMITED],
-            q,
-            rated: [1.0f64.max(q.abs()), kv],
-            reference: false,
-        };
-        machine_values(&mut self.b, &id, (&source, &of), &machine);
+        if class == "SynchronousMachine" {
+            let machine = Machine {
+                unit: "ThermalGeneratingUnit",
+                substation: &place.substation,
+                in_service: on,
+                p_range: [0.0, 0.0],
+                p: 0.0,
+                q_range: [-UNLIMITED, UNLIMITED],
+                q,
+                rated: [1.0f64.max(q.abs()), kv],
+                reference: false,
+            };
+            machine_values(&mut self.b, &id, (&source, &of), &machine);
+        } else {
+            self.electronic_values(&id, kv, -q);
+        }
         if on && connected {
             self.joins(bus, inner, 0);
         }
         if result.is_some() {
             self.flow(t, bus, on, (0.0, -q));
         }
+        id
     }
 }
 

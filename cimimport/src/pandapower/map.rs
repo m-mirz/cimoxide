@@ -1,5 +1,5 @@
 //! A pandapower network as a CGMES model: EQ, SSH and TP, and SV where the file
-//! has a load flow's results.
+//! has a load flow's results, SC and GL where it has something for them.
 //!
 //! pandapower's buses are nodes, joined by switches, so most of it maps one to
 //! one:
@@ -15,7 +15,9 @@
 //! - **What is out of service** is so in SSH, and what is at a bus out of service is
 //!   disconnected.
 //!
-//! [`super::branches`] and [`super::injections`] have the rest of the grid.
+//! [`super::branches`], [`super::injections`] and [`super::facts`] have the rest of the
+//! grid, [`super::sequence`] what a short-circuit calculation needs besides, and
+//! [`super::places`] where it is.
 //!
 //! An object's mRID is of its table and its row's index, unless the network was
 //! read from CGMES and still has the one of the same object.
@@ -133,6 +135,10 @@ pub(super) struct Map<'a> {
     pub volts: HashMap<usize, (f64, f64)>,
     /// Whether something belongs in the SC, such as a transformer's clock.
     pub short_circuit: bool,
+    /// The branches whose zero sequence the file does not have.
+    pub unsaid: usize,
+    /// Whether the GL has positions.
+    pub placed: bool,
     turns: Turns,
     /// The topological nodes with something that sets the angle.
     pub references: Vec<usize>,
@@ -148,6 +154,8 @@ pub(super) struct Map<'a> {
     /// The rows left out as a whole, or of which something was, by the places of
     /// their table and in it.
     lost: BTreeSet<(usize, usize)>,
+    /// The columns of a row that are read and still have more than the model.
+    kept: BTreeMap<(usize, usize), Vec<&'static str>>,
 }
 
 /// The columns that are read, by table. What another has goes to the source data.
@@ -158,6 +166,7 @@ const READ: &[(&str, &[&str])] = &[
             "name",
             "vn_kv",
             "type",
+            "geo",
             "in_service",
             "min_vm_pu",
             "max_vm_pu",
@@ -165,7 +174,7 @@ const READ: &[(&str, &[&str])] = &[
     ),
     (
         "switch",
-        &["name", "bus", "element", "et", "type", "closed"],
+        &["name", "bus", "element", "et", "type", "closed", "in_ka"],
     ),
     (
         "line",
@@ -179,6 +188,12 @@ const READ: &[(&str, &[&str])] = &[
             "x_ohm_per_km",
             "c_nf_per_km",
             "g_us_per_km",
+            "r0_ohm_per_km",
+            "x0_ohm_per_km",
+            "c0_nf_per_km",
+            "g0_us_per_km",
+            "endtemp_degree",
+            "geo",
             "max_i_ka",
             "df",
             "parallel",
@@ -218,6 +233,14 @@ const READ: &[(&str, &[&str])] = &[
             "tap2_step_degree",
             "tap2_pos",
             "tap2_changer_type",
+            "vk0_percent",
+            "vkr0_percent",
+            "mag0_percent",
+            "mag0_rx",
+            "si0_hv_partial",
+            "xn_ohm",
+            "rn_ohm",
+            "power_station_unit",
             "parallel",
             "df",
             "in_service",
@@ -262,6 +285,12 @@ const READ: &[(&str, &[&str])] = &[
             "in_service",
             "vector_group",
             "loss_side",
+            "vk0_hv_percent",
+            "vk0_mv_percent",
+            "vk0_lv_percent",
+            "vkr0_hv_percent",
+            "vkr0_mv_percent",
+            "vkr0_lv_percent",
         ],
     ),
     (
@@ -278,13 +307,35 @@ const READ: &[(&str, &[&str])] = &[
             "bf_pu",
             "gt_pu",
             "bt_pu",
+            "rft0_pu",
+            "xft0_pu",
+            "rtf0_pu",
+            "xtf0_pu",
+            "gf0_pu",
+            "bf0_pu",
+            "gt0_pu",
+            "bt0_pu",
             "sn_mva",
             "in_service",
         ],
     ),
     (
         "ext_grid",
-        &["name", "bus", "vm_pu", "va_degree", "in_service"],
+        &[
+            "name",
+            "bus",
+            "vm_pu",
+            "va_degree",
+            "in_service",
+            "s_sc_max_mva",
+            "s_sc_min_mva",
+            "rx_max",
+            "rx_min",
+            "x0x_max",
+            "x0x_min",
+            "r0x0_max",
+            "r0x0_min",
+        ],
     ),
     (
         "gen",
@@ -301,6 +352,12 @@ const READ: &[(&str, &[&str])] = &[
             "scaling",
             "slack",
             "in_service",
+            "vn_kv",
+            "power_station_trafo",
+            "xdss_pu",
+            "rdss_ohm",
+            "cos_phi",
+            "pg_percent",
         ],
     ),
     (
@@ -317,6 +374,12 @@ const READ: &[(&str, &[&str])] = &[
             "max_p_mw",
             "scaling",
             "in_service",
+            "k",
+            "generator_type",
+            "lrc_pu",
+            "rx",
+            "kappa",
+            "max_ik_ka",
         ],
     ),
     (
@@ -358,6 +421,51 @@ const READ: &[(&str, &[&str])] = &[
     ),
     ("asymmetric_load", &["name", "bus", "scaling", "in_service"]),
     (
+        "svc",
+        &[
+            "name",
+            "bus",
+            "x_l_ohm",
+            "x_cvar_ohm",
+            "set_vm_pu",
+            "thyristor_firing_angle_degree",
+            "min_angle_degree",
+            "max_angle_degree",
+            "controllable",
+            "in_service",
+        ],
+    ),
+    (
+        "ssc",
+        &[
+            "name",
+            "bus",
+            "r_ohm",
+            "x_ohm",
+            "vm_internal_pu",
+            "va_internal_degree",
+            "set_vm_pu",
+            "controllable",
+            "in_service",
+        ],
+    ),
+    (
+        "tcsc",
+        &[
+            "name",
+            "from_bus",
+            "to_bus",
+            "x_l_ohm",
+            "x_cvar_ohm",
+            "set_p_to_mw",
+            "thyristor_firing_angle_degree",
+            "min_angle_degree",
+            "max_angle_degree",
+            "controllable",
+            "in_service",
+        ],
+    ),
+    (
         "motor",
         &[
             "name",
@@ -367,6 +475,10 @@ const READ: &[(&str, &[&str])] = &[
             "cos_phi",
             "efficiency_percent",
             "vn_kv",
+            "cos_phi_n",
+            "efficiency_n_percent",
+            "lrc_pu",
+            "rx",
             "scaling",
             "in_service",
         ],
@@ -460,6 +572,8 @@ impl<'a> Map<'a> {
             standing: HashMap::new(),
             volts: HashMap::new(),
             short_circuit: false,
+            unsaid: 0,
+            placed: false,
             turns: Turns::new(0),
             references: Vec::new(),
             controls: HashMap::new(),
@@ -468,6 +582,7 @@ impl<'a> Map<'a> {
             called: HashSet::new(),
             notes: Vec::new(),
             lost: BTreeSet::new(),
+            kept: BTreeMap::new(),
         }
     }
 
@@ -492,6 +607,21 @@ impl<'a> Map<'a> {
         let of = self.net.tables.iter();
         let table = of.into_iter().position(|t| t.name == row.table.name);
         self.lost.extend(table.map(|t| (t, row.at)));
+    }
+
+    /// Counts `text` where `row` has a value in one of `columns`, which are kept
+    /// although others of their table are read.
+    pub fn keep(&mut self, row: Row, columns: &[&'static str], text: &str) {
+        let table = &row.table.name;
+        let has = |c: &&&'static str| row.get(c).is_some_and(|v| !usual(table, c, v));
+        let columns: Vec<&'static str> = columns.iter().filter(has).copied().collect();
+        if columns.is_empty() {
+            return;
+        }
+        self.note(text);
+        if let Some(t) = self.net.tables.iter().position(|t| t.name == *table) {
+            self.kept.entry((t, row.at)).or_default().extend(columns);
+        }
     }
 
     // --- Nodes ---
@@ -788,6 +918,9 @@ impl<'a> Map<'a> {
             b.flag(&id, "Switch.open", j.open);
             b.flag(&id, "Switch.locked", false);
             b.flag(&id, "Switch.retained", false);
+            if let Some(ka) = j.row.positive("in_ka") {
+                b.num(&id, "Switch.ratedCurrent", ka * 1e3);
+            }
             self.sv.switches.push((id.clone(), j.open));
             let key = format!("switch:{}", j.row.index());
             for (k, &p) in j.points.iter().enumerate() {
@@ -1093,15 +1226,20 @@ impl<'a> Map<'a> {
             let (mut columns, mut count) = (BTreeSet::new(), 0);
             for row in table.rows() {
                 let whole = self.lost.contains(&(t, row.at));
+                let kept = self.kept.get(&(t, row.at)).map_or(&[][..], |c| &c[..]);
                 let fields = row.fields(|column, v| {
-                    whole || !(read.contains(&column) || usual(name, column, v))
+                    let told = read.contains(&column) || usual(name, column, v);
+                    whole || kept.contains(&column) || !told
                 });
                 if fields.is_empty() {
                     continue;
                 }
-                if !whole && !read.is_empty() {
+                // What is kept has a note of its own.
+                let others = fields.iter().map(|(name, _)| name);
+                let mut others = others.filter(|c| !kept.contains(&c.as_str())).peekable();
+                if !whole && !read.is_empty() && others.peek().is_some() {
                     count += 1;
-                    columns.extend(fields.iter().map(|(name, _)| name.clone()));
+                    columns.extend(others.cloned());
                 }
                 let record = SourceRecord::new(name, row.index(), fields);
                 records.push(record.at(self.objects_of(row)));
@@ -1157,6 +1295,9 @@ pub fn convert(net: &Network, stem: &str, options: &Options) -> Result<Model, Pa
     map.impedances();
     map.transformers();
     map.injections();
+    map.compensators();
+    map.series_capacitors();
+    map.places();
     map.voltage_limits();
 
     let mut codes = vec!["EQ", "SSH", "TP"];
@@ -1173,6 +1314,14 @@ pub fn convert(net: &Network, stem: &str, options: &Options) -> Result<Model, Pa
     }
     if map.short_circuit {
         codes.push("SC");
+        let unsaid = map.unsaid;
+        map.note_of(
+            unsaid,
+            "branch(es) without all of their zero sequence in the file, which a validation misses",
+        );
+    }
+    if map.placed {
+        codes.push("GL");
     }
     if map.references.is_empty() {
         map.notes.push((

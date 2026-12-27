@@ -19,6 +19,7 @@
 
 use super::map::{Map, wrap};
 use super::parse::Row;
+use super::sequence::Zero;
 use crate::grid::{
     Impedance, STAR, Steps, branch_class, branch_values, end_values, fixed_shift, phase_changer,
     transformer_end,
@@ -78,6 +79,7 @@ struct Unit {
     varying: Option<(usize, Vec<Vec<Z>>)>,
     /// The magnetising admittance, and the winding it is at.
     y: (usize, Z),
+    zero: Option<Zero>,
     parallel: f64,
 }
 
@@ -129,6 +131,7 @@ impl Map<'_> {
                 z.x = Self::least_x(kv);
             }
             let id = self.branch(row, ends, &z, km);
+            self.line_sequence(row, &id, km, n);
             if n > 1.0 {
                 let text = format!("line {}, {n} parallel circuits", row.index());
                 self.b.clear(&id, "IdentifiedObject.description");
@@ -193,11 +196,11 @@ impl Map<'_> {
                 g: whole(shunts[0].0),
                 b: whole(shunts[0].1),
             };
-            if forth == back {
-                self.branch(row, ends, &z, 0.0);
-            } else {
-                self.unlike(row, ends, forth, back);
-            }
+            let id = match forth == back {
+                true => self.branch(row, ends, &z, 0.0),
+                false => self.unlike(row, ends, forth, back),
+            };
+            self.impedance_sequence(row, &id, ohm);
             if !alike {
                 let on = row.flag("in_service") != Some(false);
                 for (k, y) in shunts.into_iter().enumerate() {
@@ -211,7 +214,7 @@ impl Map<'_> {
     }
 
     /// A branch whose impedance differs by the direction.
-    fn unlike(&mut self, row: Row, ends: [usize; 2], forth: Z, back: Z) {
+    fn unlike(&mut self, row: Row, ends: [usize; 2], forth: Z, back: Z) -> String {
         let on = row.flag("in_service") != Some(false);
         let place = self.place(ends[0]).clone();
         let id = self.equipment(row, "EquivalentBranch", &place.vl, on);
@@ -233,6 +236,7 @@ impl Map<'_> {
         if on && ends.iter().all(|&p| self.bus_on(p)) {
             self.joins(ends[0], ends[1], 0);
         }
+        id
     }
 
     // --- Transformers ---
@@ -457,6 +461,7 @@ impl Map<'_> {
                 0,
                 magnetising(row.or("i0_percent", 0.0), row.or("pfe_kw", 0.0), mva),
             ),
+            zero: Zero::of_two(row, mva),
             parallel: row.or("parallel", 1.0).max(1.0),
         };
         let on = row.flag("in_service") != Some(false) && ends.iter().all(|&p| self.bus_on(p));
@@ -535,6 +540,7 @@ impl Map<'_> {
             z: of(row),
             varying,
             y: (at.unwrap_or(0), y),
+            zero: Zero::of_three(row, pairs),
             parallel: 1.0,
         };
         let on = row.flag("in_service") != Some(false);
@@ -562,6 +568,9 @@ impl Map<'_> {
                 z.swap(0, 1);
             }
             unit.y.0 = 1;
+            if let Some(zero) = &mut unit.zero {
+                zero.z.swap(0, 1);
+            }
         }
 
         // The present impedances; the winding with a tap changer that changes
@@ -619,6 +628,41 @@ impl Map<'_> {
             fixed[k] = wrap(lag - 30.0 * clocks[k] as f64);
         }
 
+        // A generator may name the transformer of its unit instead.
+        let named = |machine: Row| machine.refer("power_station_trafo");
+        let of_unit = row.table.name == "trafo"
+            && (self.net.table("gen").rows()).any(|m| named(m).as_deref() == Some(row.index()));
+        if of_unit || row.is("power_station_unit") {
+            self.short_circuit = true;
+            self.b
+                .flag(&id, "PowerTransformer.isPartOfGeneratorUnit", true);
+        }
+        // Without a vector group nothing is known of the star points. The first one
+        // that is earthed has the impedance to earth.
+        let known = row.text("vector_group").is_some();
+        let earthed = |w: &Winding| w.connection.ends_with('n');
+        let neutral = unit.windings.iter().position(earthed);
+        let earth = ["rn_ohm", "xn_ohm"].map(|c| row.or(c, 0.0));
+        if neutral.is_none() && earth != [0.0; 2] {
+            self.keep(
+                row,
+                &["rn_ohm", "xn_ohm"],
+                "transformer(s) with an impedance to earth and no star point that has one",
+            );
+        }
+        match &unit.zero {
+            Some(_) => {
+                self.short_circuit = true;
+                self.keep(
+                    row,
+                    &["si0_hv_partial"],
+                    "transformer(s) whose zero sequence leakage the file divides between the \
+                     windings: CGMES has it at one end",
+                );
+            }
+            None => self.unsaid += 1,
+        }
+
         for (n, &k) in order.iter().enumerate() {
             let w = &unit.windings[k];
             let place = self.place(w.point).clone();
@@ -641,6 +685,26 @@ impl Map<'_> {
                 b: y[1] / ohm,
             };
             end_values(b, &pte, &z);
+            if known {
+                b.flag(&pte, "TransformerEnd.grounded", earthed(w));
+            }
+            if earthed(w) {
+                let own = if neutral == Some(k) { earth } else { [0.0; 2] };
+                self.short_circuit |= own != [0.0; 2];
+                b.num(&pte, "TransformerEnd.rground", own[0]);
+                b.num(&pte, "TransformerEnd.xground", own[1]);
+            }
+            if let Some(zero) = &unit.zero {
+                let y = if n == 0 { zero.y } else { [0.0; 2] };
+                for (attr, v) in [
+                    ("r0", zero.z[k][0] * ohm),
+                    ("x0", zero.z[k][1] * ohm),
+                    ("g0", y[0] / ohm),
+                    ("b0", y[1] / ohm),
+                ] {
+                    b.num(&pte, &format!("PowerTransformerEnd.{attr}"), v);
+                }
+            }
             // A changer's key, of a winding but the first with its number.
             let own = match k {
                 0 => key.clone(),

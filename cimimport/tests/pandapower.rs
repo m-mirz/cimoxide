@@ -1,16 +1,18 @@
 //! pandapower networks converted to CGMES: `data/elements.json`, which
 //! pandapower 3.5 wrote with its load flow's results, has every element of a
-//! balanced network. Its values are checked, and variants of it.
+//! balanced network. Its values are checked, and variants of it. `data/faults.json`,
+//! written the same way, has short-circuit data, positions and FACTS devices.
 
 mod objects;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use cimimport::source::Value;
 use cimimport::{ConvertError, Format, Options, PandapowerError};
 use cimmodel::{CimDataset, Element};
 
 const ELEMENTS: &str = include_str!("data/elements.json");
+const FAULTS: &str = include_str!("data/faults.json");
 
 fn convert(text: &str) -> (cimimport::Converted, Vec<CimDataset>, CimDataset) {
     let model = cimimport::pandapower("elements.json", text.as_bytes(), &Options::default());
@@ -259,4 +261,161 @@ fn a_json_file_is_told_by_its_contents() {
     assert_ne!(old, ELEMENTS);
     let failed = cimimport::pandapower("old.json", old.as_bytes(), &Options::default());
     assert!(matches!(failed, Err(PandapowerError::Old(_))));
+}
+
+#[test]
+fn a_short_circuit_has_its_values() {
+    let (_, _, ds) = convert(FAULTS);
+
+    // 5000 MVA at 110 kV; the ratio of the reactances is 1.2, that of the
+    // impedances also depends on the resistances.
+    let grid = named(&ds, "ExternalNetworkInjection", "X");
+    let attr = |name: &str| format!("ExternalNetworkInjection.{name}");
+    let ka = 5000.0 / 3f64.sqrt() / 110.0;
+    near(grid, &attr("maxInitialSymShCCurrent"), ka * 1e3);
+    near(grid, &attr("maxR1ToX1Ratio"), 0.1);
+    near(grid, &attr("minR0ToX0Ratio"), 0.2);
+    let ratio = 1.2 * 0.15f64.hypot(1.0) / 0.1f64.hypot(1.0);
+    near(grid, &attr("maxZ0ToZ1Ratio"), ratio);
+
+    // Two circuits of 7.5 km.
+    let line = named(&ds, "ACLineSegment", "L1");
+    near(line, "ACLineSegment.r0", 0.4 * 7.5 / 2.0);
+    near(line, "ACLineSegment.x0", 0.45 * 7.5 / 2.0);
+    let b0 = std::f64::consts::TAU * 50.0 * 200e-9 * 7.5 * 2.0;
+    near(line, "ACLineSegment.b0ch", b0);
+    near(line, "ACLineSegment.shortCircuitEndTemperature", 80.0);
+
+    // 9 % of 112 kV and 40 MVA, all at end 1, and a magnetising impedance of ten
+    // times that. The star point at the lower voltage is earthed by 5 ohms.
+    let [high, low] = ["T 1", "T 2"].map(|n| named(&ds, "PowerTransformerEnd", n));
+    let z = 0.09 * 112.0 * 112.0 / 40.0;
+    let r = 0.005 * 112.0 * 112.0 / 40.0;
+    near(high, "PowerTransformerEnd.r0", r);
+    near(high, "PowerTransformerEnd.x0", (z * z - r * r).sqrt());
+    near(low, "PowerTransformerEnd.x0", 0.0);
+    let b = -1.0 / (10.0 * z) / 0.4f64.hypot(1.0);
+    near(high, "PowerTransformerEnd.b0", b);
+    near(high, "PowerTransformerEnd.g0", -0.4 * b);
+    let earthed = |e: &Element| e.get_str("TransformerEnd.grounded") == Some("true");
+    assert!(earthed(low) && !earthed(high));
+    near(low, "TransformerEnd.xground", 5.0);
+
+    // The transformer that the generator names is of its unit.
+    let unit = |name: &str| {
+        let of = named(&ds, "PowerTransformer", name);
+        of.get_str("PowerTransformer.isPartOfGeneratorUnit") == Some("true")
+    };
+    assert!(unit("U") && !unit("T"));
+    let machine = named(&ds, "SynchronousMachine", "GG");
+    near(machine, "SynchronousMachine.satDirectSubtransX", 0.2);
+    near(machine, "SynchronousMachine.r", 0.01);
+    near(machine, "RotatingMachine.ratedU", 10.5);
+    let motor = named(&ds, "AsynchronousMachine", "M");
+    near(motor, "AsynchronousMachine.iaIrRatio", 5.0);
+    near(motor, "AsynchronousMachine.efficiency", 96.0);
+    let wind = named(&ds, "AsynchronousMachine", "AS");
+    near(wind, "AsynchronousMachine.rxLockedRotorRatio", 0.1);
+    near(wind, "RotatingMachine.p", -2.0);
+    let breaker = named(&ds, "Breaker", "CB");
+    near(breaker, "Switch.ratedCurrent", 1250.0);
+
+    objects::same("faults.json", FAULTS.as_bytes());
+}
+
+#[test]
+fn facts_devices_have_what_their_thyristors_make() {
+    let (model, _, ds) = convert(FAULTS);
+    let pi = std::f64::consts::PI;
+    // At 150 degrees the coil of 0.2 ohms conducts a part of the time.
+    let conducts = (2.0 * pi / 6.0 - (pi / 3.0).sin()) / pi;
+    let series = named(&ds, "SeriesCompensator", "TC");
+    near(series, "SeriesCompensator.x", 1.0 / (conducts / 0.2 - 0.5));
+
+    // Between never conducting and always.
+    let shunt = named(&ds, "StaticVarCompensator", "SV");
+    near(shunt, "StaticVarCompensator.capacitiveRating", 50.0);
+    let most = 1.0 / 20.0 - 1.0 / 50.0;
+    near(shunt, "StaticVarCompensator.inductiveRating", -1.0 / most);
+    let field = |name: &str| {
+        let record = model.source.records.iter().find(|r| r.table == "svc");
+        let fields = &record.expect("a record of svc").fields;
+        fields
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v.clone())
+    };
+    assert_eq!(field("x_l_ohm"), Some(Value::Number(20.0)));
+
+    // One that does not hold its bus's voltage holds that behind its impedance.
+    let source = named(&ds, "PowerElectronicsConnection", "SS source");
+    let control = source
+        .get_ref("RegulatingCondEq.RegulatingControl")
+        .unwrap();
+    near(
+        &ds.entries[control],
+        "RegulatingControl.targetValue",
+        1.03 * 110.0,
+    );
+    near(
+        named(&ds, "SeriesCompensator", "SS impedance"),
+        "SeriesCompensator.x",
+        60.0,
+    );
+}
+
+#[test]
+fn positions_are_those_on_the_ground() {
+    let (_, _, ds) = convert(FAULTS);
+    let points = of_type(&ds, "PositionPoint");
+    let course = named(&ds, "ACLineSegment", "L1").mrid();
+    let locations = of_type(&ds, "Location");
+    let location = (locations.iter())
+        .find(|l| l.get_ref("Location.PowerSystemResources") == Some(course))
+        .expect("a location of the line");
+    let of_line = |p: &&&Element| p.get_ref("PositionPoint.Location") == Some(location.mrid());
+    assert_eq!(points.iter().filter(of_line).count(), 3);
+
+    // Lines a hundred times shorter than their ends are apart are in a drawing.
+    let mut text = FAULTS.to_string();
+    for line in 0..3 {
+        text = with(&text, "line", line, "length_km", 0.075.into());
+    }
+    let (model, _, ds) = convert(&text);
+    assert!(of_type(&ds, "Location").is_empty());
+    assert!(
+        model.notes.iter().any(|n| n.contains("drawing")),
+        "{:?}",
+        model.notes
+    );
+    let kept = |t: &str| {
+        let mut all = model.source.records.iter().filter(|r| r.table == t);
+        all.any(|r| r.fields.iter().any(|(n, _)| n == "geo"))
+    };
+    assert!(kept("bus") && kept("line"));
+}
+
+#[test]
+fn a_validation_misses_only_what_the_file_does_not_say() {
+    let (_, files, _) = convert(FAULTS);
+    let cfg = cimvalidation::combined_config(&files, None, None, false, false, Vec::new());
+    let found: BTreeSet<String> = (cimvalidation::validate_files(files, &cfg).into_iter())
+        .filter(|v| v.severity.ends_with("Violation"))
+        .map(|v| v.rule_id)
+        .collect();
+    let missing = [
+        "AsynchronousMachine.efficiency",
+        "AsynchronousMachine.polePairNumber",
+        "AsynchronousMachine.ratedMechanicalPower",
+        "AsynchronousMachine.reversible",
+        "SeriesCompensator.r0",
+        "SeriesCompensator.x0",
+        "SynchronousMachine.earthing",
+        "SynchronousMachine.r0",
+        "SynchronousMachine.r2",
+        "SynchronousMachine.x0",
+        "SynchronousMachine.x2",
+    ];
+    let missing = missing.map(|m| format!("sc:{m}-cardinality"));
+    assert_eq!(found, BTreeSet::from(missing));
 }
