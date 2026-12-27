@@ -203,7 +203,6 @@ Each kind of explanation has one place:
 | What changed: the bug found, what was wrong before, what was tried, how the work went | The commit message or pull request description |
 | Why the code does something in a certain way | A comment in the code, next to it |
 | How to use it | `README.md` |
-| What is open | `TODO.md`; an item that is done goes |
 
 The docs and the code comments describe how things are now. Leave out phrases like "used to", "no
 longer", "this was a bug", "an earlier version", "now fixed" and "found while building". When a bug
