@@ -87,7 +87,10 @@ leaves out rules.
 | `ds.to_xml()`, `ds.to_xml_for_profile("EQ")` | RDF/XML as text |
 
 The [docstrings](https://github.com/m-mirz/cimoxide/blob/main/cimoxide-py/python/cimoxide/__init__.pyi)
-have the details. `CIMOXIDE_PROFILES` names directories with ENTSO-E's RDFS and SHACL files, to use in
+have the details. For type checkers and completion, `cimoxide.types` has a `TypedDict` for each CGMES
+class. It exists for them only: import it under `if TYPE_CHECKING:` and use it with `cast`.
+
+`CIMOXIDE_PROFILES` names directories with ENTSO-E's RDFS and SHACL files, to use in
 place of the built-in tables. Converting other formats to CGMES is not in the Python package; the
 [command line](https://github.com/m-mirz/cimoxide#converting-to-cgmes-30) does it.
 

@@ -170,7 +170,7 @@ class CimDataset:
         class IRI. They are not in ``entries()`` and not validated."""
         ...
 
-    def query(self, sparql: str) -> list[dict[str, str]] | bool | list[tuple[str, str, str]]:
+    def query(self, sparql: str) -> Any:
         """Run a SPARQL 1.1 query over this dataset.
 
         The first call materialises the dataset into an in-memory RDF graph and
