@@ -368,7 +368,7 @@ fn run_cgmes_reports(
         for fi in &file_skips {
             shacl::skip::accumulate_counts(&mut global_counts, &fi.skips);
         }
-        eprintln!("\n########## README rule-count report ##########");
+        eprintln!("\n########## docs/validation.md rule-count report ##########");
         shacl::skip::print_global_summary(&global_counts);
 
         // B1.5 — Shape-table rule counts (checks + skips), grouped by profile the same
