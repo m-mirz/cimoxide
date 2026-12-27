@@ -31,7 +31,7 @@ class Violation:
     message:     str
     """Human-readable violation description."""
     severity:    str
-    """``"Violation"`` or ``"Warning"``."""
+    """``"sh:Violation"``, ``"sh:Warning"`` or ``"sh:Info"``."""
     description: str
     """Longer rule description."""
 
@@ -151,7 +151,7 @@ class CimDataset:
         Example::
 
             lines = ds.get_type("ACLineSegment")
-            # [{"_type": "ACLineSegment", "r": 0.12, ...}, ...]
+            # [{"_type": "ACLineSegment", "ACLineSegment.r": "0.12", ...}, ...]
         """
         ...
 
@@ -175,7 +175,7 @@ class CimDataset:
 
         The first call materialises the dataset into an in-memory RDF graph and
         caches it; later calls reuse it, so the first query is much slower than
-        the rest (~1.1 s vs ~4 ms on a 150k-element dataset). The cache is
+        the rest (2.3 s to build it for 189,000 elements). The cache is
         dropped on any mutation (``__setitem__``, ``__delitem__``, ``merge``)
         and can be released with ``drop_sparql_store()`` — it roughly doubles
         resident memory.

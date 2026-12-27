@@ -311,7 +311,7 @@ impl PyCimDataset {
 
     /// Return a list of element dicts for all objects of the given CIM type name.
     ///
-    /// Example: `ds.get_type("ACLineSegment")` → `[{"_type": "ACLineSegment", "r": 0.12, ...}, ...]`
+    /// Example: `ds.get_type("ACLineSegment")` → `[{"_type": "ACLineSegment", "ACLineSegment.r": "0.12", ...}, ...]`
     fn get_type(&self, py: Python<'_>, type_name: &str) -> PyResult<Vec<PyObject>> {
         let ds = self.lock()?;
         let mrids = ds.by_type.get(type_name).cloned().unwrap_or_default();

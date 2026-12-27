@@ -1,201 +1,112 @@
 # cimoxide
 
-Python bindings for [cimoxide](https://github.com/m-mirz/cimoxide), a Rust toolkit for
-ENTSO-E CGMES (Common Grid Model Exchange Standard) power system data. This package wraps
-the Rust decoder and SHACL/SPARQL validator (via [PyO3](https://pyo3.rs)) to give you fast
-RDF/XML parsing and CGMES conformance validation from Python, with no Rust toolchain
-required at install time.
-
-## Install
+Read, edit, validate and query power grid models in CGMES and ENTSO-E's Network Code (NC) profiles
+from Python. The work is done in Rust: RealGrid, 189,000 objects in 118 MB of RDF/XML, is read in 0.6 s
+and validated in 1 s.
 
 ```bash
 pip install cimoxide
 ```
 
-Prebuilt wheels are published for common platforms; if none match your environment, `pip`
-will need a Rust toolchain and [`maturin`](https://www.maturin.rs) to build from source.
+If there is no wheel for your platform, `pip` builds one, which needs a Rust toolchain.
 
-## Quick start
+## Read
 
 ```python
 import cimoxide
 
-# Parse one or more CGMES RDF/XML files into a single merged dataset.
-ds = cimoxide.decode_files([
-    "RealGrid_EQ.xml",
-    "RealGrid_SSH.xml",
-    "RealGrid_TP.xml",
-    "RealGrid_SV.xml",
-])
+ds = cimoxide.decode_files(["model_EQ.xml", "model_SSH.xml", "model_TP.xml", "model_SV.xml"])
 
-len(ds)                       # total number of elements
-ds.by_type()                  # {"ACLineSegment": [mrid, ...], ...} — copies the whole index
-ds.count_type("ACLineSegment")  # 7561 — O(1), copies nothing
-ds.get_type("ACLineSegment")  # [{"_type": "ACLineSegment", "ACLineSegment.r": "0.12", ...}, ...]
-
-for mrid in ds:
-    obj = ds[mrid]             # dict, e.g. {"_type": "BusbarSection", "IdentifiedObject.name": "...", ...}
+len(ds)                           # number of objects
+ds.count_type("ACLineSegment")    # number of one class
+for line in ds.get_type("ACLineSegment"):
+    print(line["id"], line["IdentifiedObject.name"], float(line["ACLineSegment.r"]))
 ```
 
-Each element is a plain Python `dict` with `"_type"` (the CIM class name) and `"id"` (the
-mRID), plus one key per attribute the XML carried, named `"Class.attr"` as in the XML. Every
-value is the string the XML wrote — numbers are not parsed — and a reference is the referenced
-mRID; an attribute written more than once is a list of strings.
+An object is a `dict`: `"_type"` is its class, `"id"` its mRID, and the other keys are the attributes
+the files have, as `"Class.attr"`. **Values are strings as written**, numbers too. A reference is the
+mRID it points to; an attribute given several times is a list. NC classes have a prefix, as in
+`"nc:Equipment"`.
 
-### Modify and re-encode
-
-`CimDataset` supports dict-style assignment and deletion, so you can edit elements in place
-and write the result back out as CGMES profile XML:
+## Query
 
 ```python
-# Edit an existing element (read, mutate the dict, assign it back).
-line = ds["ACLineSegment.1"]
+rows = ds.query("""
+    SELECT ?name ?r WHERE {
+        ?line a cim:ACLineSegment ; cim:IdentifiedObject.name ?name ; cim:ACLineSegment.r ?r .
+        FILTER(?r > 1.0)
+    }
+""")
+rows[0]["name"]
+```
+
+`query` takes any SPARQL 1.1 query over the CGMES objects; the usual prefixes are known. The first
+query builds a graph (2.3 s for RealGrid), which later ones use until the data changes.
+`drop_sparql_store()` frees its memory.
+
+## Edit and write
+
+```python
+line = ds[mrid]                   # a copy
 line["ACLineSegment.r"] = "0.15"
-ds["ACLineSegment.1"] = line
+ds[mrid] = line                   # so assign it back
 
-# Add a brand-new element the same way — the "_type" key selects the CIM class, which
-# also says which keys are references.
-ds["BaseVoltage.NEW"] = {"_type": "BaseVoltage", "id": "BaseVoltage.NEW", "BaseVoltage.nominalVoltage": "110"}
+ds["_new"] = {"_type": "BaseVoltage", "id": "_new", "BaseVoltage.nominalVoltage": "110"}
+del ds["_new"]
 
-# Remove one.
-del ds["ACLineSegment.2"]
-
-# Encode a single profile as an RDF/XML string.
-eq_xml = ds.to_xml_for_profile("EQ")
-
-# Or write a full profile set straight to a directory: dir/EQ.xml, dir/SSH.xml, ...
-ds.write_xml_files("out/", ["EQ", "SSH", "TP", "SV"])
+ds.write_xml_files("out/", ["EQ", "SSH", "TP", "SV"])    # out/EQ.xml, ...
 ```
 
-`to_xml_for_profile`/`write_xml_files` only emit elements and fields whose CIM schema
-origin includes the requested profile. If the dataset still has the decoded `FullModel`
-header for that profile (from the original source file), it's reused verbatim
-(`scenarioTime`, `modelingAuthoritySet`, `version`, `DependentOn`, ...); otherwise a minimal
-header is synthesized.
+Each file gets the objects and attributes that belong to its profile, and the header the profile had
+when it was read, or else a minimal new one.
 
-### Validation
+## Validate
 
 ```python
-violations = cimoxide.validate_files(
-    ["RealGrid_EQ.xml", "RealGrid_SSH.xml"],
-    profiles=["EQ", "SSH"],   # optional; auto-detected if omitted
-)
-
-for v in violations:
-    print(v.severity, v.rule_id, v.message, v.object_id)
+for v in cimoxide.validate_files(["model_EQ.xml", "model_SSH.xml"], common=True):
+    print(v.severity, v.rule_id, v.object_id, v.message)
 ```
 
-`validate_files` runs two-phase validation: per-profile SHACL/SPARQL checks against each
-file individually, then cross-profile checks on the merged dataset. See the
-[`validate_files` docstring](python/cimoxide/types.pyi) for the full parameter list
-(`solved`, `common`, `quality`, `silence`).
+This runs ENTSO-E's SHACL and SPARQL rules on each file and on all of them together. The severity is
+`sh:Violation`, `sh:Warning` or `sh:Info`. The profiles are detected from the files' headers; a file
+without one is not validated. `quality=True` adds checks that CGMES does not have, `silence=[...]`
+leaves out rules.
 
-## API surface
+## Everything else
 
-| Function / method | Description |
+| | |
 |---|---|
-| `cimoxide.decode_file(path)` | Parse a single RDF/XML file. |
-| `cimoxide.decode_files(paths)` | Parse multiple RDF/XML files in parallel (one thread each, GIL released) and merge them. |
-| `cimoxide.decode_str(content)` | Parse RDF/XML from a string. |
-| `cimoxide.validate_files(paths, ...)` | Two-phase SHACL/SPARQL validation, returns `list[Violation]`. |
-| `CimDataset.merge(other)` | Merge another dataset into this one (`other` becomes empty). |
-| `CimDataset[mrid]` / `.get(mrid)` | Fetch one element as a dict (`KeyError` / `None` if missing). |
-| `CimDataset[mrid] = {...}` | Insert or replace the element at `mrid`. |
-| `del CimDataset[mrid]` | Remove the element at `mrid` (`KeyError` if missing). |
-| `CimDataset.mrids()` / `iter(ds)` / `len(ds)` | Enumerate or count MRIDs. |
-| `CimDataset.by_type()` | `dict[str, list[mrid]]` type index; copies one `str` per MRID. |
-| `CimDataset.count_type(name)` | Number of elements of one CIM class. O(1), copies nothing. |
-| `CimDataset.get_type(name)` | All element dicts for one CIM class. |
-| `CimDataset.entries()` | All entries as `dict[mrid, dict]` (deserializes everything). |
-| `CimDataset.query(sparql)` | Run SPARQL 1.1 over the dataset. Builds an RDF graph on first call, then caches it. |
-| `CimDataset.drop_sparql_store()` | Release that cached graph (it roughly doubles resident memory). |
-| `CimDataset.to_xml_for_profile(profile)` | Encode one CGMES profile (e.g. `"EQ"`) as an RDF/XML string. |
-| `CimDataset.write_xml_files(dir, profiles)` | Write one RDF/XML file per profile into `dir`. |
+| `decode_file(path)`, `decode_str(text)` | read one file, or text |
+| `ds.get(mrid)`, `mrid in ds`, `ds.mrids()`, `for mrid in ds` | look up and list objects |
+| `ds.by_type()` | the mRIDs of every class |
+| `ds.entries()` | all objects at once; slow for large models |
+| `ds.merge(other)` | add another dataset, which is empty afterwards |
+| `ds.defined_mrids()` | the objects defined here, not only described |
+| `ds.types(mrid)`, `ds.type_conflicts()` | classes that the files give an object |
+| `ds.foreign()` | objects of classes that are not in the CIM |
+| `ds.to_xml()`, `ds.to_xml_for_profile("EQ")` | RDF/XML as text |
 
-`query()` materialises the dataset into an in-memory RDF graph the first time it
-is called and reuses it afterwards, so the first query costs far more than the
-rest — on a ~150k-element dataset, roughly 1.1 s then ~4 ms. The cache is dropped
-automatically whenever the dataset is mutated, and `drop_sparql_store()` releases
-it explicitly.
-
-Full type stubs with per-method docstrings are in
-[`python/cimoxide/__init__.pyi`](python/cimoxide/__init__.pyi) and
-[`python/cimoxide/types.pyi`](python/cimoxide/types.pyi) (generated `TypedDict` per CIM
-class, for editor autocomplete on the returned dicts).
+The [docstrings](https://github.com/m-mirz/cimoxide/blob/main/cimoxide-py/python/cimoxide/__init__.pyi)
+have the details. `CIMOXIDE_PROFILES` names directories with ENTSO-E's RDFS and SHACL files, to use in
+place of the built-in tables. Converting other formats to CGMES is not in the Python package; the
+[command line](https://github.com/m-mirz/cimoxide#converting-to-cgmes-30) does it.
 
 ## Examples
 
-[`examples/example_counts.py`](examples/example_counts.py) decodes the RealGrid test
-configuration and prints an element count per CIM type:
+In [`examples/`](https://github.com/m-mirz/cimoxide/tree/main/cimoxide-py/examples); each takes the
+files of a model, or uses RealGrid from the repository's submodule:
 
-```bash
-python examples/example_counts.py
-```
-
-[`examples/example_encode.py`](examples/example_encode.py) decodes RealGrid, encodes it
-back to `EQ`/`SSH`/`TP`/`SV` profile files (in a temp directory by default, or the directory
-given as an argument), then re-decodes the output to confirm the round-trip is lossless:
-
-```bash
-python examples/example_encode.py [output-dir]
-```
-
-Both require the `CGMES-Test-Configurations` submodule checked out at the repo root — see
-"Development" below.
-
-## Benchmark
-
-[`examples/benchmark_realgrid.py`](examples/benchmark_realgrid.py) times `decode_files`,
-`write_xml_files`, and `validate_files` against the full RealGrid dataset and reports
-best/mean wall time plus MB/s throughput for each:
-
-```bash
-python examples/benchmark_realgrid.py [iterations]   # default: 3
-```
-
-Also requires the `CGMES-Test-Configurations` submodule.
-
-## Tests
-
-The test suite decodes and validates the CGMES fixture files checked into the parent
-repository's `testdata/` directory:
-
-```bash
-pip install pytest
-pytest tests/
-```
-
-- `tests/test_decode.py` — round-trip decode tests (`decode_file`/`decode_str`/`decode_files`,
-  indexing, iteration).
-- `tests/test_api.py` — dataset API contract tests (`merge`, mutation via
-  `__setitem__`/`__delitem__`, error handling).
-- `tests/test_encode.py` — `to_xml_for_profile`/`write_xml_files` behavior, including
-  `FullModel` header reuse against a real CGMES fixture.
-- `tests/test_validate.py` — `validate_files` behavior (profile filtering, `silence`,
-  `quality`/`common` flags, `Violation` fields).
+- `query.py`: count objects by class, and find lines with SPARQL
+- `edit.py`: change a value, write the profiles and read them again
+- `validate.py`: list the findings by rule
+- `benchmark_realgrid.py`: time reading, writing and validating
 
 ## Development
 
-This package is built from the [`cimoxide`](https://github.com/m-mirz/cimoxide) monorepo,
-where `cimoxide-py` lives alongside the Rust crates it binds (`cimmodel`, `cimvalidation`,
-`cimsparql`). To build it from source:
-
 ```bash
-# for ubuntu
-git clone --recurse-submodules https://github.com/m-mirz/cimoxide.git
-cd cimoxide
-python3 -m venv .venv
-source .venv/bin/activate
-pip3 install maturin
-cd cimoxide-py
-maturin develop --release   # editable install into the active virtualenv
-pip3 install pytest
-pytest tests/
+git clone --recurse-submodules https://github.com/m-mirz/cimoxide
+cd cimoxide && make generate
+python3 -m venv .venv && source .venv/bin/activate
+pip install maturin pytest
+cd cimoxide-py && maturin develop --release && pytest tests/
 ```
-
-See the [repository README](https://github.com/m-mirz/cimoxide#readme) for the full
-project layout, the code generator, and the Rust CLI.
-
-## License
-
-Apache-2.0
