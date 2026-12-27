@@ -2,6 +2,7 @@
 //! CGMES models.
 
 pub mod branches;
+pub mod dc;
 pub mod injections;
 pub mod map;
 pub mod parse;

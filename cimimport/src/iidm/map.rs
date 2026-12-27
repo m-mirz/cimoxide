@@ -13,7 +13,7 @@
 //! - **Networks in a network** make one model.
 //!
 //! [`super::branches`] has lines and transformers, [`super::injections`] what is
-//! at one node.
+//! at one node, [`super::dc`] direct current.
 //!
 //! **mRIDs.** An id that is a UUID is the mRID, and so are the UUIDs that PowSyBl
 //! keeps, of a network read from CGMES, for what IIDM has no element for:
@@ -169,12 +169,7 @@ fn sides(name: &str) -> usize {
 /// What an element that is not converted is about.
 fn kind_of(name: &str) -> &'static str {
     match name {
-        "hvdcLine"
-        | "vscConverterStation"
-        | "lccConverterStation"
-        | "voltageSourceConverter"
-        | "lineCommutatedConverter" => "elements of direct current links",
-        name if name.starts_with("dc") => "elements of direct current links",
+        name if name.starts_with("dc") => "elements of DC grids without a node",
         "ground" => "groundings",
         "overloadManagementSystem" => "overload management systems",
         "area" => "areas of another type than ControlArea",
@@ -1043,6 +1038,7 @@ pub fn convert(file: &File, stem: &str, options: &Options) -> Result<Model, Iidm
     map.nodes();
     map.branches();
     map.injections();
+    map.direct_current();
     map.controls();
 
     let mut codes = &NO_STATE[..];

@@ -19,18 +19,18 @@ use crate::grid::{
 const LEAST_SUSCEPTANCE: f64 = 1e-9;
 
 /// What an element says about its regulation, whatever the version calls it.
-struct Regulation {
-    mode: String,
-    on: bool,
-    target: Option<f64>,
-    deadband: Option<f64>,
-    slope: Option<f64>,
+pub(super) struct Regulation {
+    pub mode: String,
+    pub on: bool,
+    pub target: Option<f64>,
+    pub deadband: Option<f64>,
+    pub slope: Option<f64>,
     /// The terminal it looks at, if another than its own.
-    at: Option<(String, usize)>,
+    pub at: Option<(String, usize)>,
 }
 
 impl Regulation {
-    fn of(e: &Element) -> Self {
+    pub fn of(e: &Element) -> Self {
         let local = e.first_num(&[
             "localTargetV",
             "targetV",
@@ -77,7 +77,7 @@ impl Regulation {
 }
 
 /// The lowest and highest reactive power, and the points of a curve.
-type Range = ([f64; 2], Vec<[f64; 3]>);
+pub(super) type Range = ([f64; 2], Vec<[f64; 3]>);
 
 impl Map<'_> {
     pub(super) fn injections(&mut self) {
@@ -131,7 +131,7 @@ impl Map<'_> {
         value
     }
 
-    fn reactive(&mut self, e: &Element) -> Range {
+    pub(super) fn reactive(&mut self, e: &Element) -> Range {
         if let Some(limits) = e.child("minMaxReactiveLimits") {
             let [low, high] = ["minQ", "maxQ"].map(|name| limits.or(name, 0.0));
             return ([self.limited(low), self.limited(high)], Vec::new());

@@ -179,6 +179,169 @@ fn a_small_network_has_its_values() {
     objects::same("small.xiidm", SMALL.as_bytes());
 }
 
+/// Two substations, each with a bus of 380 kV and what `at` says is at it, and
+/// `rest` beside them.
+fn direct_current(at: [&str; 2], before: &str, rest: &str) -> String {
+    let [a, b] = [("A", at[0]), ("B", at[1])].map(|(s, at)| {
+        format!(
+            r#"<iidm:substation id="S{s}" country="BE">
+    <iidm:voltageLevel id="V{s}" nominalV="380.0" topologyKind="BUS_BREAKER">
+      <iidm:busBreakerTopology><iidm:bus id="B{s}" v="380.0" angle="0.0"/></iidm:busBreakerTopology>
+      {at}
+    </iidm:voltageLevel>
+  </iidm:substation>"#
+        )
+    });
+    format!(
+        r#"<iidm:network xmlns:iidm="http://www.powsybl.org/schema/iidm/1_15" id="dc" caseDate="2026-01-02T03:04:05.000+01:00" forecastDistance="0" sourceFormat="test">
+  {before}{a}{b}{rest}
+</iidm:network>"#
+    )
+}
+
+fn near(e: &Element, attr: &str, value: f64) {
+    let v = num(e, attr);
+    assert!(
+        (v - value).abs() < 1e-9 * value.abs().max(1.0),
+        "{attr} {v} for {value}"
+    );
+}
+
+/// The rules broken by `files`, without those that hold for any small file.
+fn broken(files: Vec<CimDataset>) -> Vec<String> {
+    let known = ["AngleRefTopologicalNode-cardinality", "cscPowerTransformer"];
+    let kept = |rule: &String| !known.iter().any(|k| rule.ends_with(k));
+    violations(files).into_keys().filter(kept).collect()
+}
+
+#[test]
+fn a_dc_link_has_a_converter_at_each_end() {
+    let station = |kind: &str, id: &str, bus: &str, rest: &str| {
+        format!(
+            r#"<iidm:{kind}ConverterStation id="{id}" bus="{bus}" connectableBus="{bus}" {rest}/>"#
+        )
+    };
+    let source = |id, bus, loss, q| {
+        let rest = format!(
+            r#"voltageRegulatorOn="false" lossFactor="{loss}" voltageSetpoint="380.0" reactivePowerSetpoint="{q}""#
+        );
+        station("vsc", id, bus, &rest)
+    };
+    let commutated = |id, bus| station("lcc", id, bus, r#"lossFactor="0.0" powerFactor="0.8""#);
+    let text = direct_current(
+        [
+            &(source("V1", "BA", "1.0", "20.0") + &commutated("L1", "BA")),
+            &(source("V2", "BB", "2.0", "-10.0") + &commutated("L2", "BB")),
+        ],
+        "",
+        r#"<iidm:hvdcLine id="VSC" r="1.0" nominalV="100.0" convertersMode="SIDE_1_RECTIFIER_SIDE_2_INVERTER" activePowerSetpoint="100.0" maxP="200.0" converterStation1="V1" converterStation2="V2"/>
+  <iidm:hvdcLine id="LCC" r="0.5" nominalV="200.0" convertersMode="SIDE_1_INVERTER_SIDE_2_RECTIFIER" activePowerSetpoint="60.0" maxP="200.0" converterStation1="L1" converterStation2="L2"/>"#,
+    );
+    let (_, files, ds) = convert("link.xiidm", text.as_bytes());
+
+    // 99 MW after the losses of the rectifier, so 990 A, 0.9801 MW in the line,
+    // and 2 % of the rest in the inverter.
+    let [v1, v2] = ["V1", "V2"].map(|n| named(&ds, "VsConverter", n));
+    near(v1, "ACDCConverter.targetPpcc", 100.0);
+    near(v1, "ACDCConverter.poleLossP", 1.0);
+    near(v1, "ACDCConverter.idc", 990.0);
+    near(v2, "ACDCConverter.p", -98.0199 * 0.98);
+    near(v2, "ACDCConverter.targetUdc", 99.01);
+    // A station gives reactive power, a converter takes it.
+    near(v1, "VsConverter.targetQpcc", -20.0);
+    near(v2, "VsConverter.targetQpcc", 10.0);
+    let control = |e: &Element, attr: &str| {
+        let value = e.get_ref(attr).unwrap();
+        value.rsplit('.').next().unwrap().to_string()
+    };
+    assert_eq!(control(v1, "VsConverter.pPccControl"), "pPcc");
+    assert_eq!(control(v2, "VsConverter.pPccControl"), "udc");
+
+    // The rectifier is at side 2, and both take reactive power.
+    let [l1, l2] = ["L1", "L2"].map(|n| named(&ds, "CsConverter", n));
+    assert_eq!(control(l1, "CsConverter.operatingMode"), "inverter");
+    assert_eq!(control(l2, "CsConverter.operatingMode"), "rectifier");
+    near(l2, "ACDCConverter.p", 60.0);
+    near(l2, "ACDCConverter.q", 45.0);
+    near(l1, "ACDCConverter.p", -59.955);
+    near(l1, "ACDCConverter.q", 59.955 * 0.75);
+
+    near(
+        named(&ds, "DCLineSegment", "VSC"),
+        "DCLineSegment.resistance",
+        1.0,
+    );
+    assert_eq!(of_type(&ds, "DCConverterUnit").len(), 4);
+    assert_eq!(broken(files), Vec::<String>::new());
+    objects::same("link.xiidm", text.as_bytes());
+}
+
+#[test]
+fn a_dc_grid_keeps_its_nodes_and_controls() {
+    let converter = |id: &str, bus: &str, node: &str, control: &str, droop: &str| {
+        format!(
+            r#"<iidm:voltageSourceConverter id="{id}" dcNode1="{node}" dcConnected1="true" dcNode2="N" dcConnected2="true" idleLoss="1.0" switchingLoss="0.001" resistiveLoss="2.0" {control} voltageRegulatorOn="false" reactivePowerSetpoint="5.0" bus1="{bus}" connectableBus1="{bus}">
+        <iidm:property name="CGMES.baseS" value="250.0"/>
+        <iidm:droopCurve>{droop}</iidm:droopCurve>
+      </iidm:voltageSourceConverter>"#
+        )
+    };
+    let one = r#"<iidm:segment minV="-200.0" maxV="200.0" k="0.4"/>"#;
+    let text = direct_current(
+        [
+            &converter(
+                "C1",
+                "BA",
+                "P1",
+                r#"controlMode="P_PCC_DROOP" targetP="101.0" targetVdc="200.0""#,
+                one,
+            ),
+            &converter(
+                "C2",
+                "BB",
+                "P3",
+                r#"controlMode="V_DC" targetVdc="200.0""#,
+                "",
+            ),
+        ],
+        r#"<iidm:dcNode id="P1" nominalV="200.0"/><iidm:dcNode id="P2" nominalV="200.0"/>
+  <iidm:dcNode id="P3" nominalV="200.0"/><iidm:dcNode id="N" nominalV="200.0"/>
+  <iidm:dcSwitch id="SW" dcNode1="P1" dcNode2="P2" kind="BREAKER" open="false"/>
+  <iidm:dcGround id="GND" dcNode="N" r="0.1" connected="true"/>
+  <iidm:dcLine id="LINE" dcNode1="P2" dcNode2="P3" r="2.0" connected1="true" connected2="true"/>"#,
+        "",
+    );
+    let (model, files, ds) = convert("grid.xiidm", text.as_bytes());
+
+    // 100 MW beyond the idle loss at 200 kV: 500 A, with 0.5 MW for each of
+    // the losses that grow with it.
+    let c1 = named(&ds, "VsConverter", "C1");
+    near(c1, "ACDCConverter.idc", 500.0);
+    near(c1, "ACDCConverter.poleLossP", 2.0);
+    near(c1, "VsConverter.targetQpcc", 5.0);
+    // 0.4 kV/MW, of 200 kV and 250 MVA.
+    near(c1, "VsConverter.droop", 0.5);
+    let control = c1.get_ref("VsConverter.pPccControl").unwrap();
+    assert!(control.ends_with("pPccAndUdcDroop"), "{control}");
+    // The other takes what it leaves.
+    let c2 = named(&ds, "VsConverter", "C2");
+    near(c2, "ACDCConverter.p", -98.0);
+    assert!(
+        model
+            .notes
+            .iter()
+            .any(|n| n.contains("balance their DC grid"))
+    );
+
+    assert_eq!(of_type(&ds, "DCNode").len(), 4);
+    assert_eq!(of_type(&ds, "DCBreaker").len(), 1);
+    near(named(&ds, "DCGround", "GND"), "DCGround.r", 0.1);
+    // The closed breaker makes one node of two.
+    assert_eq!(of_type(&ds, "DCTopologicalNode").len(), 3);
+    assert_eq!(broken(files), Vec::<String>::new());
+    objects::same("grid.xiidm", text.as_bytes());
+}
+
 #[test]
 fn a_file_without_a_grid_is_refused() {
     let none = r#"<iidm:network xmlns:iidm="http://www.powsybl.org/schema/iidm/1_12" id="n"/>"#;
