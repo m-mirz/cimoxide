@@ -482,6 +482,17 @@ fn summary(session: &mut Session, args: &Value) -> Result<String, String> {
     for (t, n) in counts {
         let _ = writeln!(out, "  {n:>7}  {t}");
     }
+    let unknown = ds.unknown_classes();
+    if !unknown.is_empty() {
+        let _ = writeln!(
+            out,
+            "\nOf classes no profile has, which no other tool sees ({}):",
+            unknown.len()
+        );
+        for (t, n) in unknown {
+            let _ = writeln!(out, "  {n:>7}  {t}");
+        }
+    }
     Ok(out)
 }
 

@@ -1,0 +1,279 @@
+//! Rules for the classes of [`cimmodel::phases`]. They have no SHACL, so what
+//! a solver needs of them is checked here: each phase once, a whole impedance
+//! matrix, and parts that add up to what the balanced grid has.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::Fields;
+use crate::Violation;
+use cimmodel::CimDataset;
+
+/// How far the parts may be off the whole, MW and Mvar (1 W), or as a share
+/// of it where that is more: files round each part by itself.
+const TOLERANCE: f64 = 1e-6;
+
+/// A class of parts: the attributes that name its whole and its phase, and
+/// `(whole's, part's)` attributes that add up.
+struct Parts {
+    class: &'static str,
+    whole: &'static str,
+    phase: &'static str,
+    sums: &'static [(&'static str, &'static str)],
+}
+
+const PARTS: &[Parts] = &[
+    Parts {
+        class: "ACLineSegmentPhase",
+        whole: "ACLineSegmentPhase.ACLineSegment",
+        phase: "ACLineSegmentPhase.phase",
+        sums: &[],
+    },
+    Parts {
+        class: "EnergyConsumerPhase",
+        whole: "EnergyConsumerPhase.EnergyConsumer",
+        phase: "EnergyConsumerPhase.phase",
+        sums: &[
+            ("EnergyConsumer.p", "EnergyConsumerPhase.p"),
+            ("EnergyConsumer.q", "EnergyConsumerPhase.q"),
+        ],
+    },
+    Parts {
+        class: "LinearShuntCompensatorPhase",
+        whole: "ShuntCompensatorPhase.ShuntCompensator",
+        phase: "ShuntCompensatorPhase.phase",
+        sums: &[],
+    },
+    Parts {
+        class: "PowerElectronicsConnectionPhase",
+        whole: "PowerElectronicsConnectionPhase.PowerElectronicsConnection",
+        phase: "PowerElectronicsConnectionPhase.phase",
+        sums: &[
+            (
+                "PowerElectronicsConnection.p",
+                "PowerElectronicsConnectionPhase.p",
+            ),
+            (
+                "PowerElectronicsConnection.q",
+                "PowerElectronicsConnectionPhase.q",
+            ),
+        ],
+    },
+    Parts {
+        class: "SwitchPhase",
+        whole: "SwitchPhase.Switch",
+        phase: "SwitchPhase.phaseSide1",
+        sums: &[],
+    },
+];
+
+/// The rules of the file by itself.
+pub fn validate(dataset: &CimDataset) -> Vec<Violation> {
+    let mut v = Vec::new();
+    for parts in PARTS {
+        check_each_phase_once(dataset, parts, &mut v);
+    }
+    check_matrices(dataset, &mut v);
+    check_line_phases(dataset, &mut v);
+    v
+}
+
+/// The rules that read the EQ and SSH files too.
+pub fn validate_across(dataset: &CimDataset) -> Vec<Violation> {
+    let mut v = Vec::new();
+    for parts in PARTS {
+        check_sums(dataset, parts, &mut v);
+    }
+    v
+}
+
+fn violation(rule: &str, object: &str, class: &str, property: &str, message: String) -> Violation {
+    Violation {
+        object_id: object.into(),
+        rule_id: format!("ph:{rule}"),
+        name: format!("PH:{rule}"),
+        class: class.into(),
+        property: property.into(),
+        message,
+        severity: "sh:Violation".into(),
+        description: String::new(),
+    }
+}
+
+fn of_class<'a>(
+    dataset: &'a CimDataset,
+    class: &'static str,
+) -> impl Iterator<Item = Fields<'a>> + 'a {
+    dataset
+        .by_type
+        .get(class)
+        .into_iter()
+        .flatten()
+        .filter_map(move |mrid| Fields::get(dataset, mrid, class))
+}
+
+/// The parts of `class` by the whole they name.
+fn by_whole<'a>(
+    dataset: &'a CimDataset,
+    class: &'static str,
+    whole: &str,
+) -> BTreeMap<&'a str, Vec<Fields<'a>>> {
+    let mut out: BTreeMap<&str, Vec<Fields>> = BTreeMap::new();
+    for part in of_class(dataset, class) {
+        if let Some(whole) = part.reference(whole) {
+            out.entry(whole).or_default().push(part);
+        }
+    }
+    out
+}
+
+fn check_each_phase_once(dataset: &CimDataset, parts: &Parts, v: &mut Vec<Violation>) {
+    for part in of_class(dataset, parts.class) {
+        for key in [parts.whole, parts.phase] {
+            if part.reference(key).is_none() {
+                v.push(violation(
+                    &format!("{key}-required"),
+                    part.id(),
+                    parts.class,
+                    key,
+                    "Missing required association or attribute.".into(),
+                ));
+            }
+        }
+    }
+    for (whole, of_it) in by_whole(dataset, parts.class, parts.whole) {
+        let mut seen = BTreeSet::new();
+        for part in of_it {
+            if let Some(phase) = part.enumeration(parts.phase)
+                && !seen.insert(phase)
+            {
+                v.push(violation(
+                    &format!("{}-unique", parts.phase),
+                    part.id(),
+                    parts.class,
+                    parts.phase,
+                    format!("Another part of {whole} has the phase {phase} too."),
+                ));
+            }
+        }
+    }
+}
+
+/// Every element of a matrix's lower triangle, once: a missing one is not the
+/// same as zero, and a solver could not tell.
+fn check_matrices(dataset: &CimDataset, v: &mut Vec<Violation>) {
+    let elements = by_whole(
+        dataset,
+        "PhaseImpedanceData",
+        "PhaseImpedanceData.PhaseImpedance",
+    );
+    for matrix in of_class(dataset, "PerLengthPhaseImpedance") {
+        let mut fail = |message: String| {
+            v.push(violation(
+                "PerLengthPhaseImpedance-complete",
+                matrix.id(),
+                "PerLengthPhaseImpedance",
+                "PhaseImpedanceData.PhaseImpedance",
+                message,
+            ));
+        };
+        let Some(n) = matrix
+            .i64("PerLengthPhaseImpedance.conductorCount")
+            .filter(|n| (1..=16).contains(n))
+        else {
+            fail("PerLengthPhaseImpedance.conductorCount is missing or no number of wires.".into());
+            continue;
+        };
+        let mut missing: BTreeSet<(i64, i64)> = (1..=n)
+            .flat_map(|row| (1..=row).map(move |column| (row, column)))
+            .collect();
+        for e in elements.get(matrix.id()).into_iter().flatten() {
+            let at = (
+                e.i64("PhaseImpedanceData.row"),
+                e.i64("PhaseImpedanceData.column"),
+            );
+            let (Some(row), Some(column)) = at else {
+                fail(format!("Its element {} has no row or column.", e.id()));
+                continue;
+            };
+            if !missing.remove(&(row, column)) {
+                fail(format!(
+                    "Its element {} at row {row}, column {column} is there twice, or outside the \
+                     lower triangle of {n} rows.",
+                    e.id()
+                ));
+            }
+        }
+        if let Some((row, column)) = missing.first() {
+            fail(format!(
+                "{} of its elements missing, the first at row {row}, column {column}.",
+                missing.len()
+            ));
+        }
+    }
+}
+
+/// A line's wires are the rows of its matrix, each once.
+fn check_line_phases(dataset: &CimDataset, v: &mut Vec<Violation>) {
+    let wires = by_whole(
+        dataset,
+        "ACLineSegmentPhase",
+        "ACLineSegmentPhase.ACLineSegment",
+    );
+    for (line, wires) in wires {
+        let count = dataset
+            .entries
+            .get(line)
+            .and_then(|l| Fields::of(l).reference("ACLineSegment.PerLengthImpedance"))
+            .and_then(|z| Fields::get(dataset, z, "PerLengthPhaseImpedance"))
+            .and_then(|z| z.i64("PerLengthPhaseImpedance.conductorCount"));
+        let Some(n) = count else {
+            continue;
+        };
+        let mut numbers: Vec<Option<i64>> = wires
+            .iter()
+            .map(|w| w.i64("ACLineSegmentPhase.sequenceNumber"))
+            .collect();
+        numbers.sort_unstable();
+        if !numbers.iter().copied().eq((1..=n).map(Some)) {
+            v.push(violation(
+                "ACLineSegmentPhase.sequenceNumber-matrix",
+                line,
+                "ACLineSegment",
+                "ACLineSegmentPhase.sequenceNumber",
+                format!("The line's phases are not numbered 1 to {n}, as the rows of its matrix."),
+            ));
+        }
+    }
+}
+
+fn check_sums(dataset: &CimDataset, parts: &Parts, v: &mut Vec<Violation>) {
+    if parts.sums.is_empty() {
+        return;
+    }
+    for (whole, of_it) in by_whole(dataset, parts.class, parts.whole) {
+        let Some(element) = dataset.entries.get(whole) else {
+            continue;
+        };
+        for (total, share) in parts.sums {
+            // An absent value is not zero: nothing to compare then.
+            let Some(total_value) = Fields::of(element).f64(total) else {
+                continue;
+            };
+            let shares: Option<Vec<f64>> = of_it.iter().map(|p| p.f64(share)).collect();
+            let Some(shares) = shares else {
+                continue;
+            };
+            let sum: f64 = shares.iter().sum();
+            let size = shares.iter().fold(1.0, |m: f64, s| m.max(s.abs()));
+            if (sum - total_value).abs() > TOLERANCE * size {
+                v.push(violation(
+                    &format!("{share}-sum"),
+                    whole,
+                    element.type_name(),
+                    total,
+                    format!("Its phases add up to {sum}, not to its own {total_value}."),
+                ));
+            }
+        }
+    }
+}

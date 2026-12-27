@@ -12,6 +12,7 @@ pub mod convert;
 pub mod convert_nc;
 pub mod decode;
 pub mod difference;
+pub mod phases;
 pub mod registry;
 pub mod schema_source;
 

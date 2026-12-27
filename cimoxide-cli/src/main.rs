@@ -396,9 +396,35 @@ fn write_zip(path: &std::path::Path, files: &[(String, String)]) -> Result<(), S
     Ok(())
 }
 
+/// Say which objects are of classes no class table knows, and what became of
+/// them: nothing else would.
+fn warn_unknown<'a>(datasets: impl IntoIterator<Item = &'a cimmodel::CimDataset>, fate: &str) {
+    let mut unknown: std::collections::BTreeMap<&str, usize> = Default::default();
+    for ds in datasets {
+        for (class, n) in ds.unknown_classes() {
+            *unknown.entry(class).or_default() += n;
+        }
+    }
+    if unknown.is_empty() {
+        return;
+    }
+    let mut named: Vec<&str> = unknown.keys().copied().take(3).collect();
+    if unknown.len() > named.len() {
+        named.push("…");
+    }
+    eprintln!(
+        "warning: {} object(s) of {} class(es) no profile has {fate}: {} \
+         (`cimox import` lists them)",
+        unknown.values().sum::<usize>(),
+        unknown.len(),
+        named.join(", ")
+    );
+}
+
 fn cmd_to_json(xml_files: &[PathBuf], out: Option<&std::path::Path>) {
     let paths: Vec<&std::path::Path> = xml_files.iter().map(PathBuf::as_path).collect();
     let ds = or_die(decode_files(&paths).map(merged), "error decoding XML");
+    warn_unknown([&ds], "left out of the JSON");
     let json = cimmodel::convert::dataset_to_json(&ds);
     let text = or_die(
         serde_json::to_string_pretty(&json),
@@ -524,6 +550,7 @@ fn cmd_import(args: &[String]) {
         .map(|(t, v)| (t.clone(), v.len()))
         .collect();
     type_counts.sort_by(|a, b| a.0.cmp(&b.0));
+    let unknown = combined.unknown_classes();
 
     if output_json {
         let files_json: Vec<serde_json::Value> = per_file
@@ -534,15 +561,15 @@ fn cmd_import(args: &[String]) {
             .iter()
             .map(|(t, n)| (t.clone(), serde_json::Value::from(*n)))
             .collect();
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&serde_json::json!({
-                "total": total,
-                "files": files_json,
-                "type_counts": type_map,
-            }))
-            .unwrap()
-        );
+        let mut summary = serde_json::json!({
+            "total": total,
+            "files": files_json,
+            "type_counts": type_map,
+        });
+        if !unknown.is_empty() {
+            summary["unknown_classes"] = serde_json::json!(unknown);
+        }
+        println!("{}", serde_json::to_string_pretty(&summary).unwrap());
     } else {
         println!(
             "Total elements: {} (from {} file(s))\n",
@@ -555,6 +582,12 @@ fn cmd_import(args: &[String]) {
         if !type_counts.is_empty() {
             println!("\nBy type:");
             for (t, n) in &type_counts {
+                println!("  {:<50} {}", t, n);
+            }
+        }
+        if !unknown.is_empty() {
+            println!("\nOf classes no profile has, not counted above:");
+            for (t, n) in &unknown {
                 println!("  {:<50} {}", t, n);
             }
         }
@@ -650,6 +683,7 @@ fn cmd_validate(args: &[String]) {
     // Decode each file separately (in parallel) to enable per-profile pre-merge validation.
     let paths: Vec<&std::path::Path> = input_files.iter().map(PathBuf::as_path).collect();
     let datasets = or_die(decode_files(&paths), "error decoding input");
+    warn_unknown(&datasets, "not validated");
 
     let solved_override = if force_solved {
         Some(true)

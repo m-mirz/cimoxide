@@ -109,7 +109,8 @@ file-name order wins; `cimlsp` hover and `cimmcp describe_class` show it); both
 - An object of a class no table knows (reference data's SKOS/PROV/DCAT) goes to
   `CimDataset::foreign`, keyed by its full IRI (`_:label` for an `rdf:nodeID`), with a
   `base::foreign_class` whose `qualified` name is the class IRI. Apart from `entries`, so
-  validation, SPARQL and CIM lookups never see one; only the encoder and `foreign()` in
+  validation, SPARQL and CIM lookups never see one (`CimDataset::unknown_classes` counts them,
+  for a program to say so); only the encoder and `foreign()` in
   cimoxide-py do.
 - What the decoded value loses of how it was written is kept per dataset for the encoder:
   `field_forms` by (class, key) — a field's namespace where not its declaration's (the DCAT
@@ -117,6 +118,11 @@ file-name order wins; `cimlsp` hover and `cimmcp describe_class` show it); both
   reference was cut from; `type_ns` — an element's namespace where not its class's;
   `prefixes` — the documents' prefix bindings. JSON carries none of them.
 - `schema_source.rs` — generated vs. RDFS-loaded class tables
+- `phases.rs` — standard CIM classes for unbalanced grids that no CGMES profile has
+  (`EnergyConsumerPhase`, `PerLengthPhaseImpedance`, …), written in Rust and added by the
+  registry to either CGMES table. Their profile code is `PH`, in a file of its own that adds to
+  EQ and SSH; units are CGMES's. Rules in `cimvalidation/src/sparql/phases.rs`. A class goes
+  here only if an importer fills it and a program reads it.
 
 Performance invariants:
 - Field keys are `&'static str`: declared attributes use the class table's key, others go

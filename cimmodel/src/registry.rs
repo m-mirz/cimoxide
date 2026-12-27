@@ -1,7 +1,8 @@
 //! The class registry the decoder resolves elements against.
 //!
 //! Built from the families' schemas — the generated ones, or tables read
-//! from RDFS at runtime (see [`crate::schema_source`]).
+//! from RDFS at runtime (see [`crate::schema_source`]) — and, for CGMES, the
+//! classes of [`crate::phases`].
 
 use std::sync::OnceLock;
 
@@ -16,7 +17,10 @@ pub fn type_registry() -> &'static TypeRegistry {
         // tell the families apart, and CGMES is the historical default.
         reg.add_family(
             "cgmes",
-            crate::schema_source::resolve("cgmes", &crate::cgmes_classes::SCHEMA),
+            crate::phases::extend(crate::schema_source::resolve(
+                "cgmes",
+                &crate::cgmes_classes::SCHEMA,
+            )),
             true,
         );
         reg.add_family(

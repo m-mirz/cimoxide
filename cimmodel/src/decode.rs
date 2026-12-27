@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use quick_xml::Reader;
@@ -130,6 +131,17 @@ impl CimDataset {
                     .iter()
                     .any(|ds| ds.is_cgmes_2_4())
             })
+    }
+
+    /// The classes no class table knows, by IRI, and how many objects of each
+    /// were read ([`CimDataset::foreign`]). JSON, one profile's XML and
+    /// validation leave them out, which a program should say.
+    pub fn unknown_classes(&self) -> BTreeMap<&'static str, usize> {
+        let mut out = BTreeMap::new();
+        for e in self.foreign.values() {
+            *out.entry(e.type_name()).or_default() += 1;
+        }
+        out
     }
 
     /// Decode an RDF/XML string into a CimDataset, using the provided type registry.

@@ -9,6 +9,7 @@ pub mod equipment_boundary;
 pub mod equipment_not_solved_mas;
 pub mod nc;
 pub mod operation;
+pub mod phases;
 pub mod prof10;
 pub mod quality;
 pub mod shortcircuit;
@@ -41,6 +42,9 @@ pub fn validate_profile_local(dataset: &CimDataset, profile: &str, cfg: &Config)
         }
         "SV" => {
             violations.extend(state_variables::validate(dataset));
+        }
+        cimmodel::phases::CODE => {
+            violations.extend(phases::validate(dataset));
         }
         "DL" => {
             violations.extend(diagram_layout::validate(dataset));
@@ -100,6 +104,7 @@ pub fn across_groups(cfg: &Config) -> Vec<fn(&CimDataset) -> Vec<Violation>> {
         ("SV", state_variables::validate_across),
         ("DY", dynamics::validate_across),
         ("OP", operation::validate_across),
+        (cimmodel::phases::CODE, phases::validate_across),
     ];
     let has = |p: &str| cfg.profiles.is_empty() || cfg.profiles.iter().any(|x| x == p);
     ACROSS
