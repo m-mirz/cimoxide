@@ -422,7 +422,7 @@ test("a pandapower network is converted, and a JSON file that is none is told of
   const dir = path.join(data, "networks");
   fs.mkdirSync(dir);
   const from = path.join(dir, "net.json");
-  fs.copyFileSync(path.join(__dirname, "../../../../cimimport/tests/data/elements.json"), from);
+  fs.copyFileSync(path.join(__dirname, "../../../../crates/cimimport/tests/data/elements.json"), from);
   const said = await answering(() => undefined, () => commands.executeCommand("cimoxide.convert", Uri.file(from)));
   assert.match(said.join(), /^Converted net\.json from pandapower: \d files in networks.net, \d+ notes?\.$/);
   assert.ok(fs.existsSync(path.join(dir, "net", "net_EQ.xml")));

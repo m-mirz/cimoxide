@@ -179,7 +179,7 @@ echo
 # --- 5. table and binary size ----------------------------------------------
 
 echo "=== 5. table and binary size ==="
-for f in cimvalidation/src/nc_shapes.rs cimvalidation/src/nc_profiles.rs cimvalidation/src/cgmes_shapes.rs; do
+for f in crates/cimvalidation/src/nc_shapes.rs crates/cimvalidation/src/nc_profiles.rs crates/cimvalidation/src/cgmes_shapes.rs; do
 	if [ -f "$f" ]; then
 		printf '  %-34s %s bytes\n' "$f" "$(stat -c '%s' "$f")"
 	fi

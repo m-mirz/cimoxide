@@ -22,7 +22,7 @@ jobs:
       - name: Check formatting
         run: |
           cargo fmt --all --check
-          cargo fmt --manifest-path cimoxide-py/Cargo.toml --check
+          cargo fmt --manifest-path crates/cimoxide-py/Cargo.toml --check
 
   build:
     runs-on: ubuntu-latest

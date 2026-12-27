@@ -8,7 +8,7 @@ dependencies = [
     "triplets[polars,oxigraph,validation]==0.2.0",
     "pandas!=2.3.3",
     "pytest",
-    # cimoxide-py, built from this checkout: maturin develop -m cimoxide-py/Cargo.toml
+    # cimoxide-py, built from this checkout: maturin develop -m crates/cimoxide-py/Cargo.toml
 ]
 
 [tool.pytest.ini_options]

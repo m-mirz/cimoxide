@@ -5,7 +5,7 @@ SHACL_GLOB := CGMES-AP/CGMES/SHACL/*.ttl
 all: generate build test
 
 generate:
-	mkdir -p cimmodel/src/generated cimvalidation/src cimoxide-py/python/cimoxide
+	mkdir -p crates/cimmodel/src/generated crates/cimvalidation/src crates/cimoxide-py/python/cimoxide
 	cargo run -p cimoxide-gen
 
 build:
@@ -15,12 +15,12 @@ test:
 	cargo test --workspace
 
 python-dev:
-	cd cimoxide-py && maturin develop --release
+	cd crates/cimoxide-py && maturin develop --release
 
 python-build:
-	cd cimoxide-py && maturin build --release
+	cd crates/cimoxide-py && maturin build --release
 
 clean:
 	cargo clean
-	rm -rf cimmodel/src/generated
-	rm -f cimvalidation/src/cgmes_shapes.rs cimvalidation/src/cgmes_profiles.rs cimvalidation/src/nc_shapes.rs cimvalidation/src/nc_profiles.rs
+	rm -rf crates/cimmodel/src/generated
+	rm -f crates/cimvalidation/src/cgmes_shapes.rs crates/cimvalidation/src/cgmes_profiles.rs crates/cimvalidation/src/nc_shapes.rs crates/cimvalidation/src/nc_profiles.rs

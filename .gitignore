@@ -1,11 +1,11 @@
 target
 
-cimmodel/src/generated/
-cimvalidation/src/nc_shapes.rs
-cimvalidation/src/cgmes_shapes.rs
-cimvalidation/src/cgmes_profiles.rs
-cimvalidation/src/nc_profiles.rs
-cimoxide-py/python/cimoxide/types.pyi
+crates/cimmodel/src/generated/
+crates/cimvalidation/src/nc_shapes.rs
+crates/cimvalidation/src/cgmes_shapes.rs
+crates/cimvalidation/src/cgmes_profiles.rs
+crates/cimvalidation/src/nc_profiles.rs
+crates/cimoxide-py/python/cimoxide/types.pyi
 
 __pycache__
 *.so

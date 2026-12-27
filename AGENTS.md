@@ -21,7 +21,7 @@ cargo test                                # all crates
 cargo test -p cimoxide-gen --test codegen cimmodel_codegen_stable   # one test
 cargo bench -p cimoxide-model
 cargo run -p cimoxide-gen                 # regenerate cimmodel and cimvalidation
-cargo fmt --all && cargo fmt --manifest-path cimoxide-py/Cargo.toml   # CI checks both
+cargo fmt --all && cargo fmt --manifest-path crates/cimoxide-py/Cargo.toml   # CI checks both
 ```
 
 Formatting is rustfmt's defaults, no `rustfmt.toml`; the generated modules are declared
@@ -37,24 +37,24 @@ Data flow: RDFS/SHACL → `cimgen` → `cimmodel` (class tables) + `cimvalidatio
 
 | Directory / `use` | crates.io package | Role |
 |---|---|---|
-| `cimgen/` | `cimoxide-gen` (binary `cimgen`) | code generator |
-| `cimschema/` | `cimoxide-schema` | RDFS and SHACL parser, shared by `cimgen` and the runtime loaders |
-| `cimmodel/` | `cimoxide-model` | class tables, decoder, RDF/XML and JSON conversion |
-| `cimvalidation/` | `cimoxide-validation` | shape-table interpreter plus hand-written rules |
-| `cimsparql/` | `cimoxide-sparql` | SPARQL 1.1 over an in-memory oxigraph store |
-| `cimimport/` | `cimoxide-import` | other grid formats, and CGMES 2.4.15, into CGMES 3.0 |
-| `cimview/` | `cimoxide-view` | a model set's grid, diagrams and tree as JSON, and text edits across its files |
-| `cimoxide/` | `cimoxide` | facade re-exporting the libraries |
-| `cimoxide-cli/` | `cimoxide-cli` (binary `cimox`) | CLI |
-| `cimoxide-lsp/` | `cimoxide-lsp` (binary `cimlsp`) | language server; VS Code extension in `editors/vscode/` |
-| `cimoxide-mcp/` | `cimoxide-mcp` (binary `cimmcp`) | MCP server for chat clients; bundled by the extension |
-| `cimoxide-py/` | — | PyO3 bindings, outside the workspace |
+| `crates/cimgen/` | `cimoxide-gen` (binary `cimgen`) | code generator |
+| `crates/cimschema/` | `cimoxide-schema` | RDFS and SHACL parser, shared by `cimgen` and the runtime loaders |
+| `crates/cimmodel/` | `cimoxide-model` | class tables, decoder, RDF/XML and JSON conversion |
+| `crates/cimvalidation/` | `cimoxide-validation` | shape-table interpreter plus hand-written rules |
+| `crates/cimsparql/` | `cimoxide-sparql` | SPARQL 1.1 over an in-memory oxigraph store |
+| `crates/cimimport/` | `cimoxide-import` | other grid formats, and CGMES 2.4.15, into CGMES 3.0 |
+| `crates/cimview/` | `cimoxide-view` | a model set's grid, diagrams and tree as JSON, and text edits across its files |
+| `crates/cimoxide/` | `cimoxide` | facade re-exporting the libraries |
+| `crates/cimoxide-cli/` | `cimoxide-cli` (binary `cimox`) | CLI |
+| `crates/cimoxide-lsp/` | `cimoxide-lsp` (binary `cimlsp`) | language server; VS Code extension in `editors/vscode/` |
+| `crates/cimoxide-mcp/` | `cimoxide-mcp` (binary `cimmcp`) | MCP server for chat clients; bundled by the extension |
+| `crates/cimoxide-py/` | — | PyO3 bindings, outside the workspace |
 
 `cargo -p` takes the package name. **Each module's header comment says what it does and why:** read it
 first, and keep it right. Below is only what spans modules, or goes wrong without anyone noticing.
 
-Generated, not to be edited by hand: `cimmodel/src/generated/` and
-`cimvalidation/src/{cgmes_shapes,cgmes_profiles,nc_shapes,nc_profiles}.rs`.
+Generated, not to be edited by hand: `crates/cimmodel/src/generated/` and
+`crates/cimvalidation/src/{cgmes_shapes,cgmes_profiles,nc_shapes,nc_profiles}.rs`.
 
 ### `cimmodel`
 
@@ -82,7 +82,7 @@ Generated, not to be edited by hand: `cimmodel/src/generated/` and
 
 CGMES and NC share 164 class names and both use the prefix `cim`, so **only the namespace tells them
 apart** (`http://iec.ch/TC57/CIM100#` and `https://cim.ucaiug.io/ns#`). `Family` in
-`cimschema/src/family.rs` holds what differs.
+`crates/cimschema/src/family.rs` holds what differs.
 
 - NC class names and `by_type` keys carry an `nc:` prefix.
 - Import the two into **separate** `CimSpecification`s: they bind the same prefixes differently.
@@ -91,7 +91,7 @@ apart** (`http://iec.ch/TC57/CIM100#` and `https://cim.ucaiug.io/ns#`). `Family`
   from ENTSO-E's files (`CIMOXIDE_PROFILES`). A file's family and role come from what it declares,
   never from its name or directory.
 - `cimschema`'s `postprocess` is mandatory for both ways. The class tables have two code paths, which
-  `cimmodel/tests/dynamic_schema.rs` holds together.
+  `crates/cimmodel/tests/dynamic_schema.rs` holds together.
 
 ### Shape tables (`cimvalidation`)
 
@@ -116,7 +116,7 @@ in the files' headers; without a header, nothing runs. To preserve:
   Small fixtures do not split: compare `cimox`'s output on real data. On wasm32-unknown-unknown
   `std::thread` compiles and panics; `cimoxide-model` and `cimoxide-validation` must run there.
 
-### Hand-written rules (`cimvalidation/src/sparql/`)
+### Hand-written rules (`crates/cimvalidation/src/sparql/`)
 
 ENTSO-E's `sh:sparql` rules in Rust, read through `sparql::Fields`, whose key is the declaring class
 (`Equipment.inService` on a Breaker). `sparql_shapes` runs the queries as written, and
@@ -178,8 +178,8 @@ the session.
 
 ## Codegen stability tests
 
-`cimgen/tests/codegen.rs` hashes the generated output. After an intentional change of the generator or
-a schema:
+`crates/cimgen/tests/codegen.rs` hashes the generated output. After an intentional change of the
+generator or a schema:
 
 1. Run the tests; the failure message shows the new hash
 2. Update the `assert_eq!` hashes
@@ -189,7 +189,7 @@ a schema:
 ## Releasing
 
 The version lives once in the root `Cargo.toml` (`[workspace.package]`, `[workspace.dependencies]`),
-and by hand in `cimoxide-py/` (`Cargo.toml`, `pyproject.toml`) and `editors/vscode/package.json`,
+and by hand in `crates/cimoxide-py/` (`Cargo.toml`, `pyproject.toml`) and `editors/vscode/package.json`,
 whose workflow fails when they differ. Pushing a `v*` tag publishes the binaries, the crates, the
 Python packages and the extension. A stalled run of `crates-io.yml` can be run again as it is:
 `scripts/publish-workspace.sh` skips what is out already.

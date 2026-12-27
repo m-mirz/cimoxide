@@ -9,10 +9,10 @@ ENTSO-E's own files.
 |---|---|---|
 | on the command line, `cimox` | `cargo install cimoxide-cli` | [below](#command-line) |
 | in VS Code | [Marketplace](https://marketplace.visualstudio.com/items?itemName=m-mirz.cimoxide) | [README](editors/vscode/README.md) |
-| from Python | `pip install cimoxide` | [README](cimoxide-py/README.md) |
+| from Python | `pip install cimoxide` | [README](crates/cimoxide-py/README.md) |
 | from Rust | `cargo add cimoxide` | [below](#rust) |
-| in an LLM chat, `cimmcp` (MCP) | `uvx --from cimoxide-mcp cimmcp` (Linux x86_64) | [README](cimoxide-mcp/README.md) |
-| in another editor, `cimlsp` (LSP) | `cargo install cimoxide-lsp` | [options](cimoxide-lsp/src/main.rs) |
+| in an LLM chat, `cimmcp` (MCP) | `uvx --from cimoxide-mcp cimmcp` (Linux x86_64) | [README](crates/cimoxide-mcp/README.md) |
+| in another editor, `cimlsp` (LSP) | `cargo install cimoxide-lsp` | [options](crates/cimoxide-lsp/src/main.rs) |
 
 Each [release](https://github.com/m-mirz/cimoxide/releases) has `cimox` as a binary for Linux and
 Windows; on macOS, install it with `cargo`.

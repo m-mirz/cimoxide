@@ -326,7 +326,7 @@ def cimoxide_set(grp):
 def cimoxide_rules():
     """Local names of every rule cimoxide can report: the generated shape tables'
     rule ids and the hand-written SPARQL rules' literals."""
-    src = CIMOXIDE_ROOT / "cimvalidation" / "src"
+    src = CIMOXIDE_ROOT / "crates" / "cimvalidation" / "src"
     pattern = re.compile(r'"[A-Za-z0-9]+:([A-Za-z0-9_.]+-[A-Za-z0-9_.-]+)"')
     return frozenset(m for path in src.rglob("*.rs") for m in pattern.findall(path.read_text()))
 
