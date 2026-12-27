@@ -3,6 +3,7 @@
 //! balanced network. Its values are checked, and variants of it. `data/faults.json`,
 //! written the same way, has short-circuit data, positions and FACTS devices, and
 //! `data/direct_current.json` a DC link and DC grids.
+//! They are without the types and the empty columns that `to_json` writes too.
 
 mod objects;
 
