@@ -52,7 +52,7 @@ fn an_unknown_profile_iri_is_ignored() {
     assert_eq!(cfg.profiles, ["TP"]);
 }
 
-/// Every code the generated index can report is one validation dispatches on
+/// Every code the index can report is one validation dispatches on
 /// or `FH`, the file header, whose rules run for every file anyway.
 #[test]
 fn the_index_covers_the_cgmes_profiles() {
@@ -60,7 +60,7 @@ fn the_index_covers_the_cgmes_profiles() {
     assert_eq!(
         codes,
         [
-            "DL", "DY", "EQ", "EQBD", "FH", "GL", "OP", "SC", "SSH", "SV", "TP"
+            "DL", "DY", "EQ", "EQBD", "FH", "GL", "OP", "PH", "SC", "SSH", "SV", "TP"
         ]
     );
     assert!(iris.iter().all(|(_, code)| codes.contains(code)));

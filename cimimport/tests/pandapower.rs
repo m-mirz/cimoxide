@@ -148,7 +148,7 @@ fn every_element_has_its_values() {
     );
     near(shunt, "ShuntCompensator.sections", 2.0);
 
-    // What differs by phase is there as a whole, and by phase in the source data.
+    // What differs by phase is there as a whole; its phases have a test of their own.
     near(
         named(&ds, "EnergyConsumer", "Asymmetric load 0"),
         "EnergyConsumer.p",
@@ -162,7 +162,6 @@ fn every_element_has_its_values() {
         let fields = &record(table).fields;
         fields.iter().find(|(n, _)| n == name).unwrap().1.clone()
     };
-    assert_eq!(field("asymmetric_load", "p_b_mw"), Value::Number(0.2));
     // A cost is that of the generator it names.
     assert_eq!(field("poly_cost", "cp1_eur_per_mw"), Value::Number(12.0));
     let machine = named(&ds, "SynchronousMachine", "Gen 0").mrid();
@@ -517,4 +516,131 @@ fn converters_without_results_have_what_their_grid_leaves() {
     }
     let told = |text: &str| model.notes.iter().any(|n| n.contains(text));
     assert!(told("balance their DC grid"), "{:?}", model.notes);
+}
+
+/// The parts of what became of a load or generator, by the class's name: phase, MW, Mvar.
+fn parts(ds: &CimDataset, whole: &Element) -> Vec<(String, f64, f64)> {
+    let of = whole.type_name();
+    let class = format!("{of}Phase");
+    let mut found: Vec<_> = of_type(ds, &class)
+        .into_iter()
+        .filter(|e| e.get_ref(&format!("{class}.{of}")) == Some(whole.mrid()))
+        .map(|e| {
+            let phase = e.get_ref(&format!("{class}.phase")).unwrap();
+            let num = |a: &str| e.get_f64(&format!("{class}.{a}")).unwrap();
+            (phase.replace("SinglePhaseKind.", ""), num("p"), num("q"))
+        })
+        .collect();
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    found
+}
+
+/// The files with parts by phase.
+fn with_parts(files: &[CimDataset]) -> Vec<&CimDataset> {
+    let part = |t: &String| t.ends_with("ConsumerPhase") || t.ends_with("ConnectionPhase");
+    files
+        .iter()
+        .filter(|f| f.by_type.keys().any(part))
+        .collect()
+}
+
+#[test]
+fn what_differs_by_phase_has_its_phases_in_a_file_of_their_own() {
+    let (model, files, ds) = convert(ELEMENTS);
+    let load = named(&ds, "EnergyConsumer", "Asymmetric load 0");
+    let a = |phase: &str, p, q| (phase.to_string(), p, q);
+    let given = [a("A", 0.1, 0.03), a("B", 0.2, 0.05), a("C", 0.15, 0.02)];
+    assert_eq!(parts(&ds, load), given);
+    let connection = "EnergyConsumer.phaseConnection";
+    assert_eq!(
+        load.get_ref(connection),
+        Some("PhaseShuntConnectionKind.Yn")
+    );
+
+    let ph = with_parts(&files);
+    assert_eq!(ph.len(), 1);
+    let (ph, eq) = (ph[0], &files[0]);
+    assert_eq!(ph.by_type["EnergyConsumerPhase"].len(), 3);
+    assert!(eq.by_type.keys().all(|t| !t.ends_with("Phase")));
+    assert!(
+        model
+            .notes
+            .iter()
+            .any(|n| n.starts_with("1 load(s) and generator(s) that differ"))
+    );
+    // The PH has all of it, and the source data no second copy.
+    assert!(
+        model
+            .source
+            .records
+            .iter()
+            .all(|r| r.table != "asymmetric_load")
+    );
+}
+
+/// [`ELEMENTS`] with its load by phase as `row`, in `table`.
+fn by_phase(table: &str, row: &str) -> String {
+    let mut net: serde_json::Value = serde_json::from_str(ELEMENTS).unwrap();
+    let tables = net["_object"].as_object_mut().unwrap();
+    let mut of = tables.remove("asymmetric_load").unwrap();
+    let mut inner: serde_json::Value =
+        serde_json::from_str(of["_object"].as_str().unwrap()).unwrap();
+    inner["data"] = serde_json::from_str(&format!("[{row}]")).unwrap();
+    of["_object"] = inner.to_string().into();
+    tables.remove("res_asymmetric_load");
+    tables.insert(table.into(), of);
+    net.to_string()
+}
+
+#[test]
+fn a_phase_without_power_has_no_part_and_scaling_is_in_the_others() {
+    let text = by_phase(
+        "asymmetric_load",
+        r#"[3,0.1,0.02,0,0,0,0,0.5,true,"delta"]"#,
+    );
+    let (_, _, ds) = convert(&text);
+    let load = named(&ds, "EnergyConsumer", "Asymmetric load 0");
+    assert_eq!(parts(&ds, load), [("A".to_string(), 0.05, 0.01)]);
+    let connection = load.get_ref("EnergyConsumer.phaseConnection");
+    assert_eq!(connection, Some("PhaseShuntConnectionKind.D"));
+}
+
+#[test]
+fn a_generator_by_phase_is_a_converter() {
+    let text = by_phase("asymmetric_sgen", r#"[3,0.1,0.02,0,0,0.3,0,1,true,"wye"]"#);
+    let (model, _, ds) = convert(&text);
+    let of = named(&ds, "PowerElectronicsConnection", "Asymmetric sgen 0");
+    near(of, "PowerElectronicsConnection.p", -0.4);
+    let given = [("A".to_string(), -0.1, -0.02), ("C".to_string(), -0.3, 0.0)];
+    assert_eq!(parts(&ds, of), given);
+    assert!(
+        model
+            .notes
+            .iter()
+            .any(|n| n.contains("written as photovoltaic"))
+    );
+}
+
+#[test]
+fn equal_phases_need_no_parts() {
+    for table in ["asymmetric_load", "asymmetric_sgen"] {
+        let text = by_phase(table, r#"[3,0.1,0.02,0.1,0.02,0.1,0.02,1,true,"wye"]"#);
+        let (_, files, _) = convert(&text);
+        assert!(with_parts(&files).is_empty(), "{table}");
+    }
+}
+
+/// CGMES has no load that gives, and an `EquivalentInjection` no phases.
+#[test]
+fn a_load_by_phase_that_gives_keeps_its_phases_in_the_source_data() {
+    let text = by_phase("asymmetric_load", r#"[3,-0.1,0,0,0,0,0,1,true,"wye"]"#);
+    let (model, files, _) = convert(&text);
+    assert!(with_parts(&files).is_empty());
+    let kept = model
+        .source
+        .records
+        .iter()
+        .find(|r| r.table == "asymmetric_load");
+    let fields = &kept.unwrap().fields;
+    assert!(fields.contains(&("p_a_mw".to_string(), Value::Number(-0.1))));
 }

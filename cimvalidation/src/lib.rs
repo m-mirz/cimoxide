@@ -2,6 +2,7 @@ pub mod violation;
 pub use violation::Violation;
 
 pub mod detect;
+pub mod phases;
 pub mod sparql;
 pub use detect::{detect_config, detect_nc_profiles};
 
@@ -202,11 +203,18 @@ pub fn validate_crossprofile_shacl(dataset: &cimmodel::CimDataset, cfg: &Config)
 pub fn cgmes_profile_index() -> ProfileIndex {
     static R: std::sync::OnceLock<ProfileIndex> = std::sync::OnceLock::new();
     *R.get_or_init(|| {
-        shape_source::resolve_profiles(
+        let (iris, codes) = shape_source::resolve_profiles(
             "cgmes",
             cgmes_profiles::PROFILE_IRIS,
             cgmes_profiles::PROFILES,
-        )
+        );
+        // Beside CGMES's own: the file of `cimmodel::phases`.
+        let mut iris = iris.to_vec();
+        iris.push((cimmodel::phases::PROFILE, cimmodel::phases::CODE));
+        let mut codes = codes.to_vec();
+        codes.push(cimmodel::phases::CODE);
+        codes.sort_unstable();
+        (Vec::leak(iris), Vec::leak(codes))
     })
 }
 

@@ -20,7 +20,7 @@ cimox convert --to xml <input.json> [--profile EQ,SSH] [--out <output.xml|dir/>]
 # 35, and .rawx, with the sequence data of a .seq and the dynamic data of a .dyr named too, or
 # beside it by the same name), PowerFactory files (.dgs), PowSyBl networks (.xiidm, .jiidm) and
 # pandapower networks (.json, as its to_json writes them) to CGMES 3.0: <stem>_EQ.xml, _SSH, _TP,
-# and _SV, _SC, _GL, _DL and _DY where the file has their data, into --out (default .), or one
+# and _SV, _SC, _GL, _DL, _DY and _PH where the file has their data, into --out (default .), or one
 # <stem>.zip; the notes go to stderr.
 # What CGMES has no place for (a MATPOWER case's costs, the series part of a
 # PSS/E FACTS device, a PowerFactory machine's droop) goes beside them to <stem>.source.json, by the
@@ -134,7 +134,7 @@ see [`cimoxide-mcp/README.md`](cimoxide-mcp/README.md).
 | `cimoxide` | Facade re-exporting `cimmodel` (as `model`), `cimvalidation`, `cimimport` (as `import`) and `cimsparql` |
 | `cimoxide-cli` | The command-line tool, `cimox` |
 | `cimview` | A model set's grid and tree, with findings, as JSON for whatever draws them |
-| `cimimport` | Other grid formats into CGMES 3.0 (EQ, SSH, TP, SV, SC where the file has short-circuit data, GL from DGS, IIDM and pandapower, DL from DGS, and DY from a `.dyr`): MATPOWER `.m` cases, UCTE-DEF `.uct` files, PSS/E `.raw` and `.rawx` files with their `.seq` and `.dyr`, PowerFactory `.dgs` files, PowSyBl IIDM `.xiidm` and `.jiidm` files, pandapower `.json` networks and CGMES 2.4.15 model sets; gives the files, or with `cimimport::read` the objects |
+| `cimimport` | Other grid formats into CGMES 3.0 (EQ, SSH, TP, SV, SC where the file has short-circuit data, GL from DGS, IIDM and pandapower, DL from DGS, DY from a `.dyr`, and PH, a file of our own with CIM classes for loads and generators by phase, from pandapower and DGS): MATPOWER `.m` cases, UCTE-DEF `.uct` files, PSS/E `.raw` and `.rawx` files with their `.seq` and `.dyr`, PowerFactory `.dgs` files, PowSyBl IIDM `.xiidm` and `.jiidm` files, pandapower `.json` networks and CGMES 2.4.15 model sets; gives the files, or with `cimimport::read` the objects |
 | `cimoxide-lsp` | `cimlsp`, the language server; its VS Code extension is `editors/vscode/` |
 | `cimoxide-mcp` | `cimmcp`, the MCP server for chat clients |
 | `cimoxide-py` | Python bindings (PyO3, built with `maturin`, outside the Cargo workspace) |

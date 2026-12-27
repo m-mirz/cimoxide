@@ -500,3 +500,85 @@ fn a_static_generator_refers_to_its_unit() {
     let unit = connection.get_ref("PowerElectronicsConnection.PowerElectronicsUnit");
     assert_eq!(ds.entries[unit.unwrap()].type_name(), "BatteryUnit");
 }
+
+/// The phases, MW and Mvar of the parts in the PH.
+fn parts(ds: &CimDataset, whole: &str) -> Vec<(String, f64, f64)> {
+    let class = format!("{whole}Phase");
+    let mut found: Vec<_> = ds
+        .entries
+        .values()
+        .filter(|e| e.type_name() == class)
+        .map(|e| {
+            let phase = e.get_ref(&format!("{class}.phase")).unwrap();
+            let num = |a: &str| e.get_f64(&format!("{class}.{a}")).unwrap();
+            (phase.replace("SinglePhaseKind.", ""), num("p"), num("q"))
+        })
+        .collect();
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    found
+}
+
+/// [`GRID`] whose cubicle `C11`, of the load `D2`, connects `phases`.
+fn at_phases(phases: &str) -> String {
+    GRID.replace(
+        "obj_bus(i);obj_id(p)\n",
+        "obj_bus(i);obj_id(p);cPhInfo(a:8)\n",
+    )
+    .replace("46;C11;12;0;39", &format!("46;C11;12;0;39;{phases}"))
+}
+
+#[test]
+fn a_load_at_one_phase_has_its_power_there() {
+    for phases in ["b", "bN"] {
+        let (model, ds) = convert(&at_phases(phases));
+        assert_eq!(parts(&ds, "EnergyConsumer"), [("B".to_string(), 3.0, 1.0)]);
+        let load = named(&ds, "EnergyConsumer", "D2");
+        assert_eq!(load.get_f64("EnergyConsumer.p"), Some(3.0));
+        assert!(
+            !model
+                .notes
+                .iter()
+                .any(|n| n.contains("one or two phases only"))
+        );
+    }
+    // Between two phases, or from two to the neutral: the file's code is not read.
+    let (model, ds) = convert(&at_phases("ab"));
+    assert!(parts(&ds, "EnergyConsumer").is_empty());
+    assert!(
+        model
+            .notes
+            .iter()
+            .any(|n| n.contains("one or two phases only"))
+    );
+}
+
+#[test]
+fn a_static_generator_at_one_phase_gives_there() {
+    let text = battery()
+        .replace(
+            "obj_bus(i);obj_id(p)\n",
+            "obj_bus(i);obj_id(p);cPhInfo(a:8)\n",
+        )
+        .replace("29;C10;10;0;48", "29;C10;10;0;48;cN");
+    let (_, ds) = convert(&text);
+    let given = [("C".to_string(), -4.0, -1.0)];
+    assert_eq!(parts(&ds, "PowerElectronicsConnection"), given);
+}
+
+#[test]
+fn a_load_with_a_power_of_its_own_at_each_phase() {
+    let text = GRID
+        .replace("scale0(r);outserv(i)\n33;", "scale0(r);outserv(i);i_sym(i);plinir(r);qlinir(r);plinis(r);qlinis(r);plinit(r);qlinit(r)\n33;")
+        .replace("39;D2;4;;DEF;3;1;0;0;0;1;1", "39;D2;4;;DEF;9;9;0;0;0;0,5;0;1;4;1;2;0;0;0");
+    let (model, ds) = convert(&text);
+    let given = [("A".to_string(), 2.0, 0.5), ("B".to_string(), 1.0, 0.0)];
+    assert_eq!(parts(&ds, "EnergyConsumer"), given);
+    let load = named(&ds, "EnergyConsumer", "D2");
+    assert_eq!(
+        load.get_f64("EnergyConsumer.p"),
+        Some(3.0),
+        "the sum of its phases"
+    );
+    assert_eq!(load.get_ref("EnergyConsumer.phaseConnection"), None);
+    assert!(model.notes.iter().any(|n| n.contains("star or delta")));
+}

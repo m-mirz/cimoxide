@@ -7,11 +7,11 @@
 //! flow's results, and one that balances the grid an active one: the SV has
 //! those where the file has them (`m:P:bus1`), and none otherwise.
 
-use super::map::{End, Map};
+use super::map::{BALANCED, End, Map};
 use super::parse::Object;
 use crate::grid::{
-    Machine, UNLIMITED, band, capability_curve, injection_values, load, load_response,
-    machine_values, positive, shunt_sections, terminal,
+    BY_PHASE, Machine, UNLIMITED, band, capability_curve, injection_values, load, load_response,
+    machine_values, parts_by_phase, positive, shunt_sections, terminal,
 };
 use crate::psse::{motor, parse::InductionMachine};
 
@@ -91,6 +91,19 @@ fn source(o: &Object) -> Source {
         .iter()
         .find(|(_, words)| words.iter().any(|w| category.contains(w)));
     found.map_or(Source::Unknown, |(source, _)| *source)
+}
+
+/// What a load that is not symmetric takes at each phase, where the file says.
+fn load_phases(o: &Object, mode: &str, scale: f64) -> Option<[(f64, f64); 3]> {
+    let there = |f: &str| o.num(&format!("plini{f}")).is_some();
+    if !o.is("i_sym") || !["r", "s", "t"].into_iter().all(there) {
+        return None;
+    }
+    Some(["r", "s", "t"].map(|f| {
+        let columns = ["plini", "qlini", "slini", "coslini"].map(|c| format!("{c}{f}"));
+        let (p, q) = power(o, mode, columns.each_ref().map(String::as_str));
+        (p * scale, q * scale)
+    }))
 }
 
 impl Map<'_> {
@@ -412,6 +425,7 @@ impl Map<'_> {
             b.num(&id, "PowerElectronicsConnection.maxQ", most);
             b.num(&id, "PowerElectronicsConnection.p", -p);
             b.num(&id, "PowerElectronicsConnection.q", -q);
+            self.at_one_phase(i, &id, end, (-p, -q));
             if on && reference {
                 self.references.push(self.root[end.point]);
             }
@@ -704,6 +718,38 @@ impl Map<'_> {
         (id, t)
     }
 
+    /// Writes what `i`, which became `id`, takes at each phase. `false` where it is
+    /// nothing with phases.
+    fn by_phase(
+        &mut self,
+        i: usize,
+        id: &str,
+        parts: [(f64, f64); 3],
+        connection: Option<&str>,
+    ) -> bool {
+        let (key, name) = (self.keys[i].clone(), self.name(i));
+        let done = parts_by_phase(&mut self.b, &key, &name, id, parts, connection);
+        if done {
+            self.note(BY_PHASE);
+            self.by_phase = true;
+        }
+        done
+    }
+
+    /// Writes the power that `i`, which became `id`, takes at the only phase its
+    /// cubicle connects, where it is one.
+    fn at_one_phase(&mut self, i: usize, id: &str, end: End, taken: (f64, f64)) {
+        let Some(phase) = self.phase_at(end.cubicle) else {
+            return;
+        };
+        let mut parts = [(0.0, 0.0); 3];
+        parts[phase] = taken;
+        // From one phase, a load can only go to the neutral or the earth.
+        if !self.by_phase(i, id, parts, Some("Yn")) {
+            self.lose(end.cubicle, BALANCED);
+        }
+    }
+
     /// The load `i`, with the generation in the columns `generation`.
     fn load(&mut self, i: usize, generation: Option<[&str; 4]>) {
         let Some([end]) = self.sides::<1>(i, "load(s)") else {
@@ -714,8 +760,33 @@ impl Map<'_> {
         let mode = o.text("mode_inp").unwrap_or("DEF");
         let (p, q) = power(o, mode, ["plini", "qlini", "slini", "coslini"]);
         let scale = o.num("scale0").unwrap_or(1.0);
-        let (p, q) = (p * scale, q * scale);
+        let (mut p, mut q) = (p * scale, q * scale);
+        let parts = load_phases(o, mode, scale);
+        if let Some(parts) = parts {
+            (p, q) = (
+                parts.iter().map(|s| s.0).sum(),
+                parts.iter().map(|s| s.1).sum(),
+            );
+        } else if o.is("i_sym") {
+            self.lose(
+                i,
+                "load(s) that differ by phase, without the power of each: written as balanced with \
+                 their whole power",
+            );
+        }
         let (id, t) = self.simple_load(i, None, end, (p, q), on);
+        if let Some(parts) = parts {
+            let text = if self.by_phase(i, &id, parts, None) {
+                "load(s) by phase written without their connection, star or delta, whose code is \
+                 not read"
+            } else {
+                "load(s) that differ by phase and have a negative power, written as an \
+                 EquivalentInjection, balanced with their whole power"
+            };
+            self.lose(i, text);
+        } else {
+            self.at_one_phase(i, &id, end, (p, q));
+        }
         if let Some(typed) = self.refer(i, "typ_id", "TypLod") {
             self.response(typed, &id, p < 0.0 || q < 0.0);
         }
@@ -723,6 +794,9 @@ impl Map<'_> {
         self.flow(i, &t, on, 1.0, Some((p, q)));
         if let Some((p, q)) = made.filter(|made| *made != (0.0, 0.0)) {
             let (_, t) = self.simple_load(i, Some("generation"), end, (-p, -q), on);
+            if self.phase_at(end.cubicle).is_some() {
+                self.lose(end.cubicle, BALANCED);
+            }
             let flow = if on { (t, -p, -q) } else { (t, 0.0, 0.0) };
             self.sv.flow.push(flow);
         }

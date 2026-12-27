@@ -19,7 +19,7 @@ pub mod state_variables;
 pub mod state_variables_solved_mas;
 pub mod topology_not_solved_mas;
 
-use crate::{Config, Violation};
+use crate::{Config, Violation, phases};
 use cimmodel::CimDataset;
 
 /// Per-profile SPARQL checks that only need data from a single profile's file.
@@ -41,6 +41,9 @@ pub fn validate_profile_local(dataset: &CimDataset, profile: &str, cfg: &Config)
         }
         "SV" => {
             violations.extend(state_variables::validate(dataset));
+        }
+        cimmodel::phases::CODE => {
+            violations.extend(phases::validate(dataset));
         }
         "DL" => {
             violations.extend(diagram_layout::validate(dataset));
@@ -100,6 +103,7 @@ pub fn across_groups(cfg: &Config) -> Vec<fn(&CimDataset) -> Vec<Violation>> {
         ("SV", state_variables::validate_across),
         ("DY", dynamics::validate_across),
         ("OP", operation::validate_across),
+        (cimmodel::phases::CODE, phases::validate_across),
     ];
     let has = |p: &str| cfg.profiles.is_empty() || cfg.profiles.iter().any(|x| x == p);
     ACROSS

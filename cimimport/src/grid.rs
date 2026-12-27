@@ -950,6 +950,50 @@ pub fn load(b: &mut Builder, key: &str, name: &str, vl: &str, p: f64, q: f64) ->
     id
 }
 
+/// The note on what [`parts_by_phase`] wrote.
+pub const BY_PHASE: &str = "load(s) and generator(s) that differ by phase: their phases are in the PH, and a program \
+     that does not read it has them balanced, with their whole power";
+
+/// The parts of the load or converter `id` at phases A, B and C, MW and Mvar it
+/// takes there, for the PH ([`cimmodel::phases`]). `connection` is how a load
+/// connects the phases (`Yn`, `D`), where the file says. A phase without power is
+/// left out. `false`, and nothing done, for equipment the CIM has no phases of.
+pub fn parts_by_phase(
+    b: &mut Builder,
+    key: &str,
+    name: &str,
+    id: &str,
+    parts: [(f64, f64); 3],
+    connection: Option<&str>,
+) -> bool {
+    let whole = match b.class_of(id) {
+        "EnergyConsumer" => "EnergyConsumer",
+        "PowerElectronicsConnection" => "PowerElectronicsConnection",
+        _ => return false,
+    };
+    let class = format!("{whole}Phase");
+    for (phase, (p, q)) in ["A", "B", "C"].into_iter().zip(parts) {
+        if (p, q) == (0.0, 0.0) {
+            continue;
+        }
+        let part = b.add(
+            &class,
+            &format!("{key}:phase {phase}"),
+            &format!("{name} {phase}"),
+        );
+        b.link(&part, &format!("{class}.{whole}"), id);
+        let phase = format!("SinglePhaseKind.{phase}");
+        b.value(&part, &format!("{class}.phase"), &phase);
+        b.num(&part, &format!("{class}.p"), p);
+        b.num(&part, &format!("{class}.q"), q);
+    }
+    if let Some(connection) = connection.filter(|_| whole == "EnergyConsumer") {
+        let kind = format!("PhaseShuntConnectionKind.{connection}");
+        b.value(id, "EnergyConsumer.phaseConnection", &kind);
+    }
+    true
+}
+
 /// How a load follows its voltage: the shares of constant power, current and
 /// impedance in its P and in its Q.
 pub fn load_response(b: &mut Builder, key: &str, p: [f64; 3], q: [f64; 3]) -> String {
