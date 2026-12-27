@@ -24,6 +24,7 @@ use std::collections::HashMap;
 
 use super::parse::{self, PsseError, Record};
 use crate::build::Builder;
+use crate::grid::zero_sequence;
 use crate::source::{Fields, Report, SourceRecord};
 
 /// A zero sequence reactance, per unit, from which on a machine is not earthed.
@@ -566,32 +567,19 @@ fn lines(
         let record = record.at([&place.id]);
         let ohm = place.kv * place.kv / base_mva;
         let id = &place.id;
-        match place.class {
-            "ACLineSegment" => {
-                let [mut g0, mut b0] = [0.0, l.b];
-                if l.ends[0] == l.ends[1] {
-                    g0 += 2.0 * l.ends[0][0];
-                    b0 += 2.0 * l.ends[0][1];
-                } else {
-                    uneven.push(record);
-                }
-                b.set_num(id, "ACLineSegment.r0", l.r * ohm);
-                b.set_num(id, "ACLineSegment.x0", l.x * ohm);
-                b.set_num(id, "ACLineSegment.g0ch", g0 / ohm);
-                b.set_num(id, "ACLineSegment.b0ch", b0 / ohm);
-            }
-            "SeriesCompensator" => {
-                b.set_num(id, "SeriesCompensator.r0", l.r * ohm);
-                b.set_num(id, "SeriesCompensator.x0", l.x * ohm);
-            }
-            "EquivalentBranch" => {
-                for end in ["12", "21"] {
-                    b.set_num(id, &format!("EquivalentBranch.zeroR{end}"), l.r * ohm);
-                    b.set_num(id, &format!("EquivalentBranch.zeroX{end}"), l.x * ohm);
-                }
-            }
-            // Between two base voltages.
-            _ => without.push(record),
+        let [mut g0, mut b0] = [0.0, l.b];
+        let even = l.ends[0] == l.ends[1];
+        if even {
+            g0 += 2.0 * l.ends[0][0];
+            b0 += 2.0 * l.ends[0][1];
+        }
+        let line = b.class_of(id) == "ACLineSegment";
+        let y = Some([g0 / ohm, b0 / ohm]);
+        // Between two base voltages it is a transformer.
+        if !zero_sequence(b, id, [l.r * ohm, l.x * ohm], y) {
+            without.push(record);
+        } else if line && !even {
+            uneven.push(record);
         }
     }
     report.lose(

@@ -8,6 +8,8 @@
 //! CGMES tables as they are set, so a misspelt one fails at once instead of
 //! being written as an unknown element.
 
+use std::collections::HashMap;
+
 use cimmodel::base::{ClassDef, TypeRegistry};
 use cimmodel::registry::type_registry;
 use cimmodel::{CimDataset, Element, FieldValue};
@@ -64,7 +66,18 @@ pub struct Finished {
 pub struct Builder {
     pub ds: CimDataset,
     seed: String,
+    /// The mRIDs that objects have from the source, by their keys.
+    called: HashMap<String, String>,
     reg: &'static TypeRegistry,
+}
+
+/// Whether `text` is a UUID with its hyphens.
+pub(crate) fn is_uuid(text: &str) -> bool {
+    text.len() == 36
+        && text.bytes().enumerate().all(|(i, c)| match i {
+            8 | 13 | 18 | 23 => c == b'-',
+            _ => c.is_ascii_hexdigit(),
+        })
 }
 
 /// A v5 UUID of `name` in [`UUID_NAMESPACE`], RFC 4122 section 4.3.
@@ -95,13 +108,43 @@ impl Builder {
         Self {
             ds: CimDataset::new(),
             seed: seed.to_string(),
+            called: HashMap::new(),
             reg: type_registry(),
         }
     }
 
-    /// The dataset key (`_` and the mRID) of the object `key` names.
+    /// The dataset key (`_` and the mRID) of the object `key` names. A key that
+    /// is a UUID is the mRID, and one that goes on after a UUID with a colon is
+    /// told by it alone, whatever the model is called: the source then has a
+    /// lasting identifier, and what is made for its object has one too.
     pub fn id(&self, key: &str) -> String {
+        if let Some(mrid) = self.called.get(key) {
+            return format!("_{mrid}");
+        }
+        if key.get(..36).is_some_and(is_uuid) {
+            match key.as_bytes().get(36) {
+                None => return format!("_{key}"),
+                Some(b':') => return format!("_{}", uuid_v5(key)),
+                Some(_) => {}
+            }
+        }
         format!("_{}", uuid_v5(&format!("{}/{key}", self.seed)))
+    }
+
+    /// Gives the object that `key` will name the mRID `mrid`, which the source has
+    /// for it and no other.
+    pub fn call(&mut self, key: &str, mrid: &str) {
+        self.called.insert(key.to_string(), mrid.to_string());
+    }
+
+    /// Whether [`call`](Self::call) gave what `key` names an mRID.
+    pub fn is_called(&self, key: &str) -> bool {
+        self.called.contains_key(key)
+    }
+
+    /// The class of the object `id`.
+    pub fn class_of(&self, id: &str) -> &str {
+        self.ds.entries[id].type_name()
     }
 
     fn class(&self, name: &str) -> &'static ClassDef {
@@ -230,7 +273,8 @@ impl Builder {
         self.value(id, attr, value);
     }
 
-    fn clear(&mut self, id: &str, attr: &str) {
+    /// Takes away what the attribute has.
+    pub fn clear(&mut self, id: &str, attr: &str) {
         let Some(element) = self.ds.entries.get_mut(id) else {
             return;
         };
@@ -345,6 +389,18 @@ mod tests {
         assert_eq!(a.len(), 36);
         assert_eq!(&a[14..15], "5");
         assert!(matches!(&a[19..20], "8" | "9" | "a" | "b"));
+    }
+
+    #[test]
+    fn a_uuid_as_a_key_is_the_mrid() {
+        let uuid = "3a3b27be-b18b-4385-b557-6735d733baf0";
+        let (mut a, b) = (Builder::new("a"), Builder::new("b"));
+        assert_eq!(a.id(uuid), format!("_{uuid}"));
+        let terminal = format!("{uuid}:t1");
+        assert_eq!(a.id(&terminal), b.id(&terminal));
+        assert_ne!(a.id(&format!("{uuid}x")), b.id(&format!("{uuid}x")));
+        a.call(&terminal, "18993b11-2966-4bce-bab9-d86103f83b53");
+        assert_eq!(a.id(&terminal), "_18993b11-2966-4bce-bab9-d86103f83b53");
     }
 
     #[test]

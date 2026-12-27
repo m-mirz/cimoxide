@@ -1,6 +1,7 @@
 //! Importers from other power-grid formats into CGMES 3.0: MATPOWER cases
 //! ([`matpower`]), UCTE-DEF files ([`ucte()`]), PSS/E power flow data ([`psse()`])
-//! and PowerFactory's DGS files ([`dgs()`]), and from CGMES 2.4.15 ([`cgmes24()`]).
+//! PowerFactory's DGS files ([`dgs()`]) and PowSyBl's IIDM ([`iidm()`]), and from CGMES
+//! 2.4.15 ([`cgmes24()`]).
 //!
 //! A conversion takes a file's contents and gives the model's files as text,
 //! EQ, SSH, TP and, where the source has them, SV, SC, GL, DL and DY, with what it
@@ -35,6 +36,7 @@ pub mod cgmes24;
 pub mod dc;
 pub mod dgs;
 pub mod grid;
+pub mod iidm;
 pub mod matpower;
 pub mod psse;
 pub mod source;
@@ -42,6 +44,7 @@ pub mod ucte;
 
 pub use cgmes24::Cgmes24Error;
 pub use dgs::DgsError;
+pub use iidm::IidmError;
 pub use matpower::MatpowerError;
 pub use psse::PsseError;
 pub use source::{SourceData, SourceRecord};
@@ -170,6 +173,16 @@ pub fn dgs(file_name: &str, bytes: &[u8], options: &Options) -> Result<Converted
         .map_err(|e| DgsError::Unsupported(format!("writing the model: {e}")))
 }
 
+/// Converts the IIDM file `bytes`, PowSyBl's network model as XML, read from the
+/// file `file_name`, whose stem names the model's files.
+pub fn iidm(file_name: &str, bytes: &[u8], options: &Options) -> Result<Converted, IidmError> {
+    let file = iidm::parse::parse(bytes)?;
+    let model = iidm::map::convert(&file, stem(file_name), options)?;
+    model
+        .write()
+        .map_err(|e| IidmError::Unsupported(format!("writing the model: {e}")))
+}
+
 /// Converts a CGMES 2.4.15 model set, `(file name, RDF/XML)` each, to CGMES
 /// 3.0. A set, not a file: a limit's value goes from the EQ file to the SSH
 /// file, and a boundary node's data comes from two. Files keep their names;
@@ -193,6 +206,8 @@ pub enum Format {
     Psse,
     /// A PowerFactory DGS file, `.dgs`.
     Dgs,
+    /// A PowSyBl network, `.xiidm`, `.iidm` or `.jiidm`.
+    Iidm,
 }
 
 impl Format {
@@ -207,6 +222,11 @@ impl Format {
             Some(Self::Psse)
         } else if name.ends_with(".dgs") {
             Some(Self::Dgs)
+        } else if [".xiidm", ".iidm", ".jiidm"]
+            .iter()
+            .any(|e| name.ends_with(e))
+        {
+            Some(Self::Iidm)
         } else {
             None
         }
@@ -219,6 +239,7 @@ impl Format {
             Self::Ucte => "UCTE-DEF",
             Self::Psse => "PSS/E",
             Self::Dgs => "PowerFactory DGS",
+            Self::Iidm => "IIDM",
         }
     }
 }
@@ -241,6 +262,7 @@ pub enum ConvertError {
     Ucte(UcteError),
     Psse(PsseError),
     Dgs(DgsError),
+    Iidm(IidmError),
 }
 
 impl std::fmt::Display for ConvertError {
@@ -248,8 +270,8 @@ impl std::fmt::Display for ConvertError {
         match self {
             ConvertError::Unknown(name) => write!(
                 f,
-                "{name} is no MATPOWER case (.m), UCTE-DEF file (.uct), PSS/E file (.raw) or \
-                 PowerFactory file (.dgs)"
+                "{name} is no MATPOWER case (.m), UCTE-DEF file (.uct), PSS/E file (.raw), \
+                 PowerFactory file (.dgs) or IIDM file (.xiidm, .jiidm)"
             ),
             ConvertError::Added(added, to) => write!(
                 f,
@@ -268,6 +290,7 @@ impl std::fmt::Display for ConvertError {
             ConvertError::Ucte(e) => write!(f, "{e}"),
             ConvertError::Psse(e) => write!(f, "{e}"),
             ConvertError::Dgs(e) => write!(f, "{e}"),
+            ConvertError::Iidm(e) => write!(f, "{e}"),
         }
     }
 }
@@ -289,6 +312,7 @@ pub fn convert(
         Some(Format::Ucte) => ucte(file_name, bytes, options).map_err(ConvertError::Ucte),
         Some(Format::Psse) => psse(file_name, bytes, options).map_err(ConvertError::Psse),
         Some(Format::Dgs) => dgs(file_name, bytes, options).map_err(ConvertError::Dgs),
+        Some(Format::Iidm) => iidm(file_name, bytes, options).map_err(ConvertError::Iidm),
         None => Err(ConvertError::Unknown(file_name.to_string())),
     }
 }
@@ -309,6 +333,9 @@ pub fn read(file_name: &str, bytes: &[u8], options: &Options) -> Result<Model, C
         Some(Format::Dgs) => dgs::parse::parse(bytes)
             .and_then(|file| dgs::map::convert(&file, stem, options))
             .map_err(ConvertError::Dgs),
+        Some(Format::Iidm) => iidm::parse::parse(bytes)
+            .and_then(|file| iidm::map::convert(&file, stem, options))
+            .map_err(ConvertError::Iidm),
         None => Err(ConvertError::Unknown(file_name.to_string())),
     }
 }

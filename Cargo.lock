@@ -151,6 +151,8 @@ version = "0.9.0"
 dependencies = [
  "cimoxide-model",
  "cimoxide-validation",
+ "quick-xml",
+ "serde",
  "serde_json",
  "sha1",
 ]

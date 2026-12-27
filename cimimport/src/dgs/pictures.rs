@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::map::{End, Map};
 use crate::build::Builder;
+use crate::grid::locations;
 
 /// Half the length of a busbar's symbol of size 1.
 const HALF_BUSBAR: f64 = 13.125;
@@ -129,22 +130,7 @@ impl Map<'_> {
         if all.is_empty() {
             return false;
         }
-        let b = &mut self.b;
-        let system = b.add("CoordinateSystem", "wgs84", "WGS 84");
-        let urn = "urn:ogc:def:crs:EPSG::4326";
-        b.text(&system, "CoordinateSystem.crsUrn", urn);
-        for (id, points) in all {
-            let location = b.add("Location", &format!("location:{id}"), "");
-            b.link(&location, "Location.CoordinateSystem", &system);
-            b.link(&location, "Location.PowerSystemResources", &id);
-            for (k, [x, y]) in points.into_iter().enumerate() {
-                let point = b.add("PositionPoint", &format!("location:{id}:{}", k + 1), "");
-                b.link(&point, "PositionPoint.Location", &location);
-                b.int(&point, "PositionPoint.sequenceNumber", k as i64 + 1);
-                b.num(&point, "PositionPoint.xPosition", x);
-                b.num(&point, "PositionPoint.yPosition", y);
-            }
-        }
+        locations(&mut self.b, all);
         true
     }
 
