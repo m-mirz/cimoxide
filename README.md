@@ -14,7 +14,8 @@ ENTSO-E's own files.
 | in an LLM chat, `cimmcp` (MCP) | `uvx --from cimoxide-mcp cimmcp` (Linux x86_64) | [README](cimoxide-mcp/README.md) |
 | in another editor, `cimlsp` (LSP) | `cargo install cimoxide-lsp` | [options](cimoxide-lsp/src/main.rs) |
 
-Binaries are attached to each [release](https://github.com/m-mirz/cimoxide/releases).
+Each [release](https://github.com/m-mirz/cimoxide/releases) has `cimox` as a binary for Linux and
+Windows; on macOS, install it with `cargo`.
 
 ## Command line
 
