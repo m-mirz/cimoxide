@@ -121,7 +121,7 @@ file-name order wins; `cimlsp` hover and `cimmcp describe_class` show it); both
 - `phases.rs` — standard CIM classes for unbalanced grids that no CGMES profile has
   (`EnergyConsumerPhase`, `PerLengthPhaseImpedance`, …), written in Rust and added by the
   registry to either CGMES table. Their profile code is `PH`, in a file of its own that adds to
-  EQ and SSH; units are CGMES's. Rules in `cimvalidation/src/sparql/phases.rs`. A class goes
+  EQ and SSH; units are CGMES's. Rules in `cimvalidation/src/phases.rs`. A class goes
   here only if an importer fills it and a program reads it.
 
 Performance invariants:

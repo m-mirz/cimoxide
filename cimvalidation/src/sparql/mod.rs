@@ -9,7 +9,6 @@ pub mod equipment_boundary;
 pub mod equipment_not_solved_mas;
 pub mod nc;
 pub mod operation;
-pub mod phases;
 pub mod prof10;
 pub mod quality;
 pub mod shortcircuit;
@@ -20,7 +19,7 @@ pub mod state_variables;
 pub mod state_variables_solved_mas;
 pub mod topology_not_solved_mas;
 
-use crate::{Config, Violation};
+use crate::{Config, Violation, phases};
 use cimmodel::CimDataset;
 
 /// Per-profile SPARQL checks that only need data from a single profile's file.

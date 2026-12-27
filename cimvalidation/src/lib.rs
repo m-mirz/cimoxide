@@ -2,12 +2,11 @@ pub mod violation;
 pub use violation::Violation;
 
 pub mod detect;
+pub mod phases;
 pub mod sparql;
 pub use detect::{detect_config, detect_nc_profiles};
 
 use std::collections::HashSet;
-
-use cimmodel::phases;
 
 #[derive(Debug, Default, Clone)]
 pub struct Config {
@@ -211,9 +210,9 @@ pub fn cgmes_profile_index() -> ProfileIndex {
         );
         // Beside CGMES's own: the file of `cimmodel::phases`.
         let mut iris = iris.to_vec();
-        iris.push((phases::PROFILE, phases::CODE));
+        iris.push((cimmodel::phases::PROFILE, cimmodel::phases::CODE));
         let mut codes = codes.to_vec();
-        codes.push(phases::CODE);
+        codes.push(cimmodel::phases::CODE);
         codes.sort_unstable();
         (Vec::leak(iris), Vec::leak(codes))
     })

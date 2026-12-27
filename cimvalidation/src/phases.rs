@@ -1,11 +1,12 @@
-//! Rules for the classes of [`cimmodel::phases`]. They have no SHACL, so what
-//! a solver needs of them is checked here: each phase once, a whole impedance
-//! matrix, and parts that add up to what the balanced grid has.
+//! Rules for the classes of [`cimmodel::phases`]. They are our own: no profile
+//! has these classes, so there is no SHACL or SPARQL for them. Checked is what a
+//! solver needs: each phase once, a whole impedance matrix, and parts that add up
+//! to what the balanced grid has.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::Fields;
 use crate::Violation;
+use crate::sparql::Fields;
 use cimmodel::CimDataset;
 
 /// How far the parts may be off the whole, MW and Mvar (1 W), or as a share
