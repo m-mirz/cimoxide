@@ -48,7 +48,7 @@
       },
       {
         "command": "cimoxide.convert",
-        "title": "Convert to CGMES",
+        "title": "Convert to CGMES 3.0",
         "category": "cimoxide"
       },
       {
@@ -193,7 +193,7 @@
       "explorer/context": [
         {
           "command": "cimoxide.convert",
-          "when": "resourceScheme == file && resourceExtname =~ /^\\.(m|uct|raw|rawx|seq|dyr|dgs)$/i",
+          "when": "resourceScheme == file && resourceExtname =~ /^\\.(m|uct|raw|rawx|seq|dyr|dgs|xml)$/i",
           "group": "cimoxide@0"
         },
         {

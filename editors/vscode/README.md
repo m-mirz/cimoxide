@@ -115,10 +115,10 @@ Language support for ENTSO-E **CGMES** and **Network Code (NC)** RDF/XML, powere
   diagram*, as a new one, into a new DL file if the set has none. What the grid holds is edited in the *CIM Model* view: what is added or
   deleted there shows in the drawing after the next validation.
 
-- **Converting to CGMES 3.0** — *Convert to CGMES* on a MATPOWER case (`.m`), UCTE-DEF file (`.uct`),
+- **Converting to CGMES 3.0** — *Convert to CGMES 3.0* on a MATPOWER case (`.m`), UCTE-DEF file (`.uct`),
   PSS/E file (`.raw`, `.rawx`) or PowerFactory DGS file (`.dgs`) in the Explorer, or from the command
-  palette, writes it as a model set into a folder beside it, named after it. For a CGMES 2.4.15 set,
-  the quick fix on the warning at the top of its files does the same for the whole set, into a folder
+  palette, writes it as a model set into a folder beside it, named after it. On a file of a
+  CGMES 2.4.15 set it converts the whole set, as does the quick fix on the warning at the top of its files, into a folder
   whose name ends in `-cgmes3` (`cgmes3` inside it, if the set is the workspace's own folder). Existing
   files are replaced only after asking. A PSS/E file's sequence data (`.seq`) and dynamic data (`.dyr`) go into its model: those
   selected with it, or else those beside it by the same name. What the conversion assumed or left out is listed in the output

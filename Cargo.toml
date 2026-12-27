@@ -23,3 +23,7 @@ cimoxide-validation = { path = "cimvalidation", version = "0.9.0" }
 cimoxide-sparql = { path = "cimsparql", version = "0.9.0" }
 cimoxide-view = { path = "cimview", version = "0.9.0" }
 cimoxide-import = { path = "cimimport", version = "0.9.0" }
+
+# Line numbers in backtraces, but no variable info: full debug info makes target/ several times larger.
+[profile.dev]
+debug = "line-tables-only"
