@@ -159,10 +159,16 @@ pub fn number(text: &str) -> Option<f64> {
     text.trim().parse().ok().filter(|v: &f64| v.is_finite())
 }
 
-/// A value for the source data: a number where it is written as one.
+/// A value for the source data: a number where it is written as one and says no
+/// more than that. Neither form of a file tells an identifier from a number, and
+/// `0012`, or one of more digits than an `f64` has, would not be the same after.
 pub fn value_of(text: &str) -> Value {
-    let numeric = text.starts_with(|c: char| c.is_ascii_digit() || "+-.".contains(c));
-    match number(text).filter(|_| numeric) {
+    let digits = text.strip_prefix('-').unwrap_or(text);
+    let digit = |k: usize| digits.as_bytes().get(k).is_some_and(u8::is_ascii_digit);
+    let numeric = digit(0) || digits.starts_with('.');
+    let filled = digits.starts_with('0') && digit(1);
+    let long = digits.len() > 15 && digits.bytes().all(|c| c.is_ascii_digit());
+    match number(text).filter(|_| numeric && !filled && !long) {
         Some(v) => Value::Number(v),
         None => Value::Text(text.to_string()),
     }
@@ -428,6 +434,27 @@ mod tests {
             parse(text.as_bytes()).unwrap_err(),
             IidmError::Xml(_)
         ));
+    }
+
+    #[test]
+    fn an_identifier_of_digits_stays_as_it_is() {
+        for text in [
+            "0012",
+            "-01",
+            "+5",
+            "12345678901234567890",
+            "NaN",
+            "1 2",
+            "A1",
+            "",
+        ] {
+            assert_eq!(value_of(text), Value::Text(text.into()));
+        }
+        for (text, v) in [("0", 0.0), ("-0.5", -0.5), ("12", 12.0), ("1.0E-4", 1e-4)] {
+            assert_eq!(value_of(text), Value::Number(v), "{text}");
+        }
+        let long = "0.33333333333333331";
+        assert_eq!(value_of(long), Value::Number(1.0 / 3.0));
     }
 
     #[test]
