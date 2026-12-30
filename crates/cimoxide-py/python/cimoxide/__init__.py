@@ -15,12 +15,12 @@ __all__ = [
 ]
 
 
-def decode_file(path: str) -> CimDataset:
-    """Parse a single CGMES RDF/XML file."""
+def decode_file(path) -> CimDataset:
+    """Parse a single CGMES RDF/XML file, given as text or a ``Path``."""
     return CimDataset.decode_file(path)
 
 
-def decode_files(paths: list) -> CimDataset:
+def decode_files(paths) -> CimDataset:
     """Parse multiple CGMES RDF/XML files, merging them into one dataset."""
     return CimDataset.decode_files(paths)
 

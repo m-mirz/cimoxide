@@ -152,8 +152,11 @@ impl CimDataset {
     }
 
     /// Decode an RDF/XML file into a CimDataset, using the provided type registry.
+    /// An error names the file, as callers decode many at once.
     pub fn decode_file(path: &Path) -> Result<Self, Box<dyn std::error::Error>> {
-        Self::decode_str(&std::fs::read_to_string(path)?)
+        let named = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+        let content = std::fs::read_to_string(path).map_err(|e| named(&e))?;
+        Ok(Self::decode_str(&content).map_err(|e| named(&e))?)
     }
 
     /// Decode multiple RDF/XML files into a single CimDataset, merging entries with the same MRID.
