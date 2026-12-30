@@ -80,3 +80,47 @@ fn repeated_text_field_keeps_all_values() {
         ],
     );
 }
+
+/// Wherever a file is cut off, reading it fails: the objects before the cut
+/// would pass for the model.
+#[test]
+fn a_document_cut_off_anywhere_is_an_error() {
+    let xml = r##"<?xml version="1.0" encoding="UTF-8"?>
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+         xmlns:cim="http://iec.ch/TC57/CIM100#">
+  <cim:BaseVoltage rdf:ID="BV"/>
+  <cim:ACLineSegment rdf:ID="L">
+    <cim:ACLineSegment.r>2.2</cim:ACLineSegment.r>
+    <cim:ConductingEquipment.BaseVoltage rdf:resource="#BV"/>
+  </cim:ACLineSegment>
+</rdf:RDF>"##;
+    assert_eq!(CimDataset::decode_str(xml).unwrap().entries.len(), 2);
+    for end in 0..xml.len() {
+        assert!(
+            CimDataset::decode_str(&xml[..end]).is_err(),
+            "read without an error: {:?}",
+            &xml[..end]
+        );
+    }
+
+    let error = |end| {
+        CimDataset::decode_str(&xml[..end])
+            .err()
+            .unwrap()
+            .to_string()
+    };
+    let in_line = xml.find("2.2").unwrap();
+    assert!(error(in_line).ends_with("within object L"));
+    assert!(error(xml.find("</rdf:RDF>").unwrap()).contains("root element"));
+}
+
+#[test]
+fn a_document_without_objects_is_no_error() {
+    let ns = r#"xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#""#;
+    for xml in [
+        format!("<rdf:RDF {ns}/>"),
+        format!("<rdf:RDF {ns}></rdf:RDF>\n<!-- end -->\n"),
+    ] {
+        assert!(CimDataset::decode_str(&xml).unwrap().entries.is_empty());
+    }
+}
