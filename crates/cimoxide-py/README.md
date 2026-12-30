@@ -8,6 +8,8 @@ and validated in 1 s.
 pip install cimoxide
 ```
 
+The [tutorial](https://m-mirz.github.io/cimoxide/tutorial/start.html) goes through it step by step.
+
 If there is no wheel for your platform, `pip` builds one, which needs a Rust toolchain.
 
 ## Read
@@ -96,13 +98,14 @@ place of the built-in tables. Converting other formats to CGMES is not in the Py
 
 ## Examples
 
-In [`examples/`](https://github.com/m-mirz/cimoxide/tree/main/crates/cimoxide-py/examples); each takes the
-files of a model, or uses RealGrid from the repository's submodule:
+In [`examples/`](https://github.com/m-mirz/cimoxide/tree/main/crates/cimoxide-py/examples). Without
+arguments, each uses a model from the repository's submodule.
 
-- `query.py`: count objects by class, and find lines with SPARQL
-- `edit.py`: change a value, write the profiles and read them again
-- `validate.py`: list the findings by rule
-- `benchmark_realgrid.py`: time reading, writing and validating
+- `read.py`, `objects.py`, `query.py`, `edit.py`, `write.py`, `validate.py`: the code of the tutorial's
+  chapters; they take the folder of MicroGrid
+- `check.py`: what stands out in a model, for the files of any
+
+`scripts/bench_realgrid.py` times reading, writing and validating.
 
 ## Development
 
