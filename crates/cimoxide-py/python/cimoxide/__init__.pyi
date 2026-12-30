@@ -246,6 +246,8 @@ def validate_files(
     profiles:
         Profile short names to check, e.g. ``["EQ", "SSH"]``.
         ``None`` (default) uses auto-detected profiles.
+        A file without a header is checked for all of these, or, with ``None``,
+        not at all, which a warning says (``cimoxide:File.noHeader``).
     solved:
         ``True`` forces solved-case checks; ``False`` forces
         not-solved checks; ``None`` (default) auto-detects.

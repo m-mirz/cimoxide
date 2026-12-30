@@ -4,7 +4,7 @@ pub use violation::Violation;
 pub mod detect;
 pub mod phases;
 pub mod sparql;
-pub use detect::{detect_config, detect_nc_profiles};
+pub use detect::{detect_config, detect_nc_profiles, has_header};
 
 use std::collections::HashSet;
 
@@ -24,6 +24,24 @@ pub struct Config {
     pub silenced_rules: Vec<String>,
     /// When non-empty, enables the EQBD2 base voltage check.
     pub eqbd_base_voltage_ids: Option<HashSet<String>>,
+    /// The profiles whose rules run on a file without a header, which declares
+    /// none itself: those the user named. Empty = none run, and
+    /// [`validate_files`] reports the file.
+    pub headerless_profiles: Vec<String>,
+    /// No file has a header, and the user named no profile: `profiles` is empty
+    /// because none is known, not because all are meant.
+    pub nothing_declared: bool,
+}
+
+impl Config {
+    /// Whether the rules of `profile` are to run.
+    pub fn covers(&self, profile: &str) -> bool {
+        if self.profiles.is_empty() {
+            !self.nothing_declared
+        } else {
+            self.profiles.iter().any(|p| p == profile)
+        }
+    }
 }
 
 pub mod helpers;
@@ -180,14 +198,13 @@ pub fn validate_profile_shacl(
 /// authority set, like the hand-written ones in [`sparql::mas_groups`] — and
 /// the rules for every profile when `cfg.common`.
 pub fn validate_crossprofile_shacl(dataset: &cimmodel::CimDataset, cfg: &Config) -> Vec<Violation> {
-    let has = |p: &str| cfg.profiles.is_empty() || cfg.profiles.iter().any(|x| x == p);
     let mut active: Vec<&shapes::ShapeDef> = cimschema_cross_profiles()
         .iter()
-        .filter(|p| has(p))
+        .filter(|p| cfg.covers(p))
         .flat_map(|p| cgmes_tagged(&format!("X:{p}")).iter().copied())
         .collect();
     if cfg.not_solved {
-        for p in cgmes_profile_index().1.iter().filter(|p| has(p)) {
+        for p in cgmes_profile_index().1.iter().filter(|p| cfg.covers(p)) {
             active.extend_from_slice(cgmes_tagged(&format!("{p}!NS")));
         }
     }
@@ -254,7 +271,7 @@ pub fn validate_profile_local_in(
     profile: &str,
     cfg: &Config,
 ) -> Vec<Violation> {
-    if !cfg.profiles.is_empty() && !cfg.profiles.iter().any(|p| p == profile) {
+    if !cfg.covers(profile) {
         return Vec::new();
     }
     // NC profile codes cannot collide with CGMES ones, so one flat
@@ -315,7 +332,10 @@ pub fn combined_config(
     }
     cfg.not_solved = !cfg.solved;
     if let Some(p) = profiles {
+        cfg.headerless_profiles = p.clone();
         cfg.profiles = p;
+    } else {
+        cfg.nothing_declared = !per_file.iter().any(has_header);
     }
     if let Some(s) = solved {
         cfg.solved = s;
@@ -325,6 +345,32 @@ pub fn combined_config(
     cfg.quality = quality;
     cfg.silenced_rules = silenced_rules;
     cfg
+}
+
+/// The finding on a file whose objects no profile's rules were run on, for want
+/// of a header: without it, an unchecked file looks like one without mistakes.
+fn missing_header(dataset: &cimmodel::CimDataset, cfg: &Config) -> Option<Violation> {
+    if has_header(dataset) || !cfg.headerless_profiles.is_empty() {
+        return None;
+    }
+    // Findings name objects, not files: one of its objects says which file it is.
+    let (mrid, object) = dataset.entries.iter().min_by_key(|(mrid, _)| *mrid)?;
+    Some(Violation {
+        object_id: String::new(),
+        rule_id: "cimoxide:File.noHeader".into(),
+        class: String::new(),
+        property: String::new(),
+        message: format!(
+            "The file with the {} {mrid} has no header, so its profiles are not known and \
+             their rules were not run.",
+            object.type_name()
+        ),
+        severity: "sh:Warning".into(),
+        name: "File.noHeader".into(),
+        description: "A file declares its profiles in its header, an md:FullModel or a \
+                      dcat:Dataset. Add one, or name the profiles for the validation."
+            .into(),
+    })
 }
 
 /// Run full two-phase validation: per-file local checks (header + per-profile SHACL/SPARQL)
@@ -349,11 +395,10 @@ pub fn validate_files_traced(
     let set = per_file.as_slice();
     let mut violations: Vec<(Option<usize>, Violation)> = par::par_each(set, |ds| {
         let mut v = validate_header(ds, cfg);
-        let mut profiles = detect_config(ds).profiles;
-        profiles.extend(detect_nc_profiles(ds));
-        for profile in &profiles {
+        for profile in &detect::file_profiles(ds, cfg) {
             v.extend(validate_profile_local_in(ds, set, profile, cfg));
         }
+        v.extend(missing_header(ds, cfg));
         v
     })
     .into_iter()
