@@ -277,6 +277,11 @@ pub fn dataset_to_xml(ds: &CimDataset) -> Result<String, Box<dyn Error>> {
 /// Export the dataset's content for one profile, CGMES (`EQ`, `SSH`, …) or NC
 /// (`CO`, `AE`, … — [`crate::convert_nc`]), with that profile's header.
 ///
+/// A header read from a file may declare several profiles, as ENTSO-E's EQ files do that
+/// also hold the short-circuit data. The document then has the content of all of them, as
+/// it would otherwise declare a profile whose mandatory attributes it lacks; it is the same
+/// document for each of their codes.
+///
 /// A code neither family defines is an error: an empty document would look
 /// like an export of nothing.
 pub fn dataset_to_xml_for_profile(
@@ -310,6 +315,24 @@ pub fn dataset_to_xml_for_profile(
     // schema actually asserts.
     let self_defining = tables.self_defining.contains(profile_code);
 
+    let profile = tables
+        .schema
+        .profiles
+        .iter()
+        .find(|(k, _)| *k == profile_code);
+    let header = profile.and_then(|(_, uri)| find_full_model_header(ds, uri));
+    // The profiles whose content this document has: all that its header declares.
+    let codes: Vec<&str> = match header {
+        Some((_, block)) => tables
+            .schema
+            .profiles
+            .iter()
+            .filter(|(_, uri)| declares_profile(block, uri))
+            .map(|(code, _)| *code)
+            .collect(),
+        None => vec![profile_code],
+    };
+
     let mut out = String::new();
     out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
     out.push_str("<rdf:RDF");
@@ -322,18 +345,13 @@ pub fn dataset_to_xml_for_profile(
     // decoded FullModel entry for this profile if the dataset has one (preserves
     // scenarioTime/modelingAuthoritySet/DependentOn/version/etc.), else fall back
     // to a minimal synthetic header.
-    if let Some(&(_, uri)) = tables
-        .schema
-        .profiles
-        .iter()
-        .find(|(k, _)| *k == profile_code)
-    {
+    if let Some(&(_, uri)) = profile {
         // `md` via the same tables the body uses: the schema puts FullModel and every
         // Model.* field in the ModelDescription namespace. The header keeps only its
         // genuinely different behaviour — `rdf:about` with no `#`, and no fragment on
         // resource references.
         let hdr = prefix_for_type("FullModel");
-        if let Some((mrid, block)) = find_full_model_header(ds, uri) {
+        if let Some((mrid, block)) = header {
             write!(
                 out,
                 "  <{hdr}:FullModel rdf:about=\"{}\">",
@@ -373,21 +391,20 @@ pub fn dataset_to_xml_for_profile(
         }
 
         let type_origins: &[&str] = type_map.get(type_name).copied().unwrap_or(&[]);
-        if !type_origins.contains(&profile_code) {
-            write_carried_fields(&mut out, mrid, entry, profile_code, type_map, attr_map, ds)?;
+        if !type_origins.iter().any(|o| codes.contains(o)) {
+            write_carried_fields(&mut out, mrid, entry, &codes, type_map, attr_map, ds)?;
             continue;
         }
 
-        let is_primary =
-            self_defining || type_origins.first().map_or(false, |&o| o == profile_code);
+        let is_primary = self_defining || type_origins.first().is_some_and(|o| codes.contains(o));
         let block = entry;
 
         let include_field = |key: &str| -> bool {
             let origins = attr_map.get(key).copied().unwrap_or(&[]);
             if is_primary {
-                origins.contains(&profile_code)
+                origins.iter().any(|o| codes.contains(o))
             } else {
-                origins.first().map_or(false, |&o| o == profile_code)
+                origins.first().is_some_and(|o| codes.contains(o))
             }
         };
 
@@ -537,6 +554,15 @@ pub(crate) fn header_urn(ds: &CimDataset, profile_code: &str) -> String {
     )
 }
 
+/// Whether a `FullModel` names `profile_uri` in its `Model.profile`.
+fn declares_profile(header: &Element, profile_uri: &str) -> bool {
+    match header.fields().get("Model.profile") {
+        Some(FieldValue::Text(s)) => s == profile_uri,
+        Some(FieldValue::TextList(list)) => list.iter().any(|s| s == profile_uri),
+        _ => false,
+    }
+}
+
 /// Find the decoded `FullModel` entry (if any) whose `Model.profile` field names
 /// `profile_uri`. If more than one matches, the lexicographically smallest MRID
 /// wins, for deterministic output.
@@ -549,12 +575,7 @@ fn find_full_model_header<'a>(
         if entry.type_name() != "FullModel" {
             continue;
         }
-        let matches = match entry.fields().get("Model.profile") {
-            Some(FieldValue::Text(s)) => s == profile_uri,
-            Some(FieldValue::TextList(list)) => list.iter().any(|s| s == profile_uri),
-            _ => false,
-        };
-        if !matches {
+        if !declares_profile(entry, profile_uri) {
             continue;
         }
         if best.is_none_or(|(m, _)| mrid.as_str() < m) {
@@ -564,7 +585,7 @@ fn find_full_model_header<'a>(
     best
 }
 
-/// Writes the fields of an element whose own class does not belong to `profile_code`,
+/// Writes the fields of an element whose own class belongs to none of the profiles `codes`,
 /// but which carries attributes of a superclass that does, typed as that superclass.
 ///
 /// CGMES 3.0 states `Equipment.inService` in SSH for equipment whose class SSH does not
@@ -574,16 +595,16 @@ fn find_full_model_header<'a>(
 /// dropped all 314 of them, and readers that require the statement (cgmes2pgm converts no
 /// line without it) lost the equipment.
 ///
-/// A field qualifies when its attribute exists in `profile_code` only (so no other profile
+/// A field qualifies when its attribute exists in `codes` only (so no other profile
 /// can state it) and the class declaring it (the `Class.` part of its key) belongs to
-/// `profile_code`. Attributes shared across profiles, such as `IdentifiedObject.name`, never
+/// one of `codes`. Attributes shared across profiles, such as `IdentifiedObject.name`, never
 /// qualify: they are stated where the element's own class is. Always `rdf:about`: the
 /// element itself is defined by its own class's profile.
 fn write_carried_fields(
     out: &mut String,
     mrid: &str,
     block: &Element,
-    profile_code: &str,
+    codes: &[&str],
     type_map: &HashMap<&'static str, &'static [&'static str]>,
     attr_map: &HashMap<&'static str, &'static [&'static str]>,
     ds: &CimDataset,
@@ -591,13 +612,15 @@ fn write_carried_fields(
     let mut by_class: std::collections::BTreeMap<&str, Vec<(&&'static str, &FieldValue)>> =
         std::collections::BTreeMap::new();
     for (key, val) in block.fields() {
-        let only_here = attr_map.get(*key).is_some_and(|o| *o == [profile_code]);
+        let only_here = attr_map
+            .get(*key)
+            .is_some_and(|o| o.iter().all(|o| codes.contains(o)));
         let Some((class, _)) = key.split_once('.') else {
             continue;
         };
         let class_in_profile = type_map
             .get(class)
-            .is_some_and(|o| o.contains(&profile_code));
+            .is_some_and(|o| o.iter().any(|o| codes.contains(o)));
         if only_here && class_in_profile {
             by_class.entry(class).or_default().push((key, val));
         }
