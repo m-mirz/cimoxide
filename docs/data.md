@@ -81,5 +81,8 @@ Profile routing is purely from the schema: an element goes to profile P iff its 
 `origins` list P, as a definition (`rdf:ID`) if P is the class's dominant origin, otherwise as
 a reference (`rdf:about`) with only P's fields. EQBD dominates nothing (EQ outranks it), so it
 is treated as self-defining: `rdf:ID` plus every member field, matching `FullGrid_EQBD.xml`.
+A header read from a file is reused, and the export then has the content of every profile it
+declares: an EQ file that declares ShortCircuit too keeps that data, and exporting its `SC`
+gives the same document, so ask for one of them only.
 Known limitation: exporting a *merged* dataset to EQBD emits every boundary-class instance,
 since the EQ/EQBD split is per instance. Round-tripping a single EQBD file is exact.

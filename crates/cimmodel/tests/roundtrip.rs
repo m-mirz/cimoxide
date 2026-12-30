@@ -611,3 +611,43 @@ fn shared_attributes_are_not_carried_into_other_profiles() {
     assert!(!eq.contains("<cim:IdentifiedObject rdf:about="));
     assert!(!eq.contains("<cim:Equipment rdf:about="));
 }
+
+// ── Headers that declare several profiles ───────────────────────────────────
+
+/// MicroGrid's EQ file declares CoreEquipment and ShortCircuit, and has both in one file.
+#[test]
+fn a_header_with_several_profiles_gets_the_content_of_all() {
+    let dir = Path::new(
+        "../../testdata/CGMES-Test-Configurations/v3.0/MicroGrid/MicroGid-BaseCase/MicroGrid-BE-MAS",
+    );
+    let file = |code: &str| dir.join(format!("20210325T1530Z_1D_BE_{code}_001.xml"));
+    let source = CimDataset::decode_file(&file("EQ")).expect("decode failed");
+    let paths = ["EQ", "SSH", "TP", "SV"].map(file);
+    let merged =
+        CimDataset::decode_files(&paths.each_ref().map(|p| p.as_path())).expect("decode failed");
+
+    let eq = dataset_to_xml_for_profile(&merged, "EQ").expect("encode failed");
+    let again = CimDataset::decode_str(&eq).expect("re-decode failed");
+    assert_eq!(dataset_to_json(&again), dataset_to_json(&source));
+    assert!(eq.contains("<cim:ACLineSegment.r0>"));
+    // The lines are defined here, not only described.
+    assert!(!eq.contains("<cim:ACLineSegment rdf:about="));
+
+    let sc = dataset_to_xml_for_profile(&merged, "SC").expect("encode failed");
+    assert_eq!(sc, eq, "one header, one document");
+    let ssh = dataset_to_xml_for_profile(&merged, "SSH").expect("encode failed");
+    assert!(!ssh.contains("ACLineSegment.r0"));
+}
+
+/// Without a header that says so, the short-circuit data stays out of the EQ file.
+#[test]
+fn a_header_with_one_profile_gets_the_content_of_one() {
+    let base = Path::new("../../testdata/CGMES-Test-Configurations/v3.0/FullGrid/FullGrid-Merged");
+    let paths = ["EQ", "SC"].map(|p| base.join(format!("FullGrid_{p}.xml")));
+    let ds =
+        CimDataset::decode_files(&paths.each_ref().map(|p| p.as_path())).expect("decode failed");
+    let eq = dataset_to_xml_for_profile(&ds, "EQ").expect("encode failed");
+    let sc = dataset_to_xml_for_profile(&ds, "SC").expect("encode failed");
+    assert!(!eq.contains("ACLineSegment.r0>"));
+    assert!(sc.contains("ACLineSegment.r0>"));
+}

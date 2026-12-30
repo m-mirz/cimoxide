@@ -1,6 +1,10 @@
 from __future__ import annotations
 
-from typing import Any, Iterator
+from os import PathLike
+from typing import Any, Iterator, Sequence, Union
+
+_StrPath = Union[str, PathLike[str]]
+"""A file or directory: text or a ``pathlib.Path``."""
 
 CimObject = dict[str, Any]
 """
@@ -45,12 +49,12 @@ class CimDataset:
     """A parsed CGMES dataset keyed by MRID."""
 
     @staticmethod
-    def decode_file(path: str) -> CimDataset:
+    def decode_file(path: _StrPath) -> CimDataset:
         """Parse a single CGMES RDF/XML file. Releases the GIL while parsing."""
         ...
 
     @staticmethod
-    def decode_files(paths: list[str]) -> CimDataset:
+    def decode_files(paths: Sequence[_StrPath]) -> CimDataset:
         """Parse multiple CGMES RDF/XML files, merging them into one dataset.
 
         The files are parsed in parallel, one thread each, without holding the
@@ -205,7 +209,7 @@ class CimDataset:
         """
         ...
 
-    def write_xml_files(self, dir: str, profiles: list[str]) -> None:
+    def write_xml_files(self, dir: _StrPath, profiles: list[str]) -> None:
         """Encode and write one RDF/XML file per profile into ``dir``.
 
         Creates ``dir`` (and parents) if it doesn't exist, then writes
@@ -215,12 +219,12 @@ class CimDataset:
         ...
 
 
-def decode_file(path: str) -> CimDataset: ...
-def decode_files(paths: list[str]) -> CimDataset: ...
+def decode_file(path: _StrPath) -> CimDataset: ...
+def decode_files(paths: Sequence[_StrPath]) -> CimDataset: ...
 def decode_str(content: str) -> CimDataset: ...
 
 def validate_files(
-    paths: list[str],
+    paths: Sequence[_StrPath],
     profiles: list[str] | None = None,
     solved: bool | None = None,
     common: bool = False,

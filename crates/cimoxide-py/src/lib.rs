@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use pyo3::exceptions::{PyKeyError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
@@ -102,9 +102,9 @@ impl PyCimDataset {
 impl PyCimDataset {
     /// Parse a single CGMES RDF/XML file. Releases the GIL while parsing.
     #[staticmethod]
-    fn decode_file(py: Python<'_>, path: &str) -> PyResult<Self> {
+    fn decode_file(py: Python<'_>, path: PathBuf) -> PyResult<Self> {
         let ds = py
-            .allow_threads(|| CimDataset::decode_file(Path::new(path)).map_err(|e| e.to_string()))
+            .allow_threads(|| CimDataset::decode_file(&path).map_err(|e| e.to_string()))
             .map_err(map_err)?;
         Ok(Self {
             inner: std::sync::Mutex::new(Inner::new(ds)),
@@ -114,10 +114,8 @@ impl PyCimDataset {
     /// Parse multiple CGMES RDF/XML files, merging them into one dataset.
     /// The files are parsed in parallel, one thread each, without the GIL.
     #[staticmethod]
-    fn decode_files(py: Python<'_>, paths: Vec<String>) -> PyResult<Self> {
-        let path_bufs: Vec<std::path::PathBuf> =
-            paths.iter().map(std::path::PathBuf::from).collect();
-        let path_refs: Vec<&Path> = path_bufs.iter().map(|p| p.as_path()).collect();
+    fn decode_files(py: Python<'_>, paths: Vec<PathBuf>) -> PyResult<Self> {
+        let path_refs: Vec<&Path> = paths.iter().map(|p| p.as_path()).collect();
         let ds = py
             .allow_threads(|| {
                 CimDataset::decode_files_parallel(&path_refs).map_err(|e| e.to_string())
@@ -442,15 +440,15 @@ impl PyCimDataset {
     /// Creates `dir` (and parents) if it doesn't exist, then writes
     /// `dir/{profile}.xml` for each entry in `profiles`, e.g. `["EQ", "SSH"]` ->
     /// `dir/EQ.xml`, `dir/SSH.xml`.
-    fn write_xml_files(&self, dir: &str, profiles: Vec<String>) -> PyResult<()> {
+    fn write_xml_files(&self, dir: PathBuf, profiles: Vec<String>) -> PyResult<()> {
         let ds = self.lock()?;
-        let dir_path = Path::new(dir);
-        std::fs::create_dir_all(dir_path).map_err(map_err)?;
+        let named = |path: &Path, e| map_err(format!("{}: {e}", path.display()));
+        std::fs::create_dir_all(&dir).map_err(|e: std::io::Error| named(&dir, e))?;
         for profile in &profiles {
             let xml =
                 cimmodel::convert::dataset_to_xml_for_profile(&ds, profile).map_err(map_err)?;
-            let path = dir_path.join(format!("{profile}.xml"));
-            std::fs::write(&path, &xml).map_err(map_err)?;
+            let path = dir.join(format!("{profile}.xml"));
+            std::fs::write(&path, &xml).map_err(|e| named(&path, e))?;
         }
         Ok(())
     }
@@ -578,7 +576,7 @@ impl PyViolation {
 #[pyo3(signature = (paths, profiles=None, solved=None, common=false, quality=false, silence=None, sparql=false))]
 #[allow(clippy::too_many_arguments)]
 fn validate_files(
-    paths: Vec<String>,
+    paths: Vec<PathBuf>,
     profiles: Option<Vec<String>>,
     solved: Option<bool>,
     common: bool,
@@ -587,8 +585,7 @@ fn validate_files(
     sparql: bool,
 ) -> PyResult<Vec<PyViolation>> {
     // Decode each file into its own dataset, in parallel.
-    let path_bufs: Vec<std::path::PathBuf> = paths.iter().map(std::path::PathBuf::from).collect();
-    let path_refs: Vec<&Path> = path_bufs.iter().map(|p| p.as_path()).collect();
+    let path_refs: Vec<&Path> = paths.iter().map(|p| p.as_path()).collect();
     let per_file: Vec<CimDataset> =
         CimDataset::decode_files_parallel_separate(&path_refs).map_err(map_err)?;
 

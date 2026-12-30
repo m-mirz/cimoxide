@@ -76,7 +76,7 @@ leaves out rules.
 
 | | |
 |---|---|
-| `decode_file(path)`, `decode_str(text)` | read one file, or text |
+| `decode_file(path)`, `decode_str(text)` | read one file, or text; paths are `str` or `pathlib.Path` everywhere |
 | `ds.get(mrid)`, `mrid in ds`, `ds.mrids()`, `for mrid in ds` | look up and list objects |
 | `ds.by_type()` | the mRIDs of every class |
 | `ds.entries()` | all objects at once; slow for large models |
