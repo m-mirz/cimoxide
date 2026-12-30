@@ -132,3 +132,69 @@ fn shapes_run_on_a_file_with_a_dcat_header() {
         "no profile declared, nothing runs"
     );
 }
+
+// ── files without a header ─────────────────────────────────────────────────
+
+const NO_HEADER: &str = "cimoxide:File.noHeader";
+
+/// The findings on files of `bodies`, without a header but for those of EQ.
+fn findings(bodies: &[(bool, &str)], profiles: Option<&[&str]>) -> Vec<(String, String)> {
+    let files: Vec<CimDataset> = bodies
+        .iter()
+        .map(|(eq_header, body)| {
+            let header = if *eq_header {
+                r#"<md:FullModel rdf:about="urn:uuid:1"><md:Model.profile>http://iec.ch/TC57/ns/CIM/CoreEquipment-EU/3.0</md:Model.profile></md:FullModel>"#
+            } else {
+                ""
+            };
+            CimDataset::decode_str(&format!(
+                r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+                    xmlns:md="http://iec.ch/TC57/61970-552/ModelDescription/1#"
+                    xmlns:cim="http://iec.ch/TC57/CIM100#">{header}{body}</rdf:RDF>"#
+            ))
+            .unwrap()
+        })
+        .collect();
+    let profiles = profiles.map(|p| p.iter().map(|p| p.to_string()).collect());
+    let cfg = cimvalidation::combined_config(&files, profiles, None, false, false, Vec::new());
+    cimvalidation::validate_files(files, &cfg)
+        .into_iter()
+        .map(|v| (v.rule_id, v.object_id))
+        .collect()
+}
+
+const LINE: &str = r#"<cim:ACLineSegment rdf:ID="_line">
+    <cim:ACLineSegment.r>-1</cim:ACLineSegment.r></cim:ACLineSegment>"#;
+const NEGATIVE: &str = "eq452:ACLineSegment.r-valueRange";
+
+#[test]
+fn no_rules_run_without_a_header_and_a_finding_says_so() {
+    assert_eq!(
+        findings(&[(false, LINE)], None),
+        [(NO_HEADER.to_string(), String::new())]
+    );
+    // Nothing in it that could be validated.
+    assert!(findings(&[(false, "")], None).is_empty());
+}
+
+#[test]
+fn named_profiles_apply_to_a_file_without_a_header() {
+    let found = findings(&[(false, LINE)], Some(&["EQ"]));
+    assert!(
+        found.contains(&(NEGATIVE.into(), "_line".into())),
+        "{found:?}"
+    );
+    assert!(found.iter().all(|(rule, _)| rule != NO_HEADER));
+
+    let found = findings(&[(false, LINE)], Some(&["TP"]));
+    assert!(found.iter().all(|(rule, _)| rule != NEGATIVE), "{found:?}");
+}
+
+/// Another file's header does not speak for a file that has none.
+#[test]
+fn a_file_without_a_header_beside_one_with() {
+    let voltage = r#"<cim:BaseVoltage rdf:ID="_bv"/>"#;
+    let found = findings(&[(true, voltage), (false, LINE)], None);
+    let count = |rule: &str| found.iter().filter(|(r, _)| r == rule).count();
+    assert_eq!((count(NO_HEADER), count(NEGATIVE)), (1, 0), "{found:?}");
+}

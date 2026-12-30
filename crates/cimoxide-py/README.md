@@ -68,8 +68,8 @@ for v in cimoxide.validate_files(["model_EQ.xml", "model_SSH.xml"], common=True)
 ```
 
 This runs ENTSO-E's SHACL and SPARQL rules on each file and on all of them together. The severity is
-`sh:Violation`, `sh:Warning` or `sh:Info`. The profiles are detected from the files' headers; a file
-without one is not validated. `quality=True` adds checks that CGMES does not have, `silence=[...]`
+`sh:Violation`, `sh:Warning` or `sh:Info`. The profiles are detected from the files' headers. A file
+without one is reported and not checked, unless `profiles=["EQ", ...]` says which rules to run on it. `quality=True` adds checks that CGMES does not have, `silence=[...]`
 leaves out rules.
 
 ## Everything else

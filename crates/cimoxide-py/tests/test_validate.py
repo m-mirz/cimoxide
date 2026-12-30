@@ -11,12 +11,12 @@ def td(name: str) -> str:
 
 
 def test_validate_returns_list():
-    result = cimoxide.validate_files([td("test_shacl_EQ_001.xml")])
+    result = cimoxide.validate_files([td("test_shacl_EQ_001.xml")], profiles=["EQ"])
     assert isinstance(result, list)
 
 
 def test_validate_violations_have_expected_fields():
-    violations = cimoxide.validate_files([td("test_shacl_EQ_001.xml")])
+    violations = cimoxide.validate_files([td("test_shacl_EQ_001.xml")], profiles=["EQ"])
     for v in violations:
         assert isinstance(v.object_id, str)
         assert isinstance(v.rule_id, str)
@@ -29,7 +29,7 @@ def test_validate_violations_have_expected_fields():
 
 
 def test_validate_repr():
-    violations = cimoxide.validate_files([td("test_shacl_EQ_001.xml")])
+    violations = cimoxide.validate_files([td("test_shacl_EQ_001.xml")], profiles=["EQ"])
     if violations:
         r = repr(violations[0])
         assert isinstance(r, str)
@@ -37,26 +37,30 @@ def test_validate_repr():
 
 
 def test_validate_violation_type():
-    violations = cimoxide.validate_files([td("test_shacl_EQ_001.xml")])
+    violations = cimoxide.validate_files([td("test_shacl_EQ_001.xml")], profiles=["EQ"])
     for v in violations:
         assert isinstance(v, cimoxide.Violation)
 
 
-def test_validate_profile_filter():
+def test_validate_profiles_for_a_file_without_a_header():
     path = td("test_shacl_EQ_001.xml")
-    all_v = cimoxide.validate_files([path])
-    eq_v = cimoxide.validate_files([path], profiles=["EQ"])
-    # Filtering to EQ only should not produce more violations
-    assert len(eq_v) <= len(all_v) + len(all_v)  # sanity: both are finite
+    # Nothing says which rules apply: none run, and a warning says so.
+    [warning] = cimoxide.validate_files([path])
+    assert (warning.rule_id, warning.severity) == ("cimoxide:File.noHeader", "sh:Warning")
+
+    def rules(*profiles):
+        return {v.rule_id for v in cimoxide.validate_files([path], profiles=list(profiles))}
+
+    assert "equ:Conductor.length-length" in rules("EQ")
+    assert "equ:Conductor.length-length" not in rules("SSH")
 
 
 def test_validate_silence_removes_rule():
     path = td("test_shacl_EQ_001.xml")
-    violations = cimoxide.validate_files([path])
-    if not violations:
-        return  # nothing to silence
+    violations = cimoxide.validate_files([path], profiles=["EQ"])
     rule_to_silence = violations[0].rule_id
-    silenced = cimoxide.validate_files([path], silence=[rule_to_silence])
+    silenced = cimoxide.validate_files([path], profiles=["EQ"], silence=[rule_to_silence])
+    assert silenced
     assert all(v.rule_id != rule_to_silence for v in silenced)
 
 

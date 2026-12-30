@@ -64,6 +64,30 @@ pub fn detect_config(dataset: &CimDataset) -> Config {
     }
 }
 
+/// Whether a file has a header, the object that declares its profiles: CGMES's
+/// `md:FullModel` and `dm:DifferenceModel`, or a DCAT one.
+pub fn has_header(dataset: &CimDataset) -> bool {
+    [
+        "FullModel",
+        "DifferenceModel",
+        "nc:Dataset",
+        "nc:DifferenceSet",
+    ]
+    .iter()
+    .any(|t| dataset.by_type.get(*t).is_some_and(|ids| !ids.is_empty()))
+}
+
+/// The profiles whose rules run on one file: those its header declares, or,
+/// without a header, those `cfg` names for such files.
+pub(crate) fn file_profiles(dataset: &CimDataset, cfg: &Config) -> Vec<String> {
+    if !has_header(dataset) {
+        return cfg.headerless_profiles.clone();
+    }
+    let mut profiles = detect_config(dataset).profiles;
+    profiles.extend(detect_nc_profiles(dataset));
+    profiles
+}
+
 // ── NC / property-bag families ─────────────────────────────────────────────
 
 /// Profile codes an NC dataset declares conformance to.
