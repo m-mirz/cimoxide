@@ -1,0 +1,54 @@
+name: Docs
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  MDBOOK_VERSION: "0.5.4"
+  MDBOOK_SHA256: 3f28de05dafca9d0f2eab99c662116b0e37b89b1d96a08f8f430b9eeae958cd7
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check includes and links
+        run: python3 scripts/check_docs.py
+
+      - name: Install mdBook
+        run: |
+          curl -sSfLo mdbook.tar.gz "https://github.com/rust-lang/mdBook/releases/download/v$MDBOOK_VERSION/mdbook-v$MDBOOK_VERSION-x86_64-unknown-linux-gnu.tar.gz"
+          echo "$MDBOOK_SHA256  mdbook.tar.gz" | sha256sum --check
+          tar -xzf mdbook.tar.gz -C "$RUNNER_TEMP"
+
+      - name: Build
+        run: $RUNNER_TEMP/mdbook build docs
+
+      - uses: actions/upload-pages-artifact@v5
+        if: github.ref == 'refs/heads/main'
+        with:
+          path: target/book
+
+  # Needs the repository's Pages source set to "GitHub Actions".
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    concurrency: pages
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

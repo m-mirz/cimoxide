@@ -1,0 +1,16 @@
+# The documentation site, https://m-mirz.github.io/cimoxide/: `mdbook serve docs` shows it locally.
+# .github/workflows/docs.yml builds and publishes it.
+[book]
+title = "cimoxide"
+description = "Read, edit, validate and query CGMES and Network Code grid models"
+language = "en"
+src = "."
+
+[build]
+build-dir = "../target/book"
+create-missing = false
+
+[output.html]
+site-url = "/cimoxide/"
+git-repository-url = "https://github.com/m-mirz/cimoxide"
+edit-url-template = "https://github.com/m-mirz/cimoxide/edit/main/docs/{path}"

@@ -8,6 +8,8 @@ and validated in 1 s.
 pip install cimoxide
 ```
 
+The [tutorial](https://m-mirz.github.io/cimoxide/tutorial/start.html) goes through it step by step.
+
 If there is no wheel for your platform, `pip` builds one, which needs a Rust toolchain.
 
 ## Read
