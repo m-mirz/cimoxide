@@ -1,7 +1,7 @@
 """Benchmark decode/encode/validate throughput against the RealGrid CGMES dataset.
 
 Usage:
-    python examples/benchmark_realgrid.py [iterations]
+    python scripts/bench_realgrid.py [iterations]
 """
 
 import os
@@ -11,7 +11,7 @@ import time
 
 import cimoxide
 
-REALGRID = os.path.join(os.path.dirname(__file__), "..", "..", "..", "testdata", "CGMES-Test-Configurations", "v3.0", "RealGrid", "RealGrid-Merged")
+REALGRID = os.path.join(os.path.dirname(__file__), "..", "testdata", "CGMES-Test-Configurations", "v3.0", "RealGrid", "RealGrid-Merged")
 PROFILES = ["EQ", "SSH", "TP", "SV"]
 PATHS = [os.path.join(REALGRID, f"RealGrid_{p}.xml") for p in PROFILES]
 

@@ -204,7 +204,7 @@ Each kind of explanation has one place:
 | What changed: the bug found, what was wrong before, what was tried, how the work went | The commit message or pull request description |
 | Why the code does something in a certain way | A comment in the code, next to it |
 | How to use it | `README.md`, short |
-| Step by step, for users: the tutorial | `docs/tutorial/`; its code is in `crates/cimoxide-py/examples/guide/`, which the Python tests run |
+| Step by step, for users: the tutorial | `docs/tutorial/`; its code is in `crates/cimoxide-py/examples/`, which the Python tests run |
 | Reference: what validation covers, how data becomes RDF, export | `docs/` |
 
 `docs/` is also the site, built with mdBook (`mdbook serve docs`). mdBook does not fail on a missing include or

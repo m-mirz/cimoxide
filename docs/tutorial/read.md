@@ -7,7 +7,7 @@ hypothesis (SSH), topology (TP), state variables (SV) and others. `decode_files`
 **dataset**:
 
 ```python
-{{#include ../../crates/cimoxide-py/examples/guide/read.py:read}}
+{{#include ../../crates/cimoxide-py/examples/read.py:read}}
 ```
 
 The files describe the same objects. A line's resistance is in the EQ file and whether it is in service
@@ -21,7 +21,7 @@ The Belgian files refer to objects that are in the boundary's file, such as the 
 countries use. Without that file, such a reference leads nowhere:
 
 ```python
-{{#include ../../crates/cimoxide-py/examples/guide/read.py:boundary}}
+{{#include ../../crates/cimoxide-py/examples/read.py:boundary}}
 ```
 
 ## See what is in it
@@ -29,7 +29,7 @@ countries use. Without that file, such a reference leads nowhere:
 `count_type` counts the objects of one class. `by_type` gives the ids of all objects by class:
 
 ```python
-{{#include ../../crates/cimoxide-py/examples/guide/read.py:classes}}
+{{#include ../../crates/cimoxide-py/examples/read.py:classes}}
 ```
 
 ## Look at the headers
@@ -38,7 +38,7 @@ Each file has a header, an object of the class `FullModel`. It says which profil
 time, and which version it is:
 
 ```python
-{{#include ../../crates/cimoxide-py/examples/guide/read.py:headers}}
+{{#include ../../crates/cimoxide-py/examples/read.py:headers}}
 ```
 
 The EQ file declares two profiles, as it has the data for short-circuit calculations (SC) too.
@@ -49,7 +49,7 @@ The EQ file declares two profiles, as it has the data for short-circuit calculat
 A file that is missing, cut off or not XML is a `RuntimeError`, which names the file:
 
 ```python
-{{#include ../../crates/cimoxide-py/examples/guide/read.py:errors}}
+{{#include ../../crates/cimoxide-py/examples/read.py:errors}}
 ```
 
 A file with wrong *content* is read, whatever it says: classes and attributes that CGMES does not have

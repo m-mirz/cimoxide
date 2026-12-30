@@ -1,6 +1,6 @@
 """Objects and references: the code of docs/tutorial/objects.md.
 
-    python examples/guide/objects.py [folder]    # default: MicroGrid, from the submodule
+    python examples/objects.py [folder]    # default: MicroGrid, from the submodule
 """
 
 import sys
@@ -9,7 +9,7 @@ from pathlib import Path
 import cimoxide
 
 MICROGRID = "testdata/CGMES-Test-Configurations/v3.0/MicroGrid/MicroGid-BaseCase"
-folder = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).parents[4] / MICROGRID
+folder = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).parents[3] / MICROGRID
 
 belgium = sorted((folder / "MicroGrid-BE-MAS").glob("*.xml"))
 boundary = sorted((folder / "MicroGrid-BD-MAS").glob("*.xml"))

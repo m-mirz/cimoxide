@@ -38,6 +38,6 @@ its name.
   code does not need these lines.
 - **`ds` is the dataset** of the first chapter: Belgium with the boundary.
 - **Each chapter is a script** in
-  [`examples/guide/`](https://github.com/m-mirz/cimoxide/tree/main/crates/cimoxide-py/examples/guide).
+  [`examples/`](https://github.com/m-mirz/cimoxide/tree/main/crates/cimoxide-py/examples).
   Give it your `folder` to run it: `python read.py .../MicroGid-BaseCase`. The scripts run with
   cimoxide's tests, so what you see here works.

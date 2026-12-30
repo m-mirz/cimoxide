@@ -7,7 +7,7 @@
 `get_type` gives all objects of a class. With its id, an object is found directly:
 
 ```python
-{{#include ../../crates/cimoxide-py/examples/guide/objects.py:object}}
+{{#include ../../crates/cimoxide-py/examples/objects.py:object}}
 ```
 
 - `"_type"` is the class and `"id"` the id, as the file writes it.
@@ -21,7 +21,7 @@ The `dict` is a copy. Changing it does not change the dataset.
 Values are given as the file writes them. Convert them where you need a number or a truth value:
 
 ```python
-{{#include ../../crates/cimoxide-py/examples/guide/objects.py:values}}
+{{#include ../../crates/cimoxide-py/examples/objects.py:values}}
 ```
 
 ## Absent values
@@ -30,7 +30,7 @@ An object has only the keys that the files give. Many attributes are optional, a
 that you may not have read. The power of a load is in the SSH file:
 
 ```python
-{{#include ../../crates/cimoxide-py/examples/guide/objects.py:absent}}
+{{#include ../../crates/cimoxide-py/examples/objects.py:absent}}
 ```
 
 So use `.get` for what may be missing, and do not take a missing value for zero.
@@ -40,7 +40,7 @@ So use `.get` for what may be missing, and do not take a missing value for zero.
 A reference is the id of another object. Look it up in the dataset:
 
 ```python
-{{#include ../../crates/cimoxide-py/examples/guide/objects.py:follow}}
+{{#include ../../crates/cimoxide-py/examples/objects.py:follow}}
 ```
 
 `ds[id]` raises a `KeyError` if there is no such object, and `ds.get(id)` gives `None`.
@@ -51,13 +51,13 @@ CGMES writes a reference at one of its two ends only. A terminal names its line,
 name its terminals. To go from the line to them, look through the terminals:
 
 ```python
-{{#include ../../crates/cimoxide-py/examples/guide/objects.py:back}}
+{{#include ../../crates/cimoxide-py/examples/objects.py:back}}
 ```
 
 If you do this for many objects, go through the terminals once and keep the result:
 
 ```python
-{{#include ../../crates/cimoxide-py/examples/guide/objects.py:index}}
+{{#include ../../crates/cimoxide-py/examples/objects.py:index}}
 ```
 
 ## A class does not include its subclasses
@@ -66,7 +66,7 @@ If you do this for many objects, go through the terminals once and keep the resu
 subclass of `EnergyConsumer`, so asking for `EnergyConsumer` finds nothing:
 
 ```python
-{{#include ../../crates/cimoxide-py/examples/guide/objects.py:subclasses}}
+{{#include ../../crates/cimoxide-py/examples/objects.py:subclasses}}
 ```
 
 The attributes keep the name of the class that declares them, `EnergyConsumer.p`.

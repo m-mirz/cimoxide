@@ -1,13 +1,13 @@
 """Read a model: the code of docs/tutorial/read.md.
 
-    python examples/guide/read.py [folder]    # default: MicroGrid, from the submodule
+    python examples/read.py [folder]    # default: MicroGrid, from the submodule
 """
 
 import sys
 from pathlib import Path
 
 MICROGRID = "testdata/CGMES-Test-Configurations/v3.0/MicroGrid/MicroGid-BaseCase"
-folder = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).parents[4] / MICROGRID
+folder = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).parents[3] / MICROGRID
 
 # ANCHOR: read
 import cimoxide
