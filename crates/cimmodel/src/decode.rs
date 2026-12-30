@@ -625,6 +625,8 @@ fn parse_events(
     let mut buf = Vec::new();
 
     let mut depth: u32 = u32::from(block);
+    // Whether the document's root element was seen.
+    let mut root = block;
     // The differences of the header being read, once one of its fields holds statements.
     let mut differences: Option<Differences> = None;
     // Outer scope parked while a nested `xmlns` override is in effect.
@@ -685,6 +687,7 @@ fn parse_events(
 
                 match depth {
                     1 => {
+                        root = true;
                         scope.absorb(e, reg);
                         for (prefix, ns, _) in &scope.prefixes {
                             if let Ok(prefix) = std::str::from_utf8(prefix) {
@@ -761,6 +764,7 @@ fn parse_events(
 
             Ok(Event::Empty(ref e)) => {
                 match depth {
+                    0 => root = true,
                     1 => {
                         // Top-level self-closing element: <cim:Foo rdf:ID="x" />
                         // It can carry its own xmlns; with no children there is
@@ -854,6 +858,16 @@ fn parse_events(
             }
 
             Ok(Event::Eof) if block => return Err("a difference block is not closed".into()),
+            // quick-xml ends a document that was cut off like a whole one. Its
+            // objects so far would pass for the model.
+            Ok(Event::Eof) if depth > 0 => {
+                return Err(match &current {
+                    Some(e) => format!("incomplete XML: it ends within object {}", e.mrid()),
+                    None => "incomplete XML: it ends before its root element is closed".into(),
+                }
+                .into());
+            }
+            Ok(Event::Eof) if !root => return Err("no XML: it has no root element".into()),
             Ok(Event::Eof) => break,
             Err(e) => return Err(Box::new(e)),
             _ => {}
