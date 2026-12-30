@@ -1,6 +1,6 @@
-"""Count and look up objects, with the type index and with SPARQL.
+"""Query with SPARQL: the code of docs/tutorial/query.md.
 
-    python examples/query.py [xml-files...]    # default: RealGrid, from the submodule
+    python examples/query.py [folder]    # default: MicroGrid, from the submodule
 """
 
 import sys
@@ -8,26 +8,76 @@ from pathlib import Path
 
 import cimoxide
 
-REALGRID = Path(__file__).parents[3] / "testdata/CGMES-Test-Configurations/v3.0/RealGrid/RealGrid-Merged"
-paths = sys.argv[1:] or [str(REALGRID / f"RealGrid_{p}.xml") for p in ("EQ", "SSH", "TP", "SV")]
+MICROGRID = "testdata/CGMES-Test-Configurations/v3.0/MicroGrid/MicroGid-BaseCase"
+folder = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).parents[3] / MICROGRID
 
-ds = cimoxide.decode_files(paths)
-print(f"{len(ds)} objects\n")
+belgium = sorted((folder / "MicroGrid-BE-MAS").glob("*.xml"))
+boundary = sorted((folder / "MicroGrid-BD-MAS").glob("*.xml"))
+ds = cimoxide.decode_files(belgium + boundary)
 
-# by_type() gives the mRIDs of each class.
-for name, mrids in sorted(ds.by_type().items(), key=lambda item: -len(item[1]))[:10]:
-    print(f"{name:<30} {len(mrids):>6}")
-
-# SPARQL can filter by value and follow references.
+# ANCHOR: select
 rows = ds.query("""
-    SELECT ?name ?r ?kv WHERE {
+    SELECT ?name ?r WHERE {
         ?line a cim:ACLineSegment ;
               cim:IdentifiedObject.name ?name ;
-              cim:ACLineSegment.r ?r ;
+              cim:ACLineSegment.r ?r .
+        FILTER(?r > 2)
+    }
+    ORDER BY ?name
+""")
+assert rows == [
+    {"name": "BE-Line_1", "r": "2.2"},
+    {"name": "BE-Line_6", "r": "5.203"},
+    {"name": "BE-Line_7", "r": "4.6"},
+]
+# ANCHOR_END: select
+
+# ANCHOR: path
+rows = ds.query("""
+    SELECT ?name ?kv WHERE {
+        ?line a cim:ACLineSegment ;
+              cim:IdentifiedObject.name ?name ;
               cim:ConductingEquipment.BaseVoltage/cim:BaseVoltage.nominalVoltage ?kv .
     }
-    ORDER BY DESC(?r) LIMIT 5
+    ORDER BY ?name
 """)
-print("\nLines with the highest resistance:")
-for row in rows:
-    print(f"{row['name']:<30} {row['r']:>8} ohm at {row['kv']} kV")
+assert rows[0] == {"name": "BE-Line_1", "kv": "220"}
+# ANCHOR_END: path
+
+# ANCHOR: join
+rows = ds.query("""
+    SELECT ?name ?p ?v WHERE {
+        ?load a cim:ConformLoad ;
+              cim:IdentifiedObject.name ?name ;
+              cim:EnergyConsumer.p ?p .
+        ?terminal cim:Terminal.ConductingEquipment ?load ;
+                  cim:Terminal.TopologicalNode ?node .
+        ?voltage cim:SvVoltage.TopologicalNode ?node ;
+                 cim:SvVoltage.v ?v .
+    }
+    ORDER BY ?name
+""")
+assert rows[0] == {"name": "BE-Load_1", "p": "200", "v": "115.5"}
+# ANCHOR_END: join
+
+# ANCHOR: total
+rows = ds.query("SELECT (SUM(?p) AS ?total) WHERE { ?load cim:EnergyConsumer.p ?p }")
+assert float(rows[0]["total"]) == 401
+# ANCHOR_END: total
+
+# ANCHOR: ask
+assert ds.query("ASK { ?line a cim:ACLineSegment }") is True
+assert ds.query("ASK { ?breaker a cim:Breaker }") is False
+# ANCHOR_END: ask
+
+# ANCHOR: object
+rows = ds.query("""
+    SELECT ?line WHERE {
+        ?line a cim:ACLineSegment ; cim:IdentifiedObject.name "BE-Line_1"
+    }
+""")
+assert rows == [{"line": "urn:uuid:17086487-56ba-4979-b8de-064025a6b4da"}]
+
+line = ds["_" + rows[0]["line"].removeprefix("urn:uuid:")]
+assert line["_type"] == "ACLineSegment"
+# ANCHOR_END: object

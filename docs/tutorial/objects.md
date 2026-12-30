@@ -14,7 +14,7 @@
 - All other keys are attributes, named as in CIM: the class that declares the attribute, a point, and its
   name. The name of a line is `IdentifiedObject.name`, as every named object has one.
 
-The `dict` is a copy. Changing it does not change the dataset.
+The `dict` is a copy. Changing it does not change the dataset; [Edit](edit.md) shows how to do that.
 
 ## Values are text
 

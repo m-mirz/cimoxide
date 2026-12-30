@@ -53,4 +53,4 @@ A file that is missing, cut off or not XML is a `RuntimeError`, which names the 
 ```
 
 A file with wrong *content* is read, whatever it says: classes and attributes that CGMES does not have
-are kept, and so are values that are not valid. Finding them is what validation is for.
+are kept, and so are values that are not valid. Finding them is what [validation](validate.md) is for.

@@ -5,6 +5,7 @@ cimoxide reads, edits, validates and queries power grid models in CGMES and in E
 and from Rust.
 
 - **[Tutorial](tutorial/start.md):** the Python package step by step, on a small public model.
+- **How to:** [check a model you received](howto/check.md).
 - **Reference:** how [data](data.md) is read, queried and written, and what [validation](validation.md)
   covers.
 - **Python API:** every function is described in the

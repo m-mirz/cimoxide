@@ -101,13 +101,11 @@ place of the built-in tables. Converting other formats to CGMES is not in the Py
 In [`examples/`](https://github.com/m-mirz/cimoxide/tree/main/crates/cimoxide-py/examples). Without
 arguments, each uses a model from the repository's submodule.
 
-- `read.py`, `objects.py`: the code of the tutorial's chapters; they take the folder of MicroGrid
-- `query.py`: count objects by class, and find lines with SPARQL
-- `edit.py`: change a value, write the profiles and read them again
-- `validate.py`: list the findings by rule
+- `read.py`, `objects.py`, `query.py`, `edit.py`, `write.py`, `validate.py`: the code of the tutorial's
+  chapters; they take the folder of MicroGrid
+- `check.py`: what stands out in a model, for the files of any
 
-The last three take the files of any model. `scripts/bench_realgrid.py` times reading, writing and
-validating.
+`scripts/bench_realgrid.py` times reading, writing and validating.
 
 ## Development
 
