@@ -97,7 +97,8 @@ apart** (`http://iec.ch/TC57/CIM100#` and `https://cim.ucaiug.io/ns#`). `Family`
 ### Shape tables (`cimvalidation`)
 
 Both families validate through `bag.rs` over a shape table. Which shapes run follows from the profiles
-in the files' headers; without a header, nothing runs. To preserve:
+in the files' headers; on a file without a header those of the profiles the user names run, else none, and
+a finding says so. To preserve:
 
 - A concrete `sh:targetClass` matches that class only, an abstract one its concrete descendants.
   Widening concrete targets gives some 14,000 false findings.

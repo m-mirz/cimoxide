@@ -160,11 +160,7 @@ pub fn validate_files(per_file: &[CimDataset], cfg: &Config, rules: &SparqlRules
     let mut report = Report::default();
     let file_profiles: Vec<Vec<String>> = per_file
         .iter()
-        .map(|ds| {
-            let mut p = crate::detect::detect_config(ds).profiles;
-            p.extend(crate::detect::detect_nc_profiles(ds));
-            p
-        })
+        .map(|ds| crate::detect::file_profiles(ds, cfg))
         .collect();
     let nc_codes = crate::nc_profile_index().1;
     let is_nc = |profiles: &[String]| profiles.iter().any(|p| nc_codes.contains(&p.as_str()));
@@ -186,7 +182,7 @@ pub fn validate_files(per_file: &[CimDataset], cfg: &Config, rules: &SparqlRules
         }
     };
 
-    let has = |p: &str| cfg.profiles.is_empty() || cfg.profiles.iter().any(|x| x == p);
+    let has = |p: &str| cfg.covers(p);
     let nc_in_play = file_profiles.iter().any(|p| is_nc(p)) || is_nc(&cfg.profiles);
 
     for rule in &rules.rules {

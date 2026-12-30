@@ -105,10 +105,9 @@ pub fn across_groups(cfg: &Config) -> Vec<fn(&CimDataset) -> Vec<Violation>> {
         ("OP", operation::validate_across),
         (cimmodel::phases::CODE, phases::validate_across),
     ];
-    let has = |p: &str| cfg.profiles.is_empty() || cfg.profiles.iter().any(|x| x == p);
     ACROSS
         .iter()
-        .filter(|(profile, _)| has(profile))
+        .filter(|(profile, _)| cfg.covers(profile))
         .map(|(_, group)| *group)
         .collect()
 }
@@ -132,10 +131,9 @@ pub fn mas_groups(cfg: &Config) -> Vec<fn(&CimDataset) -> Vec<Violation>> {
         ("SC", false, shortcircuit_not_solved_mas::validate),
         ("SV", true, state_variables_solved_mas::validate),
     ];
-    let has = |p: &str| cfg.profiles.is_empty() || cfg.profiles.iter().any(|x| x == p);
     MAS.iter()
         .filter(|(profile, solved, _)| {
-            has(profile) && if *solved { cfg.solved } else { cfg.not_solved }
+            cfg.covers(profile) && if *solved { cfg.solved } else { cfg.not_solved }
         })
         .map(|(_, _, group)| *group)
         .collect()
