@@ -12,7 +12,8 @@ what has to fit together. cimoxide has these rules built in.
 ```
 
 The files' headers decide which rules apply. The rules of a profile run only on a file whose header declares
-it, so a file without a header is not checked properly.
+it. A file without a header is not checked, and the finding `cimoxide:File.noHeader` says so. To check it,
+name its profiles, for example `profiles=["EQ"]`.
 
 With `common=True`, the rules that hold for all profiles together run too:
 
