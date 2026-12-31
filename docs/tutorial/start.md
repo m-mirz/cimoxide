@@ -6,9 +6,7 @@
 pip install cimoxide
 ```
 
-The package needs Python 3.9 or later. The tutorial needs a cimoxide later than 0.10.0, which takes
-paths as text only; until that is released,
-[build it from the repository](https://github.com/m-mirz/cimoxide/tree/main/crates/cimoxide-py#development).
+The package needs Python 3.9 or later. The tutorial needs cimoxide 0.10.1 or later.
 
 ## The model: MicroGrid
 
