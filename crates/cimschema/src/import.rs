@@ -122,11 +122,35 @@ pub fn import_schema_paths(
         if verbose {
             eprintln!("parsing {path}");
         }
-        parse_file(&path, family, &mut spec)?;
+        parse_file(&path, family, &mut spec).map_err(|e| format!("{path}: {e}"))?;
     }
 
     super::processing::postprocess(&mut spec);
     Ok(spec)
+}
+
+/// How deep in the elements of a file its reader is. quick-xml ends a document that was
+/// cut off like a whole one, and the classes read so far would pass for the profile.
+#[derive(Default)]
+struct Nesting {
+    /// `None` before the root element.
+    open: Option<usize>,
+}
+
+impl Nesting {
+    /// Follows `event`; an error if the document ends too early.
+    fn follow(&mut self, event: &Event) -> Result<(), &'static str> {
+        match event {
+            Event::Start(_) => self.open = Some(self.open.unwrap_or(0) + 1),
+            Event::Empty(_) => self.open = Some(self.open.unwrap_or(0)),
+            Event::End(_) => self.open = self.open.map(|n| n.saturating_sub(1)),
+            Event::Eof if self.open != Some(0) => {
+                return Err("incomplete XML: it ends before its root element is closed");
+            }
+            _ => {}
+        }
+        Ok(())
+    }
 }
 
 fn parse_file(
@@ -134,7 +158,7 @@ fn parse_file(
     family: &'static Family,
     spec: &mut CimSpecification,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let content = fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}"))?;
+    let content = fs::read_to_string(path).map_err(|e| format!("cannot read it: {e}"))?;
 
     let mut reader = Reader::from_str(&content);
     let mut buf = Vec::new();
@@ -143,9 +167,14 @@ fn parse_file(
     let mut blocks: Vec<Block> = Vec::new();
     let mut current: Option<Block> = None;
     let mut current_tag: Option<String> = None;
+    let mut nesting = Nesting::default();
 
     loop {
-        match reader.read_event_into(&mut buf) {
+        let event = reader.read_event_into(&mut buf);
+        if let Ok(event) = &event {
+            nesting.follow(event)?;
+        }
+        match event {
             Ok(Event::Start(ref e)) => {
                 let name = bytes_to_str(e.name().as_ref())?;
 
@@ -660,7 +689,7 @@ pub fn import_profiles(
 ) -> Result<Vec<ProfileInfo>, Box<dyn std::error::Error>> {
     let mut out = Vec::new();
     for path in paths {
-        if let Some(info) = read_profile(path)? {
+        if let Some(info) = read_profile(path).map_err(|e| format!("{}: {e}", path.display()))? {
             out.push(info);
         }
     }
@@ -686,9 +715,12 @@ fn read_profile(path: &std::path::Path) -> Result<Option<ProfileInfo>, Box<dyn s
     let mut versions: Vec<(String, String)> = Vec::new();
     let mut in_keyword = false;
     let mut depth = 0usize;
+    let mut nesting = Nesting::default();
 
     loop {
-        match reader.read_event_into(&mut buf)? {
+        let event = reader.read_event_into(&mut buf)?;
+        nesting.follow(&event)?;
+        match event {
             Event::Eof => break,
             Event::Start(e) | Event::Empty(e) => {
                 let name = e.name();
