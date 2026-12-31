@@ -1109,7 +1109,7 @@ impl<'a> Map<'a> {
             self.b.link(&id, "Equipment.EquipmentContainer", container);
         }
         self.b.flag(&id, "Equipment.inService", on);
-        if class != "BusbarSection" && !class.ends_with("Unit") {
+        if !class.ends_with("Unit") {
             self.sv.status.push((id.clone(), on));
         }
         id

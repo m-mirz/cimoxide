@@ -6,7 +6,9 @@
 //! converter calling them in its source's order writes the same files every
 //! time.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use cimmodel::registry::type_registry;
 
 use crate::build::Builder;
 
@@ -1140,7 +1142,8 @@ pub struct SvState {
     pub voltage: Vec<(String, f64, f64)>,
     /// Terminal, MW, MVAr, load sign.
     pub flow: Vec<(String, f64, f64)>,
-    /// Conducting equipment, in service.
+    /// Conducting equipment, in service. What is not here gets its
+    /// `Equipment.inService`: see [`SvState::write`].
     pub status: Vec<(String, bool)>,
     /// Phase tap changers, at their step.
     pub taps: Vec<(String, i64)>,
@@ -1151,7 +1154,11 @@ pub struct SvState {
 }
 
 impl SvState {
-    pub fn write(self, b: &mut Builder) {
+    /// Writes the state, with a status for all conducting equipment: CGMES asks for
+    /// one on whatever is energized, the busbars and breakers that a source has no
+    /// row for included.
+    pub fn write(mut self, b: &mut Builder) {
+        self.complete_status(b);
         for (tn, v, angle) in self.voltage {
             let id = b.add("SvVoltage", &format!("sv voltage:{tn}"), "");
             b.link(&id, "SvVoltage.TopologicalNode", &tn);
@@ -1188,5 +1195,20 @@ impl SvState {
             b.link(&id, "SvShuntCompensatorSections.ShuntCompensator", &sc);
             b.num(&id, "SvShuntCompensatorSections.sections", sections as f64);
         }
+    }
+
+    fn complete_status(&mut self, b: &Builder) {
+        let given: HashSet<&str> = self.status.iter().map(|(id, _)| id.as_str()).collect();
+        let mut rest = Vec::new();
+        for class in type_registry().concrete_descendants("ConductingEquipment") {
+            for id in b.ds.by_type.get(class).into_iter().flatten() {
+                if !given.contains(id.as_str())
+                    && let Some(on) = b.ds.entries[id].get_bool("Equipment.inService")
+                {
+                    rest.push((id.clone(), on));
+                }
+            }
+        }
+        self.status.extend(rest);
     }
 }
