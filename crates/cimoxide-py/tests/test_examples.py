@@ -11,11 +11,16 @@ import pytest
 
 ROOT = Path(__file__).parents[3]
 EXAMPLES = sorted((ROOT / "crates/cimoxide-py/examples").glob("*.py"))
+RELICAPGRID = {"network_codes"}  # the others use the CGMES test configurations
+PANDAS = {"tables"}
 
 
 def run(script, *args):
-    if not (ROOT / "testdata/CGMES-Test-Configurations/v3.0").exists():
-        pytest.skip("CGMES-Test-Configurations submodule not initialised")
+    data = "relicapgrid/Instance" if script.stem in RELICAPGRID else "CGMES-Test-Configurations/v3.0"
+    if not (ROOT / "testdata" / data).exists():
+        pytest.skip(f"testdata/{data}: submodule not initialised")
+    if script.stem in PANDAS:
+        pytest.importorskip("pandas")
     # Some write a whole model to the temporary directory, which goes with this one.
     with tempfile.TemporaryDirectory() as tmp:
         done = subprocess.run(
