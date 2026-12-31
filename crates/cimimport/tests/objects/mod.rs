@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use cimmodel::registry::type_registry;
 use cimmodel::{CimDataset, FieldValue};
 
 /// Each object's class and fields; what is there more than once in any order.
@@ -29,6 +30,33 @@ fn by_type(ds: &CimDataset) -> BTreeMap<&str, Vec<&str>> {
     types.collect()
 }
 
+/// That a model with a state has a status for all its conducting equipment, each once.
+/// The rule that asks for it is one of `--common`, which these tests do not run.
+fn all_have_a_status(name: &str, ds: &CimDataset) {
+    let Some(ids) = ds.by_type.get("SvVoltage").and(ds.by_type.get("SvStatus")) else {
+        assert!(!ds.by_type.contains_key("SvVoltage"), "{name}: no SvStatus");
+        return;
+    };
+    let mut status = BTreeMap::new();
+    for id in ids {
+        let e = &ds.entries[id];
+        let of = e.get_ref("SvStatus.ConductingEquipment").unwrap();
+        let on = e.get_bool("SvStatus.inService").unwrap();
+        assert!(status.insert(of, on).is_none(), "{name}: two for {of}");
+    }
+    for class in type_registry().concrete_descendants("ConductingEquipment") {
+        for id in ds.by_type.get(class).into_iter().flatten() {
+            let on = status.get(id.as_str()).copied();
+            assert!(on.is_some(), "{name}: {class} {id} has no status");
+            // Other equipment can be in service and yet off, by its terminal.
+            if ["BusbarSection", "Breaker"].contains(&class) {
+                let flag = ds.entries[id].get_bool("Equipment.inService");
+                assert_eq!(on, flag, "{name}: {class} {id}");
+            }
+        }
+    }
+}
+
 /// That [`cimimport::read`] gives what the files of [`cimimport::convert`] decode to.
 pub fn same(name: &str, bytes: &[u8]) {
     let options = Default::default();
@@ -50,4 +78,5 @@ pub fn same(name: &str, bytes: &[u8]) {
     }
     assert_eq!(ours.len(), theirs.len(), "{name}");
     assert_eq!(by_type(&model.ds), by_type(&decoded), "{name}");
+    all_have_a_status(name, &model.ds);
 }
