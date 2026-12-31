@@ -4,7 +4,7 @@ pub use violation::Violation;
 pub mod detect;
 pub mod phases;
 pub mod sparql;
-pub use detect::{detect_config, detect_nc_profiles, has_header};
+pub use detect::{declared_profiles, detect_config, detect_nc_profiles};
 
 use std::collections::HashSet;
 
@@ -24,11 +24,11 @@ pub struct Config {
     pub silenced_rules: Vec<String>,
     /// When non-empty, enables the EQBD2 base voltage check.
     pub eqbd_base_voltage_ids: Option<HashSet<String>>,
-    /// The profiles whose rules run on a file without a header, which declares
-    /// none itself: those the user named. Empty = none run, and
+    /// The profiles whose rules run on a file that declares none, having no header or
+    /// one that names no known profile: those the user named. Empty = none run, and
     /// [`validate_files`] reports the file.
-    pub headerless_profiles: Vec<String>,
-    /// No file has a header, and the user named no profile: `profiles` is empty
+    pub undeclared_profiles: Vec<String>,
+    /// No file declares a known profile, and the user named no profile: `profiles` is empty
     /// because none is known, not because all are meant.
     pub nothing_declared: bool,
 }
@@ -332,10 +332,10 @@ pub fn combined_config(
     }
     cfg.not_solved = !cfg.solved;
     if let Some(p) = profiles {
-        cfg.headerless_profiles = p.clone();
+        cfg.undeclared_profiles = p.clone();
         cfg.profiles = p;
     } else {
-        cfg.nothing_declared = !per_file.iter().any(has_header);
+        cfg.nothing_declared = cfg.profiles.is_empty();
     }
     if let Some(s) = solved {
         cfg.solved = s;
@@ -347,29 +347,54 @@ pub fn combined_config(
     cfg
 }
 
-/// The finding on a file whose objects no profile's rules were run on, for want
-/// of a header: without it, an unchecked file looks like one without mistakes.
-fn missing_header(dataset: &cimmodel::CimDataset, cfg: &Config) -> Option<Violation> {
-    if has_header(dataset) || !cfg.headerless_profiles.is_empty() {
+/// The finding on a file whose objects no profile's rules were run on, as it declares
+/// none that is known: without it, an unchecked file looks like one without mistakes.
+fn unknown_profiles(dataset: &cimmodel::CimDataset, cfg: &Config) -> Option<Violation> {
+    if !detect::file_profiles(dataset, cfg).is_empty() {
         return None;
     }
-    // Findings name objects, not files: one of its objects says which file it is.
-    let (mrid, object) = dataset.entries.iter().min_by_key(|(mrid, _)| *mrid)?;
+    // Its first object besides the header; without one there is nothing to check.
+    let (mrid, object) = (dataset.entries.iter())
+        .filter(|(_, e)| !detect::HEADERS.contains(&e.type_name()))
+        .min_by_key(|(mrid, _)| *mrid)?;
+    let (name, object_id, message, remedy) = match detect::header(dataset) {
+        // Findings name objects, not files: one of its objects says which file it is.
+        None => (
+            "File.noHeader",
+            "",
+            format!(
+                "The file with the {} {mrid} has no header, so its profiles are not known and \
+                 their rules were not run.",
+                object.type_name()
+            ),
+            "Add one, or name the profiles for the validation.",
+        ),
+        Some((id, iris)) => (
+            "File.unknownProfile",
+            id,
+            if iris.is_empty() {
+                "The file's header names no profile, so no profile's rules were run.".into()
+            } else {
+                format!(
+                    "The file's header names no known profile, so no profile's rules were run. \
+                     It names: {}.",
+                    iris.join(", ")
+                )
+            },
+            "Add the profile there, or name the profiles for the validation.",
+        ),
+    };
     Some(Violation {
-        object_id: String::new(),
-        rule_id: "cimoxide:File.noHeader".into(),
+        object_id: object_id.into(),
+        rule_id: format!("cimoxide:{name}"),
         class: String::new(),
         property: String::new(),
-        message: format!(
-            "The file with the {} {mrid} has no header, so its profiles are not known and \
-             their rules were not run.",
-            object.type_name()
-        ),
+        message,
         severity: "sh:Warning".into(),
-        name: "File.noHeader".into(),
-        description: "A file declares its profiles in its header, an md:FullModel or a \
-                      dcat:Dataset. Add one, or name the profiles for the validation."
-            .into(),
+        name: name.into(),
+        description: format!(
+            "A file declares its profiles in its header, an md:FullModel or a dcat:Dataset. {remedy}"
+        ),
     })
 }
 
@@ -398,7 +423,7 @@ pub fn validate_files_traced(
         for profile in &detect::file_profiles(ds, cfg) {
             v.extend(validate_profile_local_in(ds, set, profile, cfg));
         }
-        v.extend(missing_header(ds, cfg));
+        v.extend(unknown_profiles(ds, cfg));
         v
     })
     .into_iter()

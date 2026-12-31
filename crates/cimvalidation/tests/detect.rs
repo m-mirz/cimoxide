@@ -133,6 +133,39 @@ fn shapes_run_on_a_file_with_a_dcat_header() {
     );
 }
 
+/// Such a file is not one without mistakes: a finding says that it was not checked, and
+/// the rules of the profiles that the user names run on it.
+#[test]
+fn a_header_without_a_known_profile_is_reported() {
+    let line = r#"  <cim:ACLineSegment rdf:ID="_line"/>"#;
+    let run = |conforms_to: &[&str], body: &str, profiles: Option<Vec<String>>| {
+        let files = vec![dcat_file(conforms_to, body)];
+        let cfg = cimvalidation::combined_config(&files, profiles, None, true, true, Vec::new());
+        cimvalidation::validate_files(files, &cfg)
+    };
+    let vocabulary = ["http://iec.ch/TC57/CIM100#"];
+
+    let found = run(&vocabulary, line, None);
+    let own: Vec<_> = (found.iter())
+        .filter(|v| v.rule_id.starts_with("cimoxide:"))
+        .collect();
+    let [v] = own[..] else { panic!("{own:?}") };
+    assert_eq!(v.rule_id, "cimoxide:File.unknownProfile");
+    assert_eq!(v.severity, "sh:Warning");
+    assert_eq!(v.object_id, "urn:uuid:00000000-0000-0000-0000-000000000002");
+    assert!(v.message.contains(vocabulary[0]), "{}", v.message);
+
+    let named = run(&vocabulary, line, Some(vec!["EQ".into()]));
+    assert!(named.iter().any(|v| v.object_id == "_line"), "{named:?}");
+    assert!(named.iter().all(|v| !v.rule_id.starts_with("cimoxide:")));
+
+    let none = run(&[], line, None);
+    assert!(none.iter().any(|v| v.message.contains("names no profile")));
+    // Nothing in it that could be validated.
+    let empty = run(&vocabulary, "", None);
+    assert!(empty.iter().all(|v| !v.rule_id.starts_with("cimoxide:")));
+}
+
 // ── files without a header ─────────────────────────────────────────────────
 
 const NO_HEADER: &str = "cimoxide:File.noHeader";

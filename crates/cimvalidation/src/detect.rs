@@ -64,28 +64,47 @@ pub fn detect_config(dataset: &CimDataset) -> Config {
     }
 }
 
-/// Whether a file has a header, the object that declares its profiles: CGMES's
+/// The classes of a file's header, the object that declares its profiles: CGMES's
 /// `md:FullModel` and `dm:DifferenceModel`, or a DCAT one.
-pub fn has_header(dataset: &CimDataset) -> bool {
-    [
-        "FullModel",
-        "DifferenceModel",
-        "nc:Dataset",
-        "nc:DifferenceSet",
-    ]
-    .iter()
-    .any(|t| dataset.by_type.get(*t).is_some_and(|ids| !ids.is_empty()))
-}
+pub(crate) const HEADERS: [&str; 4] = [
+    "FullModel",
+    "DifferenceModel",
+    "nc:Dataset",
+    "nc:DifferenceSet",
+];
 
-/// The profiles whose rules run on one file: those its header declares, or,
-/// without a header, those `cfg` names for such files.
-pub(crate) fn file_profiles(dataset: &CimDataset, cfg: &Config) -> Vec<String> {
-    if !has_header(dataset) {
-        return cfg.headerless_profiles.clone();
-    }
+/// The known profiles that a file's header declares.
+pub fn declared_profiles(dataset: &CimDataset) -> Vec<String> {
     let mut profiles = detect_config(dataset).profiles;
     profiles.extend(detect_nc_profiles(dataset));
     profiles
+}
+
+/// The profiles whose rules run on one file: those its header declares, or, where it
+/// declares none, those `cfg` names for such files.
+pub(crate) fn file_profiles(dataset: &CimDataset, cfg: &Config) -> Vec<String> {
+    let declared = declared_profiles(dataset);
+    if declared.is_empty() {
+        return cfg.undeclared_profiles.clone();
+    }
+    declared
+}
+
+/// The first header of a file, by mRID, and what it says its profiles are.
+pub(crate) fn header(dataset: &CimDataset) -> Option<(&str, Vec<&str>)> {
+    let mrid = HEADERS
+        .iter()
+        .flat_map(|t| dataset.by_type.get(*t).into_iter().flatten())
+        .min()?;
+    let mut iris: Vec<&str> = conforms_to(dataset).collect();
+    for class in ["FullModel", "DifferenceModel"] {
+        for id in dataset.by_type.get(class).into_iter().flatten() {
+            if let Some(model) = crate::sparql::Fields::of_class(&dataset.entries[id], class) {
+                iris.extend(model.texts("Model.profile"));
+            }
+        }
+    }
+    Some((mrid, iris))
 }
 
 // ── NC / property-bag families ─────────────────────────────────────────────

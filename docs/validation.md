@@ -6,8 +6,8 @@ interprets element by element. On RealGrid `cimox validate` takes about 1.4 s. W
 applies to which profile comes from NCP's manifests for NC and from
 `crates/cimschema/src/shacl/cgmes_manifest.rs` for CGMES, which ships none. Profiles are detected
 from the file header (`md:Model.profile`, or NC's `dcterms:conformsTo`); for a file without
-one, `--profiles` names them, and without that it is not checked, which the warning
-`cimoxide:File.noHeader` says.
+one, or whose header names no known profile, `--profiles` names them. Without that no profile's
+rules run on it, which the warning `cimoxide:File.noHeader` or `cimoxide:File.unknownProfile` says.
 
 - A concrete `sh:targetClass` matches that class only; an abstract one (3 of 1,487 CGMES
   targets) matches its concrete subclasses. Data carries no `rdfs:subClassOf`, and the APL
