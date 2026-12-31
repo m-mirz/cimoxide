@@ -6,7 +6,7 @@ resolver = "3"
 # Publish metadata shared by every crate. Bumping `version` here bumps the whole
 # workspace, including the internal dependency requirements below.
 [workspace.package]
-version = "0.10.0"
+version = "0.10.1"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/m-mirz/cimoxide"
@@ -17,12 +17,12 @@ categories = ["science", "parsing"]
 # Internal crates carry both a path (used inside the workspace) and a version
 # (used by crates.io once published) — a path-only dependency cannot be published.
 [workspace.dependencies]
-cimoxide-schema = { path = "crates/cimschema", version = "0.10.0" }
-cimoxide-model = { path = "crates/cimmodel", version = "0.10.0" }
-cimoxide-validation = { path = "crates/cimvalidation", version = "0.10.0" }
-cimoxide-sparql = { path = "crates/cimsparql", version = "0.10.0" }
-cimoxide-view = { path = "crates/cimview", version = "0.10.0" }
-cimoxide-import = { path = "crates/cimimport", version = "0.10.0" }
+cimoxide-schema = { path = "crates/cimschema", version = "0.10.1" }
+cimoxide-model = { path = "crates/cimmodel", version = "0.10.1" }
+cimoxide-validation = { path = "crates/cimvalidation", version = "0.10.1" }
+cimoxide-sparql = { path = "crates/cimsparql", version = "0.10.1" }
+cimoxide-view = { path = "crates/cimview", version = "0.10.1" }
+cimoxide-import = { path = "crates/cimimport", version = "0.10.1" }
 
 # Line numbers in backtraces, but no variable info: full debug info makes target/ several times larger.
 [profile.dev]
