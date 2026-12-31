@@ -50,12 +50,12 @@ our own with standard CIM classes.
 
 ### Validating
 
-The profiles are detected from the files' headers. A file without one is reported and not checked, unless
-`--profiles` says which rules to run on it.
+The profiles are detected from the files' headers. A file that declares none is reported and not
+checked, unless `--profiles` says which rules to run on it.
 
 | Flag | Effect |
 |---|---|
-| `--profiles EQ,SSH,...` | check only these of the detected profiles, and files without a header for all of these |
+| `--profiles EQ,SSH,...` | check only these of the detected profiles, and files that declare none for all of these |
 | `--solved` / `--not-solved` | force the rules for solved or unsolved models |
 | `--common` | add the common checks across profiles |
 | `--quality` | add 14 [quality checks](docs/validation.md#cimdesk-quality-checks---quality) that CGMES does not have |

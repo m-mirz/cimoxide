@@ -559,8 +559,9 @@ impl PyViolation {
 /// profiles:
 ///     Profile short names to check, e.g. ``["EQ", "SSH"]``.
 ///     ``None`` (default) uses auto-detected profiles.
-///     A file without a header is checked for all of these, or, with ``None``,
-///     not at all, which a warning says (``cimoxide:File.noHeader``).
+///     A file that declares no known profile is checked for all of these, or,
+///     with ``None``, for none, which a warning says
+///     (``cimoxide:File.noHeader``, ``cimoxide:File.unknownProfile``).
 /// solved:
 ///     ``True`` forces solved-case checks; ``False`` forces not-solved checks;
 ///     ``None`` (default) auto-detects from the dataset.
