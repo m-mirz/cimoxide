@@ -8,71 +8,45 @@ and validated in 1 s.
 pip install cimoxide
 ```
 
-The [tutorial](https://m-mirz.github.io/cimoxide/tutorial/start.html) goes through it step by step.
-
 If there is no wheel for your platform, `pip` builds one, which needs a Rust toolchain.
-
-## Read
 
 ```python
 import cimoxide
 
-ds = cimoxide.decode_files(["model_EQ.xml", "model_SSH.xml", "model_TP.xml", "model_SV.xml"])
+files = ["model_EQ.xml", "model_SSH.xml", "model_TP.xml", "model_SV.xml"]
+ds = cimoxide.decode_files(files)
 
-len(ds)                           # number of objects
-ds.count_type("ACLineSegment")    # number of one class
-for line in ds.get_type("ACLineSegment"):
+for line in ds.get_type("ACLineSegment"):                      # objects are dicts, values text
     print(line["id"], line["IdentifiedObject.name"], float(line["ACLineSegment.r"]))
-```
 
-An object is a `dict`: `"_type"` is its class, `"id"` its mRID, and the other keys are the attributes
-the files have, as `"Class.attr"`. **Values are strings as written**, numbers too. A reference is the
-mRID it points to; an attribute given several times is a list. NC classes have a prefix, as in
-`"nc:Equipment"`.
+ds.query("SELECT ?name WHERE { ?line a cim:ACLineSegment ; cim:IdentifiedObject.name ?name }")
 
-## Query
-
-```python
-rows = ds.query("""
-    SELECT ?name ?r WHERE {
-        ?line a cim:ACLineSegment ; cim:IdentifiedObject.name ?name ; cim:ACLineSegment.r ?r .
-        FILTER(?r > 1.0)
-    }
-""")
-rows[0]["name"]
-```
-
-`query` takes any SPARQL 1.1 query over the CGMES objects; the usual prefixes are known. The first
-query builds a graph (2.3 s for RealGrid), which later ones use until the data changes.
-`drop_sparql_store()` frees its memory.
-
-## Edit and write
-
-```python
-line = ds[mrid]                   # a copy
+line = ds[mrid]                                                # a copy
 line["ACLineSegment.r"] = "0.15"
-ds[mrid] = line                   # so assign it back
+ds[mrid] = line                                                # so assign it back
+ds.write_xml_files("out/", ["EQ", "SSH", "TP", "SV"])          # out/EQ.xml, ...
 
-ds["_new"] = {"_type": "BaseVoltage", "id": "_new", "BaseVoltage.nominalVoltage": "110"}
-del ds["_new"]
-
-ds.write_xml_files("out/", ["EQ", "SSH", "TP", "SV"])    # out/EQ.xml, ...
+for finding in cimoxide.validate_files(files, common=True):    # ENTSO-E's rules
+    print(finding.severity, finding.rule_id, finding.object_id, finding.message)
 ```
 
-Each file gets the objects and attributes that belong to its profile, and the header the profile had
-when it was read, or else a minimal new one.
+## Guide
 
-## Validate
+The [guide](https://m-mirz.github.io/cimoxide/) explains all of this on public models:
 
-```python
-for v in cimoxide.validate_files(["model_EQ.xml", "model_SSH.xml"], common=True):
-    print(v.severity, v.rule_id, v.object_id, v.message)
-```
+- **Tutorial:** [read](https://m-mirz.github.io/cimoxide/tutorial/read.html),
+  [objects and references](https://m-mirz.github.io/cimoxide/tutorial/objects.html),
+  [query](https://m-mirz.github.io/cimoxide/tutorial/query.html),
+  [edit](https://m-mirz.github.io/cimoxide/tutorial/edit.html),
+  [write](https://m-mirz.github.io/cimoxide/tutorial/write.html),
+  [validate](https://m-mirz.github.io/cimoxide/tutorial/validate.html),
+  [Network Codes](https://m-mirz.github.io/cimoxide/tutorial/network-codes.html)
+- **How to:** [check a model you received](https://m-mirz.github.io/cimoxide/howto/check.html),
+  [get tables for pandas](https://m-mirz.github.io/cimoxide/howto/pandas.html),
+  [convert another format to CGMES](https://m-mirz.github.io/cimoxide/howto/convert.html)
 
-This runs ENTSO-E's SHACL and SPARQL rules on each file and on all of them together. The severity is
-`sh:Violation`, `sh:Warning` or `sh:Info`. The profiles are detected from the files' headers. A file
-without one is reported and not checked, unless `profiles=["EQ", ...]` says which rules to run on it. `quality=True` adds checks that CGMES does not have, `silence=[...]`
-leaves out rules.
+Its code is in [`examples/`](https://github.com/m-mirz/cimoxide/tree/main/crates/cimoxide-py/examples),
+which the tests run.
 
 ## Everything else
 
@@ -94,18 +68,7 @@ class. It exists for them only: import it under `if TYPE_CHECKING:` and use it w
 
 `CIMOXIDE_PROFILES` names directories with ENTSO-E's RDFS and SHACL files, to use in
 place of the built-in tables. Converting other formats to CGMES is not in the Python package; the
-[command line](https://github.com/m-mirz/cimoxide#converting-to-cgmes-30) does it.
-
-## Examples
-
-In [`examples/`](https://github.com/m-mirz/cimoxide/tree/main/crates/cimoxide-py/examples). Without
-arguments, each uses a model from the repository's submodule.
-
-- `read.py`, `objects.py`, `query.py`, `edit.py`, `write.py`, `validate.py`: the code of the tutorial's
-  chapters; they take the folder of MicroGrid
-- `check.py`: what stands out in a model, for the files of any
-
-`scripts/bench_realgrid.py` times reading, writing and validating.
+command line tool [does it](https://m-mirz.github.io/cimoxide/howto/convert.html).
 
 ## Development
 
@@ -116,3 +79,6 @@ python3 -m venv .venv && source .venv/bin/activate
 pip install maturin pytest
 cd crates/cimoxide-py && maturin develop --release && pytest tests/
 ```
+
+The tests of two examples need pandas and the submodule `testdata/relicapgrid`, and are skipped without them.
+`scripts/bench_realgrid.py` times reading, writing and validating.

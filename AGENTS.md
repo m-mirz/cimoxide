@@ -29,7 +29,7 @@ Formatting is rustfmt's defaults, no `rustfmt.toml`; the generated modules are d
 
 Submodules: `CGMES-AP/` and `NC-AP/` (ENTSO-E's RDFS and SHACL), and in `testdata/`
 `CGMES-Test-Configurations/`, `benchmark-grids/` (for `cimimport`'s tests; the commit gridoxide
-pins) and `relicapgrid/` (for `scripts/relicapgrid`), which only
+pins) and `relicapgrid/` (for `scripts/relicapgrid` and an example of the Python package), which only
 `git submodule update --init --checkout testdata/relicapgrid` fetches.
 
 ## Crates
