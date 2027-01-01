@@ -1,12 +1,14 @@
 from .cimoxide import (
     PyCimDataset as CimDataset,
     PyCimDatasetIter,
+    PyModelSet as ModelSet,
     PyViolation as Violation,
     validate_files,
 )
 
 __all__ = [
     "CimDataset",
+    "ModelSet",
     "Violation",
     "decode_file",
     "decode_files",

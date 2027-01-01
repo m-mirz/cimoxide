@@ -144,14 +144,15 @@ known to be wrong. What the built-in rules leave out or sum up is reported:
 For CGMES 2.4.15 ([loading it](data.md#cgmes-2415)) ENTSO-E has one constraint file for each profile, and
 four for equipment: with or without operation and short-circuit data. A file is checked by those of its
 own profiles, and equipment by the one for the profiles its header declares together. The class of an object
-referred to is looked up in all files. RealGrid takes 5 s.
+referred to is looked up in all files. RealGrid takes 2.7 s.
 
 One difference is left: a rule about the whole model is reported on `global`, or on the object its
 query names, not on the placeholder node it targets.
 
 There is no way to run the hand-written rules on loaded files: they are those of the profiles cimoxide
-was built with. The queries take longer and hold the model in an RDF store too: RealGrid takes 7.2 s
-and 1,000 MB, against 1.1 s and 380 MB without loaded files.
+was built with. The queries take longer and hold the model in an RDF store too: RealGrid takes 5.4 s
+and 1,050 MB, against 1.1 s and 380 MB without loaded files. Most of that is filling the store, on one
+thread; the queries then run in parallel.
 
 The queries need the `sparql-shapes` feature of `cimoxide-validation`, on in all programs and the
 wheel. A build without it warns and runs the hand-written rules.

@@ -287,8 +287,10 @@ fn run_rules(
             *name = format!("urn:cimoxide:file:{i}");
         }
     }
-    // Every file goes into the merge, and into a graph of its own too where rules run on it:
-    // NC's that its profiles' manifests name, CGMES 2.4.15's. CGMES 3.0's run on the merge.
+    // Every file goes into the merge, which CGMES 3.0's rules run on, and into a graph of its own
+    // where rules run on it: NC's that its profiles' manifests name, CGMES 2.4.15's. What no rule
+    // runs on is not filled, as that takes longer than the queries.
+    let merge = plan.iter().any(|(_, file)| file.is_none());
     let alone: HashSet<usize> = plan.iter().filter_map(|(_, file)| *file).collect();
     let graphs: Vec<(Option<&str>, &CimDataset)> = names
         .iter()
@@ -296,7 +298,7 @@ fn run_rules(
         .enumerate()
         .map(|(i, (name, ds))| (alone.contains(&i).then_some(name.as_str()), ds))
         .collect();
-    let store = match CimStore::from_datasets(&graphs) {
+    let store = match CimStore::from_datasets(&graphs, merge) {
         Ok(s) => s,
         Err(e) => {
             report
@@ -306,9 +308,16 @@ fn run_rules(
         }
     };
 
-    for (rule, file) in plan {
+    let reports = crate::par::par_queue(&plan, |&(rule, file)| {
         let graph: Vec<&str> = file.map(|i| names[i].as_str()).into_iter().collect();
+        let mut report = Report::default();
         run(&store, rule, &graph, file, per_file, &mut report);
+        report
+    });
+    for one in reports {
+        report.ran += one.ran;
+        report.failed.extend(one.failed);
+        report.violations.extend(one.violations);
     }
     report
 }

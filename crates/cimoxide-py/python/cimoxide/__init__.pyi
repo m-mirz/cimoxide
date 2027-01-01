@@ -219,6 +219,39 @@ class CimDataset:
         ...
 
 
+class ModelSet:
+    """The files of a model, read once and kept apart, to validate them.
+
+    ``decode_files()`` merges the files, and then a rule about a single file has nothing
+    to check. ``ModelSet(paths).validate(...)`` finds what ``validate_files(paths, ...)``
+    does, and the files are not read again for a second validation or a query.
+    """
+
+    def __init__(self, paths: Sequence[_StrPath]) -> None:
+        """Read the files in parallel. Releases the GIL."""
+        ...
+
+    def __len__(self) -> int:
+        """The number of files."""
+        ...
+
+    def dataset(self) -> CimDataset:
+        """The files merged into one dataset: a copy, as ``decode_files()`` gives it."""
+        ...
+
+    def validate(
+        self,
+        profiles: list[str] | None = None,
+        solved: bool | None = None,
+        common: bool = False,
+        quality: bool = False,
+        silence: list[str] | None = None,
+        strict: bool = False,
+    ) -> list[Violation]:
+        """Validate the files. The parameters are those of ``validate_files()``."""
+        ...
+
+
 def decode_file(path: _StrPath) -> CimDataset: ...
 def decode_files(paths: Sequence[_StrPath]) -> CimDataset: ...
 def decode_str(content: str) -> CimDataset: ...

@@ -16,6 +16,10 @@ it. A file without a header is not checked, and the finding `cimoxide:File.noHea
 name its profiles, for example `profiles=["EQ"]`. The same holds for a header that names no profile cimoxide
 knows, with the finding `cimoxide:File.unknownProfile`.
 
+To validate files more than once, or to query them too, read them with `ModelSet`, which keeps them
+apart: `model = cimoxide.ModelSet(files)`, then `model.validate()` with the same options, and
+`model.dataset()` for the merged dataset.
+
 With `common=True`, the rules that hold for all profiles together run too:
 
 ```python
