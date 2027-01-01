@@ -362,7 +362,7 @@ mod dynamic {
         ))
     }
 
-    /// Import the RDFS the shapes resolve against: the family's own, and every
+    /// Import the RDFS the shapes resolve against: the family's own, and for NC every
     /// other family's for the cross-family class lists.
     fn specs(
         family: &'static Family,
@@ -397,8 +397,8 @@ mod dynamic {
         // allowed lists, and a reference that should have passed starts
         // reporting as the wrong class.
         let mut others = Vec::new();
-        // CGMES 2.4.15's rules name only its own classes.
-        if family.is_cgmes_2_4() {
+        // The rules of CGMES, of either version, name only its own classes.
+        if family.table() == family::CGMES.id {
             return Ok((spec, others));
         }
         for f in families.iter().filter(|f| f.table() != family.table()) {
