@@ -571,13 +571,8 @@ impl PyViolation {
 ///     Enable CIMdesk modeling quality checks (default ``False``).
 /// silence:
 ///     Rule IDs to suppress, e.g. ``["Rule-EQ-1", "Rule-EQ-2"]``.
-/// builtin_sparql:
-///     Only matters with ``CIMOXIDE_PROFILES`` set. ``False`` (default) runs the
-///     ``sh:sparql`` queries of the files it names, like their other rules.
-///     ``True`` runs the built-in versions of them instead, which is faster and
-///     needs less memory.
 #[pyfunction]
-#[pyo3(signature = (paths, profiles=None, solved=None, common=false, quality=false, silence=None, builtin_sparql=false))]
+#[pyo3(signature = (paths, profiles=None, solved=None, common=false, quality=false, silence=None))]
 #[allow(clippy::too_many_arguments)]
 fn validate_files(
     paths: Vec<PathBuf>,
@@ -586,14 +581,13 @@ fn validate_files(
     common: bool,
     quality: bool,
     silence: Option<Vec<String>>,
-    builtin_sparql: bool,
 ) -> PyResult<Vec<PyViolation>> {
     // Decode each file into its own dataset, in parallel.
     let path_refs: Vec<&Path> = paths.iter().map(|p| p.as_path()).collect();
     let per_file: Vec<CimDataset> =
         CimDataset::decode_files_parallel_separate(&path_refs).map_err(map_err)?;
 
-    let mut cfg = cimvalidation::combined_config(
+    let cfg = cimvalidation::combined_config(
         &per_file,
         profiles,
         solved,
@@ -601,7 +595,6 @@ fn validate_files(
         quality,
         silence.unwrap_or_default(),
     );
-    cfg.builtin_sparql = builtin_sparql;
     Ok(violations_to_py(cimvalidation::validate_files(
         per_file, &cfg,
     )))

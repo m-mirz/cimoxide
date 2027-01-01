@@ -31,11 +31,6 @@ pub struct Config {
     /// No file declares a known profile, and the user named no profile: `profiles` is empty
     /// because none is known, not because all are meant.
     pub nothing_declared: bool,
-    /// Check the `sh:sparql` constraints of a family whose shapes were loaded from files
-    /// with our rules ([`sparql`]) instead of the files' own queries: faster, and without
-    /// holding the model in an RDF store too. Our rules are those of the profiles this
-    /// crate was built with, whatever the files say. Without loaded files they always run.
-    pub builtin_sparql: bool,
 }
 
 impl Config {
@@ -112,7 +107,7 @@ pub fn validate_nc_profile_in(
     // Every NC profile's manifest imports the files these come from, and no
     // other code names one.
     if nc_profile_index().1.contains(&profile) {
-        v.extend(in_force("nc", cfg, sparql::nc::validate_local(dataset)));
+        v.extend(in_force("nc", sparql::nc::validate_local(dataset)));
     }
     v
 }
@@ -122,7 +117,7 @@ pub fn validate_nc_profile_in(
 /// dataset. [`validate_crossprofile`] runs this when an NC profile is in play.
 pub fn validate_nc_merged(dataset: &cimmodel::CimDataset, cfg: &Config) -> Vec<Violation> {
     let mut v = bag::validate_profile(dataset, MERGED_PROFILE, nc_shapes(), cfg);
-    v.extend(in_force("nc", cfg, sparql::nc::validate_merged(dataset)));
+    v.extend(in_force("nc", sparql::nc::validate_merged(dataset)));
     v
 }
 
@@ -290,7 +285,6 @@ pub fn validate_profile_local_in(
     let mut v = run_cgmes_in(dataset, set, cgmes_tagged(profile));
     v.extend(in_force(
         "cgmes",
-        cfg,
         sparql::validate_profile_local(dataset, profile, cfg),
     ));
     v
@@ -308,15 +302,13 @@ fn names_nc(profiles: &[String]) -> bool {
 /// The findings of our rules that count. Where a family's shapes were loaded from files,
 /// the files' queries replace our versions of them ([`profile_queries`]). What is left is
 /// what the files declare but not as a query, and what is ours alone.
-fn in_force(family: &'static str, cfg: &Config, mut found: Vec<Violation>) -> Vec<Violation> {
+fn in_force(family: &'static str, mut found: Vec<Violation>) -> Vec<Violation> {
     #[cfg(feature = "sparql-shapes")]
-    if !cfg.builtin_sparql
-        && let Some(rules) = sparql_shapes::loaded(family)
-    {
+    if let Some(rules) = sparql_shapes::loaded(family) {
         found.retain(|v| sparql::is_ours(&v.rule_id) || rules.declares_without_query(&v.rule_id));
     }
     #[cfg(not(feature = "sparql-shapes"))]
-    let _ = (family, cfg, &mut found);
+    let _ = (family, &mut found);
     found
 }
 
@@ -327,9 +319,6 @@ fn profile_queries(
     per_file: &[cimmodel::CimDataset],
     cfg: &Config,
 ) -> Vec<(Option<usize>, Violation)> {
-    if cfg.builtin_sparql {
-        return Vec::new();
-    }
     let report = sparql_shapes::run_loaded(per_file, cfg);
     let failed = report.failed.into_iter().map(|(rule, error)| {
         let finding = Violation {
@@ -356,7 +345,7 @@ fn profile_queries(
     _cfg: &Config,
 ) -> Vec<(Option<usize>, Violation)> {
     #[cfg(feature = "dynamic-shapes")]
-    if !_cfg.builtin_sparql && shape_source::constraint_files("cgmes").is_some() {
+    if shape_source::constraint_files("cgmes").is_some() {
         static WARNED: std::sync::Once = std::sync::Once::new();
         WARNED.call_once(|| {
             eprintln!(
@@ -374,7 +363,7 @@ fn profile_queries(
 /// over threads of its own.
 pub fn validate_crossprofile(dataset: &cimmodel::CimDataset, cfg: &Config) -> Vec<Violation> {
     let (sparql, mut v) = par::par_two(
-        || in_force("cgmes", cfg, sparql::validate_crossprofile(dataset, cfg)),
+        || in_force("cgmes", sparql::validate_crossprofile(dataset, cfg)),
         || validate_crossprofile_shacl(dataset, cfg),
     );
     v.extend(sparql);
@@ -476,9 +465,8 @@ fn unknown_profiles(dataset: &cimmodel::CimDataset, cfg: &Config) -> Option<Viol
 /// in parallel, then crossprofile checks on the merged dataset, then apply rule silencing.
 ///
 /// A family whose shapes were loaded from files ([`shape_source`]) has the files' own
-/// `sh:sparql` queries run too, in place of our versions of them, unless
-/// [`Config::builtin_sparql`] is set. Only here: the functions of the single phases leave
-/// those constraints out.
+/// `sh:sparql` queries run too, in place of our versions of them. Only here: the
+/// functions of the single phases leave those constraints out.
 ///
 /// Consumes `per_file` since it merges them into one dataset for phase 2.
 pub fn validate_files(per_file: Vec<cimmodel::CimDataset>, cfg: &Config) -> Vec<Violation> {

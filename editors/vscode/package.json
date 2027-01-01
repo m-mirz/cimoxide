@@ -392,11 +392,6 @@
           "default": [],
           "markdownDescription": "Rule ids not to report (`cimox validate --silence`)."
         },
-        "cimoxide.validation.builtinSparql": {
-          "type": "boolean",
-          "default": false,
-          "markdownDescription": "With `#cimoxide.schema.profileDirs#` set: check the files' SPARQL constraints with the built-in rules instead of the files' own queries, which is faster and needs less memory (`cimox validate --sparql=builtin`)."
-        },
         "cimoxide.validation.onType": {
           "type": "boolean",
           "default": false,

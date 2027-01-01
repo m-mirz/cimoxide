@@ -179,11 +179,6 @@ pub fn loaded(family_id: &'static str) -> Option<&'static SparqlRules> {
     })
 }
 
-/// Whether any family's constraints were loaded from files.
-pub fn any_loaded() -> bool {
-    family::FAMILIES.iter().any(|f| loaded(f.id).is_some())
-}
-
 /// What a run found.
 #[derive(Debug, Default)]
 pub struct Report {
@@ -559,12 +554,6 @@ fn inject(body: &str, pattern: &str) -> Result<String, String> {
         }
     }
     Err("no group to bind $this in".into())
-}
-
-/// The profile files [`cimschema::profile_file::PROFILES_ENV`] names, as [`SparqlRules`];
-/// `None` when it is unset.
-pub fn from_env() -> Option<Result<SparqlRules, String>> {
-    Pool::from_env().map(SparqlRules::from_pool)
 }
 
 /// [`SparqlRules`] from explicit directories, searched as `CIMOXIDE_PROFILES` is.

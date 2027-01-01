@@ -67,9 +67,8 @@ have the details. For type checkers and completion, `cimoxide.types` has a `Type
 class. It exists for them only: import it under `if TYPE_CHECKING:` and use it with `cast`.
 
 `CIMOXIDE_PROFILES` names directories with ENTSO-E's RDFS and SHACL files, to use in
-place of the built-in tables and rules. `validate_files(..., builtin_sparql=True)` keeps the built-in
-SPARQL rules, which are faster than the files' queries. Converting other formats to CGMES is not in the Python package; the
-command line tool [does it](https://m-mirz.github.io/cimoxide/howto/convert.html).
+place of the built-in tables and rules. Converting other formats to CGMES is not in the Python
+package; the command line tool [does it](https://m-mirz.github.io/cimoxide/howto/convert.html).
 
 ## Development
 

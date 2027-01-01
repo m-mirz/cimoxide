@@ -77,16 +77,10 @@ def test_validate_common_flag():
 PROFILES = os.path.join(os.path.dirname(__file__), "../../..")
 
 
-def test_validate_builtin_sparql():
-    # CIMOXIDE_PROFILES is read once per process, so it has to be set for the whole run.
-    if not os.environ.get("CIMOXIDE_PROFILES"):
-        return
-    # The SvVoltage query reads cim:SvVoltage.ToplogicalNode (sic), so where the
-    # hand-written rule reports SVV.BAD, the query does not.
+def test_validate_runs_the_queries_of_loaded_files():
+    # The SvVoltage query reads cim:SvVoltage.ToplogicalNode (sic), so it does not report
+    # SVV.BAD, which the built-in rule does.
     path = [td("test_sparql_SV_SOLVED_003.xml")]
-    def rules(**options):
-        found = cimoxide.validate_files(path, profiles=["SV"], solved=True, **options)
-        return {v.rule_id for v in found}
-
-    assert "svs456:SvVoltage.v-absoluteLimit" in rules(builtin_sparql=True)
-    assert "svs456:SvVoltage.v-absoluteLimit" not in rules()
+    rules = {v.rule_id for v in cimoxide.validate_files(path, profiles=["SV"], solved=True)}
+    loaded = bool(os.environ.get("CIMOXIDE_PROFILES"))
+    assert ("svs456:SvVoltage.v-absoluteLimit" in rules) != loaded

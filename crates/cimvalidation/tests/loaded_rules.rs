@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use cimmodel::CimDataset;
-use cimvalidation::{Config, shape_source, validate_files};
+use cimvalidation::{Config, shape_source, sparql, validate_files};
 
 const VOLTAGE: &str = "svs456:SvVoltage.v-absoluteLimit";
 
@@ -85,13 +85,10 @@ fn loaded_files_bring_all_their_rules() {
         solved: true,
         ..Config::default()
     };
-    let builtin = Config {
-        builtin_sparql: true,
-        ..cfg.clone()
-    };
     // No node, so no nominal voltage: our rule is silent.
     assert!(rules(&sv, &cfg).contains(VOLTAGE));
-    assert!(!rules(&sv, &builtin).contains(VOLTAGE));
+    let ours = sparql::validate_crossprofile(&sv[0], &cfg);
+    assert!(!ours.iter().any(|v| v.rule_id == VOLTAGE));
     let silenced = Config {
         silenced_rules: vec![VOLTAGE.into()],
         ..cfg
@@ -106,11 +103,10 @@ fn loaded_files_bring_all_their_rules() {
     let found = rules(&headers, &cfg);
     assert!(found.contains("prof10:PROF10-EQ"), "{found:?}");
     assert!(!found.contains("prof10:PROF10-SC"), "{found:?}");
-    let builtin = Config {
-        builtin_sparql: true,
-        ..cfg
-    };
-    assert!(rules(&headers, &builtin).contains("prof10:PROF10-SC"));
+    let mut both = headers[0].clone();
+    both.merge(headers[1].clone());
+    let ours = sparql::validate_crossprofile(&both, &cfg);
+    assert!(ours.iter().any(|v| v.rule_id == "prof10:PROF10-SC"));
 
     std::fs::remove_dir_all(dir).unwrap();
 }

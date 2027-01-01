@@ -128,22 +128,12 @@ are left:
 A family without loaded files keeps its built-in shapes and hand-written rules. A query that fails is
 reported as `cimoxide:Sparql.failed`.
 
-| `cimox validate` | Python `validate_files` | With loaded files |
-|---|---|---|
-| (default) | (default) | the files' queries |
-| `--sparql=files` or `--sparql` | | the same, and an error if there are no files |
-| `--sparql=builtin` | `builtin_sparql=True` | the hand-written rules instead: faster, without the RDF store |
-| `--sparql=both` | | the hand-written rules, and on stderr where the two disagree |
+There is no way to run the hand-written rules on loaded files: they are those of the profiles cimoxide
+was built with. The queries take longer and hold the model in an RDF store too: RealGrid takes 6.4 s
+and 970 MB, against 1.1 s and 380 MB without loaded files.
 
-The hand-written rules are those of the profiles cimoxide was built with, whatever the files say. The
-language server has the setting `cimoxide.validation.builtinSparql`, the MCP server's `validate` the
-argument `builtin_sparql`, and Rust `Config::builtin_sparql`. The queries need the `sparql-shapes`
-feature of `cimoxide-validation`, on in all programs and the wheel; without it the hand-written rules
-run, with a warning.
-
-```bash
-CIMOXIDE_PROFILES=CGMES-AP:NC-AP cimox validate --sparql=both model/*.xml
-```
+The queries need the `sparql-shapes` feature of `cimoxide-validation`, on in all programs and the
+wheel. A build without it warns and runs the hand-written rules.
 
 A model's files go into one store as their merge, where a triple two files both state counts
 once, and an NC file also into a named graph of its own for the rules run on each file.

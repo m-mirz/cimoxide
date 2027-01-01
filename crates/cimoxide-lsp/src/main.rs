@@ -17,8 +17,7 @@
 //!   model set ([`convert`]).
 //!
 //! Initialization options (the VS Code extension sends its settings):
-//! `{ "common": bool, "quality": bool, "silence": [rule ids], "builtinSparql": bool,
-//! "onType": bool }`.
+//! `{ "common": bool, "quality": bool, "silence": [rule ids], "onType": bool }`.
 //! Profile files come from `CIMOXIDE_PROFILES` in the server's environment,
 //! as for `cimox`.
 

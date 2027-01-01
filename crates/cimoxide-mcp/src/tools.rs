@@ -90,8 +90,6 @@ pub fn definitions() -> Value {
                 "common": { "type": "boolean", "description": "Also run the common cross-profile checks (default false)." },
                 "quality": { "type": "boolean", "description": "Also run the modelling-quality checks (default false)." },
                 "silence": { "type": "array", "items": { "type": "string" }, "description": "Rule ids not to report." },
-                "builtin_sparql": { "type": "boolean", "description": "Where ENTSO-E's profile files are loaded (CIMOXIDE_PROFILES), \
-    check their SPARQL constraints with the built-in rules instead of the files' queries: faster on large models (default false)." },
                 "rule": { "type": "string", "description": "Only findings whose rule id contains this text." },
                 "object": { "type": "string", "description": "Only findings about this mRID." },
                 "class": { "type": "string", "description": "Only findings about objects of this class." },
@@ -754,7 +752,6 @@ fn validate(session: &mut Session, args: &Value) -> Result<String, String> {
         common: bool_arg(args, "common"),
         quality: bool_arg(args, "quality"),
         silence: list_arg(args, "silence"),
-        builtin_sparql: bool_arg(args, "builtin_sparql"),
     };
     let rule = str_arg(args, "rule").map(str::to_lowercase);
     let object = str_arg(args, "object");
