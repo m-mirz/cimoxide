@@ -74,7 +74,8 @@ pub fn resolve_profiles(
 
 #[cfg(feature = "dynamic-shapes")]
 pub use dynamic::{
-    PROFILES_ENV, ShapeError, family_of_dir, intern_shapes, load_from, load_pool_table, load_table,
+    PROFILES_ENV, ShapeError, constraint_files, family_of_dir, intern_shapes, load_from,
+    load_pool_table, load_table,
 };
 
 #[cfg(feature = "dynamic-shapes")]
@@ -128,11 +129,13 @@ mod dynamic {
 
     impl std::error::Error for ShapeError {}
 
-    /// A loaded table: shapes and the profile index that selects them.
+    /// A loaded table: shapes, the profile index that selects them, and the
+    /// files they were read from.
     type Loaded = (
         &'static [ShapeDef],
         &'static [(&'static str, &'static str)],
         &'static [&'static str],
+        &'static r::ShapeFiles,
     );
 
     fn explicit() -> &'static Mutex<HashMap<&'static str, Loaded>> {
@@ -222,6 +225,13 @@ mod dynamic {
         &'static [&'static str],
     ) {
         env_loaded(family_id).map_or((generated_iris, generated_codes), |l| (l.1, l.2))
+    }
+
+    /// The files this family's shape table was read from, which its
+    /// `sh:sparql` rules come from too ([`crate::sparql_shapes::loaded`]);
+    /// `None` when the generated table is in force.
+    pub fn constraint_files(family_id: &'static str) -> Option<&'static r::ShapeFiles> {
+        env_loaded(family_id).map(|l| l.3)
     }
 
     /// The loaded table for this family, from an explicit call or the
@@ -322,7 +332,12 @@ mod dynamic {
             .collect();
         let codes: Vec<&'static str> = table.profiles.iter().map(|c| interner.intern(c)).collect();
 
-        Ok((Vec::leak(shapes), Vec::leak(iris), Vec::leak(codes)))
+        Ok((
+            Vec::leak(shapes),
+            Vec::leak(iris),
+            Vec::leak(codes),
+            Box::leak(Box::new(files.clone())),
+        ))
     }
 
     /// Import the RDFS the shapes resolve against: the family's own, and every

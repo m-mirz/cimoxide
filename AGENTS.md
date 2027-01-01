@@ -121,7 +121,9 @@ else none, and a finding says so. To preserve:
 ### Hand-written rules (`crates/cimvalidation/src/sparql/`)
 
 ENTSO-E's `sh:sparql` rules in Rust, read through `sparql::Fields`, whose key is the declaring class
-(`Equipment.inService` on a Breaker). `sparql_shapes` runs the queries as written, and
+(`Equipment.inService` on a Breaker). `sparql_shapes` runs the queries as written, which
+`validate_files` does instead of these rules where the shapes came from files: then only a rule whose
+id the files declare without a query still counts, and our own (`is_ours`).
 `tests/sparql_shapes.rs` lists every difference with its reason (`KNOWN`): a change that moves one
 updates that table.
 

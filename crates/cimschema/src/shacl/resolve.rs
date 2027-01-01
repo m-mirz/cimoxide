@@ -1038,7 +1038,7 @@ pub struct ShapeTable {
 }
 
 /// The files a shape table is read from.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct ShapeFiles {
     /// The constraint files, in the order they are read.
     pub shapes: Vec<std::path::PathBuf>,

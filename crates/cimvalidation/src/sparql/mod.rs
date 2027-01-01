@@ -22,6 +22,15 @@ pub mod topology_not_solved_mas;
 use crate::{Config, Violation, phases};
 use cimmodel::CimDataset;
 
+/// Whether a rule is our own, in no ENTSO-E file: the quality checks and those of
+/// [`phases`].
+#[cfg(feature = "sparql-shapes")]
+pub(crate) fn is_ours(rule_id: &str) -> bool {
+    ["quality:", "eqbd2:", "ph:"]
+        .iter()
+        .any(|prefix| rule_id.starts_with(prefix))
+}
+
 /// Per-profile SPARQL checks that only need data from a single profile's file.
 pub fn validate_profile_local(dataset: &CimDataset, profile: &str, cfg: &Config) -> Vec<Violation> {
     let mut violations: Vec<Violation> = Vec::new();

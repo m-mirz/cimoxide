@@ -107,7 +107,7 @@ pub fn validate_nc_profile_in(
     // Every NC profile's manifest imports the files these come from, and no
     // other code names one.
     if nc_profile_index().1.contains(&profile) {
-        v.extend(sparql::nc::validate_local(dataset));
+        v.extend(in_force("nc", sparql::nc::validate_local(dataset)));
     }
     v
 }
@@ -117,7 +117,7 @@ pub fn validate_nc_profile_in(
 /// dataset. [`validate_crossprofile`] runs this when an NC profile is in play.
 pub fn validate_nc_merged(dataset: &cimmodel::CimDataset, cfg: &Config) -> Vec<Violation> {
     let mut v = bag::validate_profile(dataset, MERGED_PROFILE, nc_shapes(), cfg);
-    v.extend(sparql::nc::validate_merged(dataset));
+    v.extend(in_force("nc", sparql::nc::validate_merged(dataset)));
     v
 }
 
@@ -283,8 +283,78 @@ pub fn validate_profile_local_in(
     }
 
     let mut v = run_cgmes_in(dataset, set, cgmes_tagged(profile));
-    v.extend(sparql::validate_profile_local(dataset, profile, cfg));
+    v.extend(in_force(
+        "cgmes",
+        sparql::validate_profile_local(dataset, profile, cfg),
+    ));
     v
+}
+
+/// Whether one of `profiles` is an NC one. The CGMES codes are checked first, as asking
+/// the NC index loads the NC table.
+fn names_nc(profiles: &[String]) -> bool {
+    let cgmes = cgmes_profile_index().1;
+    profiles
+        .iter()
+        .any(|p| !cgmes.contains(&p.as_str()) && nc_profile_index().1.contains(&p.as_str()))
+}
+
+/// The findings of our rules that count. Where a family's shapes were loaded from files,
+/// the files' queries replace our versions of them ([`profile_queries`]). What is left is
+/// what the files declare but not as a query, and what is ours alone.
+fn in_force(family: &'static str, mut found: Vec<Violation>) -> Vec<Violation> {
+    #[cfg(feature = "sparql-shapes")]
+    if let Some(rules) = sparql_shapes::loaded(family) {
+        found.retain(|v| sparql::is_ours(&v.rule_id) || rules.declares_without_query(&v.rule_id));
+    }
+    #[cfg(not(feature = "sparql-shapes"))]
+    let _ = (family, &mut found);
+    found
+}
+
+/// Run the `sh:sparql` queries of the files the shapes were loaded from. A query that
+/// fails is a finding: otherwise a rule that was not checked looks like one that holds.
+#[cfg(feature = "sparql-shapes")]
+fn profile_queries(
+    per_file: &[cimmodel::CimDataset],
+    cfg: &Config,
+) -> Vec<(Option<usize>, Violation)> {
+    let report = sparql_shapes::run_loaded(per_file, cfg);
+    let failed = report.failed.into_iter().map(|(rule, error)| {
+        let finding = Violation {
+            object_id: String::new(),
+            rule_id: "cimoxide:Sparql.failed".into(),
+            class: String::new(),
+            property: String::new(),
+            message: format!("The query of {rule} failed, so it was not checked: {error}"),
+            severity: "sh:Warning".into(),
+            name: "Sparql.failed".into(),
+            description: "A sh:sparql constraint of the loaded profile files could not be run."
+                .into(),
+        };
+        (None, finding)
+    });
+    report.violations.into_iter().chain(failed).collect()
+}
+
+/// Without `sparql-shapes` the queries of loaded files cannot run, and our rules check
+/// their constraints, which a warning says.
+#[cfg(not(feature = "sparql-shapes"))]
+fn profile_queries(
+    _per_file: &[cimmodel::CimDataset],
+    _cfg: &Config,
+) -> Vec<(Option<usize>, Violation)> {
+    #[cfg(feature = "dynamic-shapes")]
+    if shape_source::constraint_files("cgmes").is_some() {
+        static WARNED: std::sync::Once = std::sync::Once::new();
+        WARNED.call_once(|| {
+            eprintln!(
+                "warning: this build cannot run the SPARQL constraints of the loaded profile \
+                 files; checking the built-in versions of them"
+            );
+        });
+    }
+    Vec::new()
 }
 
 /// Phase 2 — crossprofile: run crossprofile SHACL + cross-profile SPARQL on the merged dataset.
@@ -293,18 +363,11 @@ pub fn validate_profile_local_in(
 /// over threads of its own.
 pub fn validate_crossprofile(dataset: &cimmodel::CimDataset, cfg: &Config) -> Vec<Violation> {
     let (sparql, mut v) = par::par_two(
-        || sparql::validate_crossprofile(dataset, cfg),
+        || in_force("cgmes", sparql::validate_crossprofile(dataset, cfg)),
         || validate_crossprofile_shacl(dataset, cfg),
     );
     v.extend(sparql);
-    // CGMES codes first, as in `validate_profile_local`: data without NC
-    // never loads the NC table.
-    let cgmes = cgmes_profile_index().1;
-    if cfg
-        .profiles
-        .iter()
-        .any(|p| !cgmes.contains(&p.as_str()) && nc_profile_index().1.contains(&p.as_str()))
-    {
+    if names_nc(&cfg.profiles) {
         v.extend(validate_nc_merged(dataset, cfg));
     }
     v
@@ -401,6 +464,10 @@ fn unknown_profiles(dataset: &cimmodel::CimDataset, cfg: &Config) -> Option<Viol
 /// Run full two-phase validation: per-file local checks (header + per-profile SHACL/SPARQL)
 /// in parallel, then crossprofile checks on the merged dataset, then apply rule silencing.
 ///
+/// A family whose shapes were loaded from files ([`shape_source`]) has the files' own
+/// `sh:sparql` queries run too, in place of our versions of them. Only here: the
+/// functions of the single phases leave those constraints out.
+///
 /// Consumes `per_file` since it merges them into one dataset for phase 2.
 pub fn validate_files(per_file: Vec<cimmodel::CimDataset>, cfg: &Config) -> Vec<Violation> {
     validate_files_traced(per_file, cfg)
@@ -418,18 +485,23 @@ pub fn validate_files_traced(
     cfg: &Config,
 ) -> Vec<(Option<usize>, Violation)> {
     let set = per_file.as_slice();
-    let mut violations: Vec<(Option<usize>, Violation)> = par::par_each(set, |ds| {
-        let mut v = validate_header(ds, cfg);
-        for profile in &detect::file_profiles(ds, cfg) {
-            v.extend(validate_profile_local_in(ds, set, profile, cfg));
-        }
-        v.extend(unknown_profiles(ds, cfg));
-        v
-    })
-    .into_iter()
-    .enumerate()
-    .flat_map(|(i, found)| found.into_iter().map(move |v| (Some(i), v)))
-    .collect();
+    let (queried, local) = par::par_two(
+        || profile_queries(set, cfg),
+        || {
+            par::par_each(set, |ds| {
+                let mut v = validate_header(ds, cfg);
+                for profile in &detect::file_profiles(ds, cfg) {
+                    v.extend(validate_profile_local_in(ds, set, profile, cfg));
+                }
+                v.extend(unknown_profiles(ds, cfg));
+                v
+            })
+        },
+    );
+    let mut violations: Vec<(Option<usize>, Violation)> = (local.into_iter())
+        .enumerate()
+        .flat_map(|(i, found)| found.into_iter().map(move |v| (Some(i), v)))
+        .collect();
 
     let mut merged = cimmodel::CimDataset::new();
     for ds in per_file {
@@ -440,6 +512,7 @@ pub fn validate_files_traced(
             .into_iter()
             .map(|v| (None, v)),
     );
+    violations.extend(queried);
 
     if !cfg.silenced_rules.is_empty() {
         let silenced: HashSet<&str> = cfg.silenced_rules.iter().map(String::as_str).collect();

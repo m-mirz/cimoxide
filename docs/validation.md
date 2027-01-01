@@ -15,9 +15,9 @@ rules run on it, which the warning `cimoxide:File.noHeader` or `cimoxide:File.un
 - `sh:datatype`, `sh:nodeKind` and `sh:closed` are checked against the text as written, so a
   malformed number or an undeclared property is reported.
 - A finding is reported once per element and rule.
-- The SSH rule `IdentifiedObject.mRID-cardinality` applies only to elements written as
-  `cim:Equipment` (9,070 on RealGrid). Its rule id is shared by every profile, so `--silence`
-  hides a missing mRID in EQ too.
+- `IdentifiedObject.mRID-cardinality` does not ask for an mRID where a CGMES file only adds to an
+  object (`rdf:about`). The SSH shape for `cim:Equipment` does, and as written would report 9,070
+  objects on RealGrid, whose EQ file has the mRIDs.
 - The 186 CGMES `sh:sparql` constraints and NCP's 35 are hand-written in
   `crates/cimvalidation/src/sparql/`. NCP's Complex files run once on the merged dataset.
 - Not covered for NC, reported as skips: 119 `cim16:`/`cim17:` target classes.
@@ -113,18 +113,27 @@ Common without TTL backing.
 | CIMdesk quality | 15 | n/a | n/a |
 | **Total** | **186** | **186** | **100.0%** |
 
-## The profiles' own queries (`--sparql`)
+## The profiles' own queries
 
-`cimox validate --sparql` runs the constraints' `sh:select` queries as written, with oxigraph
-through `cimsparql`, in place of the hand-written rules they cover; `--sparql=both` keeps the
-hand-written findings and lists on stderr where the two disagree. Python:
-`validate_files(..., sparql=True)`. The queries come from the files `CIMOXIDE_PROFILES` names
-(220 constraints in `CGMES-AP` and `NC-AP`); behind the `sparql-shapes` feature of
-`cimoxide-validation`, on in `cimox` and the wheel.
+Where a family's rules are loaded from files (`CIMOXIDE_PROFILES`), all of them are the files': the
+shapes, and the `sh:select` queries of the `sh:sparql` constraints, run as written with oxigraph
+through `cimsparql` (220 constraints in `CGMES-AP` and `NC-AP`). Of the hand-written rules only these
+are left:
 
-```bash
-CIMOXIDE_PROFILES=CGMES-AP:NC-AP cimox validate --sparql=both model/*.xml
-```
+- those for constraints the files have, but not as a query, and the shape table cannot express
+  (PROF10, dangling references, the instance counts under [Skipped constraints](#skipped-constraints)).
+  A rule the files do not have does not run.
+- cimoxide's own: the quality checks and the rules for unbalanced grids.
+
+A family without loaded files keeps its built-in shapes and hand-written rules. A query that fails is
+reported as `cimoxide:Sparql.failed`.
+
+There is no way to run the hand-written rules on loaded files: they are those of the profiles cimoxide
+was built with. The queries take longer and hold the model in an RDF store too: RealGrid takes 6.4 s
+and 970 MB, against 1.1 s and 380 MB without loaded files.
+
+The queries need the `sparql-shapes` feature of `cimoxide-validation`, on in all programs and the
+wheel. A build without it warns and runs the hand-written rules.
 
 A model's files go into one store as their merge, where a triple two files both state counts
 once, and an NC file also into a named graph of its own for the rules run on each file.
@@ -135,8 +144,8 @@ is joined with the shape's targets, matched literally, and `$PATH` replaced by i
 query runs once. On merged RealGrid the 105 that apply take 5.9 s; the store holds the model a
 second time.
 
-The hand-written rules stay the default: several queries cannot report what their description
-says, and those rules implement the description. `crates/cimvalidation/tests/sparql_shapes.rs` runs
+The two do not find the same: several queries cannot report what their description says, and the
+hand-written rules implement the description. `crates/cimvalidation/tests/sparql_shapes.rs` runs
 both on the rules' fixtures and the CGMES conformance sets and fails on any difference not
 listed with its reason. Of the 25 listed, 15 queries can never fire (misspelt or undefined
 names such as `SvVoltage.ToplogicalNode`, `STRENDS(str(?value), ".")` for a whole number,
