@@ -108,7 +108,7 @@ fn nc_shapes_codegen_stable() {
     h.update(std::fs::read(shacl_out.join("nc_profiles.rs")).unwrap());
     let hash: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
     assert_eq!(
-        hash, "c039ba3404041ee19262f662a198fc4cc65118e0fdd248c95819aa1687f70295",
+        hash, "af07e1ebc33fa6d57febf84b7e551d0f2caae165052a689f325875e3b65d9765",
         "NC shape table drifted — rerun to update hash"
     );
 }

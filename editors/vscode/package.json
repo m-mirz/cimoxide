@@ -400,7 +400,7 @@
         "cimoxide.schema.profileDirs": {
           "type": "string",
           "default": "",
-          "markdownDescription": "Directories of ENTSO-E profile files (RDFS, SHACL, PROF) to load class and shape tables from instead of the built-in ones, such as a checkout of `CGMES-AP` and `NC-AP` (`CIMOXIDE_PROFILES`; a `PATH`-style list). Each file is sorted by what it declares, wherever it sits."
+          "markdownDescription": "Directories of ENTSO-E profile files (RDFS, SHACL, PROF) to load class and shape tables from instead of the built-in ones, such as a checkout of `CGMES-AP` and `NC-AP`, or of the profiles of CGMES 2.4.15 (`CIMOXIDE_PROFILES`; a `PATH`-style list). Each file is sorted by what it declares, wherever it sits."
         },
         "cimoxide.mcp.enabled": {
           "type": "boolean",

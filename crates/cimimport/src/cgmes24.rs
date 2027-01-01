@@ -31,6 +31,12 @@ impl std::fmt::Display for Cgmes24Error {
 
 impl std::error::Error for Cgmes24Error {}
 
+impl Cgmes24Error {
+    pub(crate) fn other_tables() -> Self {
+        Cgmes24Error(crate::OTHER_TABLES.to_string())
+    }
+}
+
 /// 2.4.15's profiles, by the name in `http://entsoe.eu/CIM/<name>/<version>`,
 /// and 3.0's that take their content. `TopologyBoundary` has no successor
 /// ([`boundary_topology`]).

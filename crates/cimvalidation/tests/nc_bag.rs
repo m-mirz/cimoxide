@@ -257,8 +257,16 @@ fn a_reference_outside_the_dataset_is_not_a_value_type_violation() {
 fn shapes_run_only_for_their_own_profiles() {
     let ds = dataset(CONTINGENCY, ELEMENT);
     let cfg = Config::default();
-    // SensitivityMatrix does not import the Contingency constraints.
-    assert!(validate_nc_profile(&ds, "SM", &cfg).is_empty());
+    // SensitivityMatrix does not import the Contingency constraints. Its own say that it does
+    // not have these classes.
+    let found = validate_nc_profile(&ds, "SM", &cfg);
+    assert!(!found.is_empty());
+    assert!(
+        found
+            .iter()
+            .all(|v| v.rule_id == "sm:AllowedClasses-property"),
+        "{found:#?}"
+    );
     // An unknown code selects nothing rather than everything.
     assert!(validate_nc_profile(&ds, "NOT_A_PROFILE", &cfg).is_empty());
 }

@@ -72,6 +72,14 @@ pub fn resolve_profiles(
     }
 }
 
+/// Whether the CGMES rules in force are those of CGMES 2.4.15, which only files supply.
+pub(crate) fn is_cgmes_2_4() -> bool {
+    #[cfg(feature = "dynamic-shapes")]
+    return dynamic::is_cgmes_2_4();
+    #[cfg(not(feature = "dynamic-shapes"))]
+    false
+}
+
 #[cfg(feature = "dynamic-shapes")]
 pub use dynamic::{
     PROFILES_ENV, ShapeError, constraint_files, family_of_dir, intern_shapes, load_from,
@@ -136,6 +144,7 @@ mod dynamic {
         &'static [(&'static str, &'static str)],
         &'static [&'static str],
         &'static r::ShapeFiles,
+        &'static Family,
     );
 
     fn explicit() -> &'static Mutex<HashMap<&'static str, Loaded>> {
@@ -170,10 +179,10 @@ mod dynamic {
         }
         let loaded = load(family, dir)?;
         let mut map = explicit().lock().unwrap();
-        if map.contains_key(family.id) {
+        if map.contains_key(family.table()) {
             return Err(ShapeError::AlreadyLoaded);
         }
-        map.insert(family.id, loaded);
+        map.insert(family.table(), loaded);
         Ok(())
     }
 
@@ -234,6 +243,11 @@ mod dynamic {
         env_loaded(family_id).map(|l| l.3)
     }
 
+    /// Whether the CGMES table in force is one of CGMES 2.4.15.
+    pub(super) fn is_cgmes_2_4() -> bool {
+        env_loaded("cgmes").is_some_and(|l| l.4.is_cgmes_2_4())
+    }
+
     /// The loaded table for this family, from an explicit call or the
     /// environment, or `None` to use the generated one.
     fn env_loaded(family_id: &'static str) -> Option<Loaded> {
@@ -248,8 +262,9 @@ mod dynamic {
             return *cached;
         }
 
-        let loaded = match (Pool::from_env(), bag_family(family_id)) {
-            (Some(pool), Ok(family)) if !pool.files(family, Role::Shapes).is_empty() => {
+        let pool = Pool::from_env();
+        let loaded = match (pool, pool.and_then(|p| p.family(family_id))) {
+            (Some(pool), Some(family)) if !pool.files(family, Role::Shapes).is_empty() => {
                 match load_pool(family, pool) {
                     Ok(l) => Some(l),
                     Err(e) => {
@@ -284,7 +299,9 @@ mod dynamic {
         // `NC-AP/NCP/SHACL` → `NC-AP`: the family's repository, beside which the
         // other families' repositories sit.
         let root = dir.parent().and_then(Path::parent);
-        build(family, &files, &|f| vocabulary(f, dir, root))
+        build(family, &files, family::FAMILIES, &|f| {
+            vocabulary(f, dir, root)
+        })
     }
 
     /// The same from the files a [`Pool`] found, every family's vocabulary
@@ -295,7 +312,10 @@ mod dynamic {
             manifests: pool.files(family, Role::Manifest),
             descriptors: pool.files(family, Role::Descriptor),
         };
-        build(family, &files, &|f| {
+        let families: Vec<&'static Family> = (family::FAMILIES.iter())
+            .filter_map(|f| pool.family(f.id))
+            .collect();
+        build(family, &files, &families, &|f| {
             Vocabulary::Files(pool.files(f, Role::Vocabulary))
         })
     }
@@ -309,9 +329,10 @@ mod dynamic {
     fn build(
         family: &'static Family,
         files: &r::ShapeFiles,
+        families: &[&'static Family],
         vocabulary: &dyn Fn(&'static Family) -> Vocabulary,
     ) -> Result<Loaded, ShapeError> {
-        let (spec, others) = specs(family, vocabulary)?;
+        let (spec, others) = specs(family, families, vocabulary)?;
         let other_refs: Vec<&cimschema::model::CimSpecification> = others.iter().collect();
 
         let mut collector = SkipCollector::new();
@@ -337,6 +358,7 @@ mod dynamic {
             Vec::leak(iris),
             Vec::leak(codes),
             Box::leak(Box::new(files.clone())),
+            family,
         ))
     }
 
@@ -344,6 +366,7 @@ mod dynamic {
     /// other family's for the cross-family class lists.
     fn specs(
         family: &'static Family,
+        families: &[&'static Family],
         vocabulary: &dyn Fn(&'static Family) -> Vocabulary,
     ) -> Result<
         (
@@ -374,7 +397,11 @@ mod dynamic {
         // allowed lists, and a reference that should have passed starts
         // reporting as the wrong class.
         let mut others = Vec::new();
-        for f in family::FAMILIES.iter().filter(|f| f.id != family.id) {
+        // CGMES 2.4.15's rules name only its own classes.
+        if family.is_cgmes_2_4() {
+            return Ok((spec, others));
+        }
+        for f in families.iter().filter(|f| f.table() != family.table()) {
             match import(f, vocabulary(f)) {
                 Ok(s) => others.push(s),
                 Err(e) => eprintln!(
@@ -424,6 +451,10 @@ mod dynamic {
                         .parent()
                         .map(|dir| repos.join(dir))
                 }),
+                // CGMES 2.4.15 has its shapes a level deeper, in `CGMES/Enhanced/SHACL`.
+                tail.as_ref()
+                    .zip(root.parent())
+                    .map(|(tail, repo)| repo.join(tail)),
             ]
         });
         candidates

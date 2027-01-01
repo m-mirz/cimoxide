@@ -104,10 +104,10 @@ mod dynamic {
         }
         let classes = load_table(family.id, dir)?;
         let mut map = explicit().lock().unwrap();
-        if map.contains_key(family.id) {
+        if map.contains_key(family.table()) {
             return Err(SchemaError::AlreadyLoaded);
         }
-        map.insert(family.id, classes);
+        map.insert(family.table(), classes);
         Ok(())
     }
 
@@ -121,7 +121,7 @@ mod dynamic {
         let Some(pool) = Pool::from_env() else {
             return generated;
         };
-        let Some(family) = family::by_id(family_id) else {
+        let Some(family) = pool.family(family_id) else {
             return generated;
         };
         let files = pool.files(family, Role::Vocabulary);
