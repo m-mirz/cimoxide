@@ -68,7 +68,7 @@ fn loaded_files_bring_all_their_rules() {
                 &text[to..]
             )
         }
-        // A rule that is no query, which ours stands in for: gone from the files for SC.
+        // A rule that is no `sh:sparql`, under another name for SC.
         "61970-600-1_Prof10-Header-AP-Con-Complex-SHACL.ttl" => {
             text.replace("prof10:PROF10-SC", "prof10:Renamed")
         }
@@ -103,6 +103,7 @@ fn loaded_files_bring_all_their_rules() {
     let found = rules(&headers, &cfg);
     assert!(found.contains("prof10:PROF10-EQ"), "{found:?}");
     assert!(!found.contains("prof10:PROF10-SC"), "{found:?}");
+    assert!(found.contains("prof10:Renamed"), "{found:?}");
     let mut both = headers[0].clone();
     both.merge(headers[1].clone());
     let ours = sparql::validate_crossprofile(&both, &cfg);

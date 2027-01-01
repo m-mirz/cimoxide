@@ -120,7 +120,8 @@ pub const MANIFEST: &[(&str, &str)] = &[
 pub const CROSS_PROFILES: &[&str] = &["DL", "DY", "GL", "OP", "SV", "TP"];
 
 /// The constraint files the shape table runs nothing of, because every
-/// constraint in them is `sh:sparql`, tagged for the runner of those queries
+/// constraint in them is `sh:sparql` or can only be checked by a query
+/// ([`super::as_query`]), tagged for the runner of those queries
 /// (`cimvalidation::sparql_shapes`). Tags as in [`MANIFEST`], and `!S` for a
 /// SolvedMAS file, run on the merged dataset when it is solved.
 pub const SPARQL_ONLY: &[(&str, &str)] = &[
@@ -171,6 +172,8 @@ pub const SPARQL_ONLY: &[(&str, &str)] = &[
     ),
     ("61970-457_Dynamics-AP-Con-Complex-SHACL", "DY"),
     ("61970-600-1_AllProfiles-AP-Con-Complex-SHACL", "COMMON"),
+    ("61970-456_StateVariables-AP-Con-Complex-SHACL", "SV"),
+    ("61970-600-1_Prof10-Header-AP-Con-Complex-SHACL", "HDR"),
     (
         "61970-600-1_AllProfiles-AP-Con-Complex-SolvedMAS-SHACL",
         "COMMON!S",

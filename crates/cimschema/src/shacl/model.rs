@@ -212,7 +212,9 @@ pub struct FileResults {
     pub prefixes: HashMap<String, String>,
     /// The file's `sh:sparql` constraints, in the order of their shapes' ids.
     pub sparql: Vec<SparqlConstraint>,
-    /// The id of everything the file describes and has not deactivated: among them its
-    /// rules, also those of a kind that is not imported.
-    pub declared: std::collections::HashSet<String>,
+    /// The constraints of its shapes that a shape table has no form for, written as queries
+    /// ([`super::as_query`]). Not in [`Self::sparql`], which has what the file states.
+    pub as_query: Vec<SparqlConstraint>,
+    /// The shapes of that kind with a constraint that could not be written so, and why.
+    pub not_as_query: Vec<(String, String)>,
 }

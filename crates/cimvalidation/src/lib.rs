@@ -122,7 +122,7 @@ pub fn validate_nc_profile_in(
 pub fn validate_nc_merged(dataset: &cimmodel::CimDataset, cfg: &Config) -> Vec<Violation> {
     let mut v = bag::validate_profile(dataset, MERGED_PROFILE, nc_shapes(), cfg);
     let mut ours = sparql::nc::validate_merged(dataset);
-    if as_written("nc", cfg) {
+    if cfg.strict {
         sparql::common_solved_mas::at_missing_object(&mut ours);
     }
     v.extend(in_force("nc", ours));
@@ -336,12 +336,11 @@ pub(crate) fn as_written(family: &'static str, cfg: &Config) -> bool {
 }
 
 /// The findings of our rules that count. Where a family's shapes were loaded from files,
-/// the files' queries replace our versions of them ([`profile_queries`]). What is left is
-/// what the files declare but not as a query, and what is ours alone.
+/// those do all of its rules ([`profile_queries`]), and what is left is what is ours alone.
 fn in_force(family: &'static str, mut found: Vec<Violation>) -> Vec<Violation> {
     #[cfg(feature = "sparql-shapes")]
-    if let Some(rules) = sparql_shapes::loaded(family) {
-        found.retain(|v| sparql::is_ours(&v.rule_id) || rules.declares_without_query(&v.rule_id));
+    if sparql_shapes::loaded(family).is_some() {
+        found.retain(|v| sparql::is_ours(&v.rule_id));
     }
     #[cfg(not(feature = "sparql-shapes"))]
     let _ = (family, &mut found);

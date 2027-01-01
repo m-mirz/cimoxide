@@ -125,8 +125,8 @@ else none, and a finding says so. To preserve:
 
 ENTSO-E's `sh:sparql` rules in Rust, read through `sparql::Fields`, whose key is the declaring class
 (`Equipment.inService` on a Breaker). `sparql_shapes` runs the queries as written, which
-`validate_files` does instead of these rules where the shapes came from files: then only a rule whose
-id the files declare without a query still counts, and our own (`is_ours`).
+`validate_files` does instead of these rules where the shapes came from files: then only our own still
+count (`is_ours`). Shapes the table has no form for run as queries as well (`cimschema::shacl::as_query`).
 `tests/sparql_shapes.rs` lists every difference with its reason (`KNOWN`): a change that moves one
 updates that table. With `Config::strict` the rules in `strict.rs` stand in for those, and the test
 allows no difference, in number either: a query that differs from its rule needs an entry in both.
