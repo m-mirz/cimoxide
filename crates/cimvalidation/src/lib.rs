@@ -299,6 +299,20 @@ fn names_nc(profiles: &[String]) -> bool {
         .any(|p| !cgmes.contains(&p.as_str()) && nc_profile_index().1.contains(&p.as_str()))
 }
 
+/// Whether a family's rules run as their files state them, which they do where its shapes
+/// were loaded from files: the findings are then the results SHACL defines, also where a
+/// rule is known to be wrong. The built-in tables leave out an mRID that only EQ has to
+/// write and types a file cannot know, and report a rule once for each element.
+pub(crate) fn as_written(family: &'static str) -> bool {
+    #[cfg(feature = "dynamic-shapes")]
+    return shape_source::constraint_files(family).is_some();
+    #[cfg(not(feature = "dynamic-shapes"))]
+    {
+        let _ = family;
+        false
+    }
+}
+
 /// The findings of our rules that count. Where a family's shapes were loaded from files,
 /// the files' queries replace our versions of them ([`profile_queries`]). What is left is
 /// what the files declare but not as a query, and what is ours alone.
