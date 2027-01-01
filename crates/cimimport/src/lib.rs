@@ -209,8 +209,21 @@ pub fn pandapower(
 /// Told by [`cimmodel::CimDataset::is_cgmes_2_4`], as the file name says
 /// nothing: not one of the [`Format`]s.
 pub fn cgmes24(files: &[(&str, &str)]) -> Result<Converted, Cgmes24Error> {
-    cgmes24::convert(files)
+    match builds_cgmes_3() {
+        true => cgmes24::convert(files),
+        false => Err(Cgmes24Error::other_tables()),
+    }
 }
+
+/// Whether the class tables in force are of CGMES 3.0, whose objects the converters make:
+/// `CIMOXIDE_PROFILES` may have put those of 2.4.15 in their place.
+fn builds_cgmes_3() -> bool {
+    (cimmodel::registry::type_registry().by_type_name("BoundaryPoint")).is_some()
+}
+
+/// What an error says where [`builds_cgmes_3`] does not hold.
+const OTHER_TABLES: &str = "converting makes CGMES 3.0, but the profiles loaded are those of \
+                            another version: run it without CIMOXIDE_PROFILES";
 
 /// The formats the converters read, by file name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -297,6 +310,8 @@ pub enum ConvertError {
     Added(String, String),
     /// A file that adds to another, without the other.
     Alone(String),
+    /// The class tables loaded are not those of CGMES 3.0.
+    OtherTables,
     Matpower(MatpowerError),
     Ucte(UcteError),
     Psse(PsseError),
@@ -327,6 +342,7 @@ impl std::fmt::Display for ConvertError {
                      too"
                 )
             }
+            ConvertError::OtherTables => f.write_str(OTHER_TABLES),
             ConvertError::Matpower(e) => write!(f, "{e}"),
             ConvertError::Ucte(e) => write!(f, "{e}"),
             ConvertError::Psse(e) => write!(f, "{e}"),
@@ -347,6 +363,9 @@ pub fn convert(
     bytes: &[u8],
     options: &Options,
 ) -> Result<Converted, ConvertError> {
+    if !builds_cgmes_3() {
+        return Err(ConvertError::OtherTables);
+    }
     match Format::told(file_name, bytes) {
         // MATPOWER cases are ASCII; a stray byte in a comment costs only
         // that character.
@@ -365,6 +384,9 @@ pub fn convert(
 
 /// As [`convert`], but gives the model's objects and writes no text.
 pub fn read(file_name: &str, bytes: &[u8], options: &Options) -> Result<Model, ConvertError> {
+    if !builds_cgmes_3() {
+        return Err(ConvertError::OtherTables);
+    }
     let stem = stem(file_name);
     match Format::told(file_name, bytes) {
         Some(Format::Matpower) => matpower::parse::parse(&String::from_utf8_lossy(bytes))
@@ -460,7 +482,7 @@ pub fn read_with(
     added: &[(&str, &[u8])],
     options: &Options,
 ) -> Result<Model, ConvertError> {
-    if added.is_empty() {
+    if added.is_empty() || !builds_cgmes_3() {
         return read(file_name, bytes, options);
     }
     let mut files: [Option<(&str, &[u8])>; ADDING.len()] = [None; ADDING.len()];

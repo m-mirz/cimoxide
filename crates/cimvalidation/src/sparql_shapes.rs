@@ -16,6 +16,8 @@
 //!   Complex shapes they all sit in, gated by their file's tag
 //!   ([`cimschema::shacl::cgmes_manifest::sparql_tags`]): its profile in play, `!NS` when the
 //!   model is not solved, `!S` when it is, `COMMON` with common checks on.
+//! - **CGMES 2.4.15** constraints run on each file they are for, as its constraint files are
+//!   written for one.
 //! - **NC** constraints follow NC's manifests: a file a profile's manifest imports runs on
 //!   each file of that profile, one only the combined manifest imports on the merge.
 //!
@@ -65,7 +67,7 @@ impl SparqlRules {
     /// be read is left out, as the table's loader left it out, with a warning.
     fn from_files(family: &'static Family, files: &ShapeFiles) -> Result<SparqlRules, String> {
         let mut out = SparqlRules::default();
-        let nc_tags = nc_tags(family, &files.manifests)?;
+        let nc_tags = file_tags(family, files)?;
         for path in &files.shapes {
             let _ = out.add_file(family, path, nc_tags.as_ref());
         }
@@ -76,10 +78,15 @@ impl SparqlRules {
     /// NC's manifests for where its constraints run.
     pub fn from_pool(pool: &Pool) -> Result<SparqlRules, String> {
         let mut out = SparqlRules::default();
-        for family in family::FAMILIES {
-            let nc_tags = nc_tags(family, &pool.files(family, Role::Manifest))?;
-            for path in pool.files(family, Role::Shapes) {
-                out.add_file(family, &path, nc_tags.as_ref())?;
+        for family in family::FAMILIES.iter().filter_map(|f| pool.family(f.id)) {
+            let files = ShapeFiles {
+                shapes: pool.files(family, Role::Shapes),
+                manifests: pool.files(family, Role::Manifest),
+                descriptors: Vec::new(),
+            };
+            let nc_tags = file_tags(family, &files)?;
+            for path in &files.shapes {
+                out.add_file(family, path, nc_tags.as_ref())?;
             }
         }
         Ok(out)
@@ -130,16 +137,19 @@ impl SparqlRules {
     }
 }
 
-/// Constraint file → the profiles whose manifests import it, for a family that ships
-/// manifests.
-fn nc_tags(
+/// Constraint file → the files it runs on: for a family that ships manifests, the profiles
+/// whose manifests import it, for CGMES 2.4.15 what it says itself. `None` for CGMES 3.0.
+fn file_tags(
     family: &Family,
-    manifests: &[PathBuf],
+    files: &ShapeFiles,
 ) -> Result<Option<HashMap<String, Vec<String>>>, String> {
+    if family.is_cgmes_2_4() {
+        return Ok(Some(cimschema::shacl::resolve::tags_2_4(&files.shapes)));
+    }
     if family.shacl_manifest.is_some() {
         return Ok(None);
     }
-    cimschema::shacl::resolve::profile_files_of(manifests)
+    cimschema::shacl::resolve::profile_files_of(&files.manifests)
         .map(Some)
         .map_err(|e| format!("{} manifests: {e}", family.id))
 }
@@ -151,7 +161,11 @@ pub fn loaded(family_id: &'static str) -> Option<&'static SparqlRules> {
     let files = crate::shape_source::constraint_files(family_id)?;
     let mut cache = RULES.lock().unwrap();
     *cache.entry(family_id).or_insert_with(|| {
-        match SparqlRules::from_files(family::by_id(family_id)?, files) {
+        let family = match crate::shape_source::is_cgmes_2_4() && family_id == "cgmes" {
+            true => &family::CGMES_2_4,
+            false => family::by_id(family_id)?,
+        };
+        match SparqlRules::from_files(family, files) {
             Ok(rules) => {
                 for (rule, why) in &rules.skipped {
                     eprintln!("warning: rule {rule} not run: {why}");
@@ -233,7 +247,18 @@ fn run_rules(
             continue;
         }
         for tag in &rule.tags {
-            if tag == crate::MERGED_PROFILE {
+            if rule.family.is_cgmes_2_4() {
+                let runs = |p: &Vec<String>| {
+                    tag == "HDR" || cimschema::cgmes24::file_tags(p).contains(tag)
+                };
+                if tag == "HDR" || tag.split('+').any(has) {
+                    plan.extend(
+                        (file_profiles.iter().enumerate())
+                            .filter(|(_, profiles)| runs(profiles))
+                            .map(|(i, _)| (rule, Some(i))),
+                    );
+                }
+            } else if tag == crate::MERGED_PROFILE {
                 if nc_in_play {
                     plan.push((rule, None));
                 }
@@ -262,13 +287,14 @@ fn run_rules(
             *name = format!("urn:cimoxide:file:{i}");
         }
     }
-    // Every file goes into the merge; an NC file into a graph of its own too, for the
-    // rules its profiles' manifests run on each file. CGMES's all run on the merge.
+    // Every file goes into the merge, and into a graph of its own too where rules run on it:
+    // NC's that its profiles' manifests name, CGMES 2.4.15's. CGMES 3.0's run on the merge.
+    let alone: HashSet<usize> = plan.iter().filter_map(|(_, file)| *file).collect();
     let graphs: Vec<(Option<&str>, &CimDataset)> = names
         .iter()
         .zip(per_file)
-        .zip(&file_profiles)
-        .map(|((name, ds), profiles)| (crate::names_nc(profiles).then_some(name.as_str()), ds))
+        .enumerate()
+        .map(|(i, (name, ds))| (alone.contains(&i).then_some(name.as_str()), ds))
         .collect();
     let store = match CimStore::from_datasets(&graphs) {
         Ok(s) => s,

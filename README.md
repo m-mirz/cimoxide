@@ -77,6 +77,13 @@ read it:
 CIMOXIDE_PROFILES=CGMES-AP:NC-AP cimox validate model/*.xml
 ```
 
+With ENTSO-E's [profiles for CGMES 2.4.15](https://github.com/entsoe/application-profiles-library/tree/cgmes-v2-4)
+it validates and queries 2.4.15 models as what they are, not converted:
+
+```bash
+CIMOXIDE_PROFILES=CGMES-AP-2.4.15 cimox validate model_2.4.15/*.xml
+```
+
 ## Rust
 
 Every object is an `Element`: its class, its mRID and its fields as written. There are no generated

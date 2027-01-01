@@ -126,6 +126,9 @@ impl<'a> Values<'a> {
 
 type Fields = FieldMap;
 
+/// The [`Target::SubjectsOf`] that every element is, and the label of a path to its classes.
+const RDF_TYPE: &str = "rdf:type";
+
 /// Which elements a shape table reads: its own family's.
 ///
 /// Not a convenience — the families' shapes would otherwise reach each other's
@@ -322,7 +325,8 @@ fn path_label(path: &Path) -> std::borrow::Cow<'static, str> {
         Path::Chain(steps) => match steps.first() {
             Some(Step::Forward(f)) => Cow::Borrowed(f),
             Some(Step::Inverse(f)) => inverse(f),
-            _ => Cow::Borrowed(""),
+            Some(Step::Type) => Cow::Borrowed(RDF_TYPE),
+            None => Cow::Borrowed(""),
         },
     }
 }
@@ -752,7 +756,7 @@ fn build_indexes<'a>(
                 }
             }
             for field in subject_fields {
-                if f.contains_key(*field) {
+                if *field == RDF_TYPE || f.contains_key(*field) {
                     let r = Resolved::new(source, mrid, entry, f);
                     subjects.get_mut(field).expect("seeded above").push(r);
                 }

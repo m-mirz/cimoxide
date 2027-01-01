@@ -23,6 +23,9 @@ use crate::model::{CimSpecification, CimType};
 use crate::shacl::model::{ConstraintInfo, FileResults, LITERALS, NEGATED, ShapeInfo, UNSUPPORTED};
 use crate::shacl::skip::SkipCollector;
 
+/// As a path, and as the key of [`Target::SubjectsOf`].
+const RDF_TYPE: &str = "rdf:type";
+
 // ---------------------------------------------------------------------------
 // Resolved model
 // ---------------------------------------------------------------------------
@@ -155,6 +158,7 @@ pub struct PropShape {
 #[derive(Debug, Clone)]
 pub enum Target {
     Class(Vec<String>),
+    /// By field key, or `rdf:type` for every element.
     SubjectsOf(String),
 }
 
@@ -561,8 +565,13 @@ fn resolve_shape(
                 }
             },
             "targetSubjectsOf" => {
-                targets.push(Target::SubjectsOf(field_key(&t.value).to_string()));
-                closed_targets.push(Target::SubjectsOf(field_key(&t.value).to_string()));
+                // Every element has a class, which is no field of its own.
+                let field = match t.value.as_str() {
+                    RDF_TYPE => RDF_TYPE,
+                    other => field_key(other),
+                };
+                targets.push(Target::SubjectsOf(field.to_string()));
+                closed_targets.push(Target::SubjectsOf(field.to_string()));
             }
             other => {
                 collector.push(
@@ -732,6 +741,8 @@ fn resolve_path(segs: &[String]) -> Result<Path, &'static str> {
         [one] if one == "^rdf:type" => {
             Err("instance count of a class (`[ sh:inversePath rdf:type ]`), written by hand")
         }
+        // The element's own classes.
+        [one] if one == RDF_TYPE => Ok(Path::Chain(vec![Step::Type])),
         [one] => decode_path(one).ok_or("unsupported path form"),
         _ => {
             let mut steps = Vec::with_capacity(segs.len());
@@ -1074,6 +1085,12 @@ impl ShapeFiles {
             return Err(format!("no SHACL .ttl files in {}", dir.display()).into());
         }
         let manifests = near(dir, family, Role::Manifest);
+        if family.is_cgmes_2_4() {
+            return Ok(ShapeFiles {
+                shapes,
+                ..ShapeFiles::default()
+            });
+        }
         if family.shacl_manifest.is_none() && manifests.is_empty() {
             return Err(format!(
                 "no {} validation manifests in {} or a directory in it",
@@ -1132,6 +1149,7 @@ pub fn load_shapes(
             }
             m
         }
+        None if family.is_cgmes_2_4() => tags_2_4(ttl_paths),
         None => {
             if sources.manifests.is_empty() {
                 return Err(format!("no {} validation manifests", family.id).into());
@@ -1167,6 +1185,21 @@ pub fn load_shapes(
     // Profile identity — which IRI a dataset declares, which code that is —
     // comes from the PROF descriptors for every family. A dataset names them in
     // `dcterms:conformsTo` (NC) or `md:Model.profile` (CGMES).
+    if family.is_cgmes_2_4() {
+        let owned = |(iri, code): &(&str, &str)| (iri.to_string(), code.to_string());
+        let mut profile_iris: Vec<(String, String)> =
+            crate::cgmes24::PROFILES.iter().map(owned).collect();
+        profile_iris.sort();
+        let mut profiles: Vec<String> = profile_iris.iter().map(|(_, c)| c.clone()).collect();
+        profiles.sort();
+        profiles.dedup();
+        return Ok(ShapeTable {
+            shapes,
+            profile_iris,
+            profiles,
+            stats,
+        });
+    }
     if sources.descriptors.is_empty() {
         return Err(format!("no {} PROF descriptors", family.id).into());
     }
@@ -1185,6 +1218,19 @@ pub fn load_shapes(
         profiles,
         stats,
     })
+}
+
+/// CGMES 2.4.15's constraint files, by stem, with the tag of the files they are for
+/// ([`crate::cgmes24::file_tags`]).
+pub fn tags_2_4(shapes: &[std::path::PathBuf]) -> HashMap<String, Vec<String>> {
+    use crate::profile_file::{Role, part_2_4};
+    (shapes.iter())
+        .filter_map(|path| {
+            let tag = crate::cgmes24::shape_tag(part_2_4(path, Role::Shapes)?);
+            let stem = path.file_stem()?.to_string_lossy().into_owned();
+            Some((stem, vec![tag.to_string()]))
+        })
+        .collect()
 }
 
 /// The profile code given to files only the combined manifest imports.

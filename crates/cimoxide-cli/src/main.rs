@@ -25,7 +25,8 @@ fn decode_files(
     if !old.is_empty() {
         eprintln!(
             "warning: CGMES 2.4.15, read as CGMES 3.0; what 3.0 renamed or dropped \
-             (types of limits, boundary data) is not understood; `cimox convert` turns it into 3.0: {}",
+             (types of limits, boundary data) is not understood; `cimox convert` turns it into 3.0, \
+             and with its profiles in CIMOXIDE_PROFILES it is checked as what it is: {}",
             old.join(", ")
         );
     }
