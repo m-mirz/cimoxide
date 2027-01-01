@@ -14,8 +14,8 @@ name = "cimmcp"
 path = "src/main.rs"
 
 [dependencies]
-cimoxide-model      = { workspace = true, features = ["dynamic-schema"] }
-cimoxide-validation = { workspace = true, features = ["sparql-shapes"] }
+cimoxide-model      = { workspace = true, features = ["dynamic-schema", "cgmes-2-4"] }
+cimoxide-validation = { workspace = true, features = ["sparql-shapes", "cgmes-2-4"] }
 cimoxide-sparql     = { workspace = true }
 cimoxide-import     = { workspace = true }
 serde_json = "1"

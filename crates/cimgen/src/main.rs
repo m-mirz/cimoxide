@@ -9,6 +9,7 @@ use std::path::Path;
 const DEFAULT_OUTPUT: &str = "crates/cimmodel/src/generated";
 const DEFAULT_SHACL: &str = "CGMES-AP/CGMES/SHACL/*.ttl";
 const DEFAULT_NC_SHACL: &str = "NC-AP/NCP/SHACL/*.ttl";
+const DEFAULT_2_4_SHACL: &str = "CGMES-AP-2.4.15/CGMES/Enhanced/SHACL/*.ttl";
 const DEFAULT_SHACL_OUTPUT: &str = "crates/cimvalidation/src";
 const DEFAULT_SPARQL_DIR: &str = "crates/cimvalidation/src/sparql";
 const DEFAULT_PYTHON_STUBS_OUTPUT: &str = "crates/cimoxide-py/python/cimoxide";
@@ -20,7 +21,7 @@ fn print_usage() {
 Options:
   --schema <glob>               CGMES RDFS glob
   --nc-schema <glob>            NCP RDFS glob
-  --families cgmes,nc           families to generate (default: all)
+  --families cgmes,nc           families to generate (default: all, with cgmes-2.4.15)
   --output <dir>                where generated structs are written
   --shacl <glob>                SHACL TTL glob
   --nc-shacl <glob>             NCP SHACL TTL glob (bag-family shape table)
@@ -168,14 +169,13 @@ fn main() {
             "generated {} {} classes into {output}/{}_classes.rs",
             bag.types.len(),
             bag.family.id,
-            bag.family.id
+            bag.family.module()
         );
     }
 
     if let (Some(glob), Some(out_dir)) = (shacl_glob.clone(), shacl_output.clone()) {
-        // The CGMES shape table, resolved with the bag families alongside for
-        // the cross-family class lists.
-        run_bag_shacl(&spec, &bags, &glob, &out_dir, verbose, skip_report);
+        // CGMES's shapes name only its own classes.
+        run_bag_shacl(&spec, &[], &glob, &out_dir, verbose, skip_report);
         if skip_report || rule_report {
             run_cgmes_reports(&spec, &bags, &glob, verbose, skip_report, rule_report);
         }
@@ -188,14 +188,11 @@ fn main() {
         // lists name CGMES classes beside NC ones, and a reference can decode
         // as either.
         for bag in &bags {
-            run_bag_shacl(
-                bag,
-                &[&spec],
-                &nc_shacl_glob,
-                &out_dir,
-                verbose,
-                skip_report,
-            );
+            let (others, glob): (&[&_], &str) = match bag.family.is_cgmes_2_4() {
+                true => (&[], DEFAULT_2_4_SHACL),
+                false => (&[&spec], &nc_shacl_glob),
+            };
+            run_bag_shacl(bag, others, glob, &out_dir, verbose, skip_report);
         }
     }
 
@@ -539,11 +536,11 @@ fn run_bag_shacl(
     };
 
     let shapes_path = write(
-        &format!("{}_shapes.rs", spec.family.id),
+        &format!("{}_shapes.rs", spec.family.module()),
         generator::shapes_gen::render_shapes(spec.family.id, &table.shapes),
     );
     let profiles_path = write(
-        &format!("{}_profiles.rs", spec.family.id),
+        &format!("{}_profiles.rs", spec.family.module()),
         generator::shapes_gen::render_profiles_from(&table.profile_iris, &table.profiles),
     );
 

@@ -34,6 +34,17 @@ fn cgmes_runtime_table_matches_generated() {
     );
 }
 
+/// And for CGMES 2.4.15, whose vocabulary is spread over more files.
+#[cfg(feature = "cgmes-2-4")]
+#[test]
+fn cgmes_2_4_15_runtime_table_matches_generated() {
+    let dir = Path::new("../../CGMES-AP-2.4.15/CGMES/Original/RDFS");
+    compare(
+        schema_source::load_table("cgmes-2.4.15", dir).unwrap(),
+        &cimmodel::cgmes_2_4_15_classes::SCHEMA,
+    );
+}
+
 fn compare(dynamic: &Schema, generated: &Schema) {
     assert_eq!(dynamic.profiles, generated.profiles, "profiles");
     assert_eq!(dynamic.namespaces, generated.namespaces, "namespaces");

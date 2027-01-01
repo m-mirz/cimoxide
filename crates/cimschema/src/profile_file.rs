@@ -21,7 +21,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::cgmes24;
-use crate::family::{CGMES, CGMES_2_4, FAMILIES, Family};
+use crate::family::{CGMES_2_4, FAMILIES, Family};
 
 /// What a file holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -188,30 +188,12 @@ impl Pool {
                     dir.display()
                 );
             }
-            let holds = |f: &Family| pool.files.iter().any(|(g, _, _)| g.id == f.id);
-            if holds(&CGMES) && holds(&CGMES_2_4) {
-                eprintln!(
-                    "warning: {PROFILES_ENV} lists the profiles of both CGMES 3.0 and 2.4.15; \
-                     using 3.0. Name only one of them to validate data of its version"
-                );
-            }
             for conflict in &pool.conflicts {
                 eprintln!("warning: {PROFILES_ENV}: {conflict}");
             }
             Some(pool)
         })
         .as_ref()
-    }
-
-    /// The family whose files fill the tables of `id`: for CGMES its version 2.4.15, if the
-    /// pool has files of that and none of 3.0.
-    pub fn family(&self, id: &str) -> Option<&'static Family> {
-        let family = crate::family::by_id(id)?;
-        let holds = |f: &Family| self.files.iter().any(|(g, _, _)| g.id == f.id);
-        if family.id == CGMES.id && !holds(&CGMES) && holds(&CGMES_2_4) {
-            return Some(&CGMES_2_4);
-        }
-        Some(family)
     }
 
     /// The files declaring `family` and `role`, in the order they were found.
@@ -299,7 +281,6 @@ pub fn near(dir: &Path, family: &Family, role: Role) -> Vec<PathBuf> {
 /// The families whose `role` files are directly in `dir`.
 pub fn families_in(dir: &Path, role: Role) -> Vec<&'static Family> {
     (FAMILIES.iter().copied())
-        .chain([&CGMES_2_4])
         .filter(|f| !in_dir(dir, f, role).is_empty())
         .collect()
 }

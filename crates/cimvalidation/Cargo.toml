@@ -28,6 +28,9 @@ dynamic-shapes = ["dep:cimoxide-schema", "cimoxide-model/dynamic-schema"]
 # by default: it holds the model in an RDF store too, and oxigraph does not build
 # for wasm as it is.
 sparql-shapes = ["dynamic-shapes", "dep:cimoxide-sparql"]
+# The rules of CGMES 2.4.15, and the class tables to read its files by. Off by default, for
+# their size.
+cgmes-2-4 = ["cimoxide-model/cgmes-2-4"]
 
 [dependencies]
 cimoxide-model = { workspace = true }

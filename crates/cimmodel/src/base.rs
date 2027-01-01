@@ -1,6 +1,8 @@
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
 
+use crate::registry::Version;
+
 // --- Hashing -----------------------------------------------------------------
 
 /// A fast, non-cryptographic hasher for the decoder's maps.
@@ -754,8 +756,8 @@ impl ClassDef {
 /// only the xmlns binding distinguishes them. Lookup is therefore keyed on the
 /// resolved namespace, with a bare-name fallback (CGMES only) that preserves
 /// the historical behaviour for files whose prefixes are unbound or unexpected.
-#[derive(Default)]
 pub struct TypeRegistry {
+    version: &'static Version,
     by_ns: FastMap<&'static str, FastMap<&'static str, &'static ClassDef>>,
     bare: FastMap<&'static str, &'static ClassDef>,
     by_type_name: FastMap<&'static str, &'static ClassDef>,
@@ -780,8 +782,22 @@ struct FamilyTable {
 }
 
 impl TypeRegistry {
-    pub fn new() -> Self {
-        Self::default()
+    /// An empty registry, for the classes of `version` and those of other families.
+    pub fn of(version: &'static Version) -> Self {
+        Self {
+            version,
+            by_ns: FastMap::default(),
+            bare: FastMap::default(),
+            by_type_name: FastMap::default(),
+            declared: FastMap::default(),
+            chain: FastMap::default(),
+            families: Vec::new(),
+        }
+    }
+
+    /// The version of CGMES its bare class names are of.
+    pub fn version(&self) -> &'static Version {
+        self.version
     }
 
     /// Register a family's schema under `id`. `bare_fallback` adds its classes

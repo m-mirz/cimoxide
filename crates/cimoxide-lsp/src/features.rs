@@ -2,10 +2,10 @@
 //! model set it belongs to for what other files define.
 //!
 //! Everything about classes and attributes comes from the class tables
-//! through [`cimmodel::registry::type_registry`].
+//! of the document's version ([`cimview::index::Index::registry`]).
 
 use cimmodel::base::{AttrDef, AttrKind, ClassDef};
-use cimmodel::registry::type_registry;
+use cimmodel::registry::registry_of;
 use lsp_types::{
     CompletionItem, CompletionItemKind, CompletionTextEdit, DocumentSymbol, Documentation, Hover,
     HoverContents, InsertTextFormat, Location, MarkupContent, MarkupKind, Position, Range,
@@ -89,7 +89,7 @@ pub fn hover(view: &View, pos: Position) -> Option<Hover> {
         Target::Field { el, key, head } => {
             let class = class_of(view.index, &el.qname)?;
             (
-                attr_summary(type_registry().attr_of(class, key)?, class),
+                attr_summary(view.index.registry().attr_of(class, key)?, class),
                 Some(head),
             )
         }
@@ -101,7 +101,7 @@ pub fn hover(view: &View, pos: Position) -> Option<Hover> {
         } => {
             let text = class_of(view.index, &el.qname)
                 .filter(|c| {
-                    type_registry()
+                    (view.index.registry())
                         .attr_of(c, key)
                         .is_some_and(|a| a.kind == AttrKind::Enum)
                 })
@@ -118,8 +118,8 @@ pub fn hover(view: &View, pos: Position) -> Option<Hover> {
     })
 }
 
-fn class_summary(class: &ClassDef) -> String {
-    let reg = type_registry();
+fn class_summary(class: &'static ClassDef) -> String {
+    let reg = registry_of(class);
     let chain: Vec<&str> = reg.chain(class).iter().map(|c| c.local).collect();
     let mut s = format!(
         "**{}**{}\n\n",
@@ -136,7 +136,7 @@ fn class_summary(class: &ClassDef) -> String {
     s
 }
 
-fn attr_summary(a: &AttrDef, class: &ClassDef) -> String {
+fn attr_summary(a: &AttrDef, class: &'static ClassDef) -> String {
     let kind = match a.kind {
         AttrKind::Literal => "attribute",
         AttrKind::Association => "association",
@@ -154,7 +154,7 @@ fn attr_summary(a: &AttrDef, class: &ClassDef) -> String {
     if !a.comment.is_empty() {
         s.push_str(&format!("\n\n{}", a.comment));
     }
-    if type_registry().attr(class, a.id).is_none() {
+    if registry_of(class).attr(class, a.id).is_none() {
         s.push_str(&format!("\n\n*Not declared for `{}`.*", class.local));
     }
     if !a.origins.is_empty() {
@@ -165,8 +165,8 @@ fn attr_summary(a: &AttrDef, class: &ClassDef) -> String {
 
 /// An enumeration value an element of `class` writes: its definition and its
 /// enumeration's.
-fn enum_summary(class: &ClassDef, id: &str) -> Option<String> {
-    let (e, v) = type_registry().enum_value(class, id)?;
+fn enum_summary(class: &'static ClassDef, id: &str) -> Option<String> {
+    let (e, v) = registry_of(class).enum_value(class, id)?;
     let mut s = format!("**{}** — value of enumeration `{}`", v.id, e.local);
     if !v.comment.is_empty() {
         s.push_str(&format!("\n\n{}", v.comment));
@@ -351,7 +351,7 @@ pub fn completion(view: &View, pos: Position) -> Vec<CompletionItem> {
         }),
         pos,
     );
-    let reg = type_registry();
+    let reg = view.index.registry();
 
     if let Some(el) = view.index.element_at(at) {
         if contains(el.head, at)
@@ -415,7 +415,7 @@ pub fn completion(view: &View, pos: Position) -> Vec<CompletionItem> {
 /// reference, the objects of the set it can name, the likeliest first
 /// ([`crate::edit::candidates`]); for an enumeration, its values.
 fn resource_completion(view: &View, el: &Element, f: &Field) -> Vec<CompletionItem> {
-    let reg = type_registry();
+    let reg = view.index.registry();
     let Some((_, range)) = &f.resource else {
         return Vec::new();
     };
@@ -576,7 +576,7 @@ mod tests {
                 attr.starts_with("**ACLineSegment.r** — attribute"),
                 "{attr}"
             );
-            let comment = type_registry()
+            let comment = cimmodel::registry::type_registry()
                 .by_type_name("ACLineSegment")
                 .unwrap()
                 .attr("ACLineSegment.r")

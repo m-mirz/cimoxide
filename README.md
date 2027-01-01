@@ -77,12 +77,8 @@ read it:
 CIMOXIDE_PROFILES=CGMES-AP:NC-AP cimox validate model/*.xml
 ```
 
-With ENTSO-E's [profiles for CGMES 2.4.15](https://github.com/entsoe/application-profiles-library/tree/cgmes-v2-4)
-it validates and queries 2.4.15 models as what they are, not converted:
-
-```bash
-CIMOXIDE_PROFILES=CGMES-AP-2.4.15 cimox validate model_2.4.15/*.xml
-```
+CGMES 3.0, CGMES 2.4.15 and NC need none of this: their rules are built in, and a model is
+[checked by those of its version](docs/data.md#cgmes-2415).
 
 ## Rust
 

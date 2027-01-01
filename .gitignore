@@ -5,6 +5,8 @@ crates/cimvalidation/src/nc_shapes.rs
 crates/cimvalidation/src/cgmes_shapes.rs
 crates/cimvalidation/src/cgmes_profiles.rs
 crates/cimvalidation/src/nc_profiles.rs
+crates/cimvalidation/src/cgmes_2_4_15_shapes.rs
+crates/cimvalidation/src/cgmes_2_4_15_profiles.rs
 crates/cimoxide-py/python/cimoxide/types.pyi
 
 __pycache__

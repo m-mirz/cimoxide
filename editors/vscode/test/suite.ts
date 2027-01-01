@@ -433,7 +433,7 @@ test("a pandapower network is converted, and a JSON file that is none is told of
   assert.match(no.join(), /package\.json not converted/);
 });
 
-test("the warning of a CGMES 2.4.15 file offers to convert its set", async () => {
+test("the note on a CGMES 2.4.15 file offers to convert its set", async () => {
   const dir = path.join(data, "old");
   fs.mkdirSync(dir);
   const old = Uri.file(path.join(dir, "a_EQ.xml"));
@@ -444,8 +444,8 @@ test("the warning of a CGMES 2.4.15 file offers to convert its set", async () =>
 </rdf:RDF>
 `);
   await window.showTextDocument(old);
-  const warning = await until("the warning", () => languages.getDiagnostics(old).find((d) => d.code === "cgmes-2.4.15"));
-  const actions = await commands.executeCommand<CodeAction[]>("vscode.executeCodeActionProvider", old, warning.range);
+  const note = await until("the note", () => languages.getDiagnostics(old).find((d) => d.code === "cgmes-2.4.15"));
+  const actions = await commands.executeCommand<CodeAction[]>("vscode.executeCodeActionProvider", old, note.range);
   const convert = actions.find((a) => a.title === "Convert to CGMES 3.0")?.command;
   assert.ok(convert, actions.map((a) => a.title).join(", "));
   const said = await answering(() => undefined, () => commands.executeCommand(convert.command, ...(convert.arguments ?? [])));

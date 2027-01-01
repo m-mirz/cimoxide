@@ -8,41 +8,17 @@
 //! or read from RDFS at runtime; this module is the lookup layer over it.
 
 use std::collections::HashMap;
-use std::sync::OnceLock;
 
 use cimmodel::base::{AttrKind, Schema};
-use cimmodel::registry::type_registry;
+use cimmodel::registry::{PerVersion, TypeRegistry, type_registry};
 
 const XSD: &str = "http://www.w3.org/2001/XMLSchema#";
-
-fn schema() -> &'static Schema {
-    family_schema("cgmes")
-}
-
-fn family_schema(family: &str) -> &'static Schema {
-    type_registry()
-        .schema(family)
-        .unwrap_or_else(|| panic!("the {family} family is registered"))
-}
-
-/// The family of a decoded `type_name`, and its name within it: NC's classes are prefixed
-/// `nc:` (`nc:OrdinaryContingency`), CGMES's are bare.
-fn family_of(type_name: &str) -> (&'static str, &str) {
-    match type_name.strip_prefix("nc:") {
-        Some(local) => ("nc", local),
-        None => ("cgmes", type_name),
-    }
-}
 
 /// Base for identifiers that are neither absolute IRIs nor UUIDs. Nothing in the CGMES test
 /// configurations hits this, but `rdf:ID` is not required to be a UUID.
 /// A fragment, as an `rdf:ID` is of its document's IRI: ENTSO-E's queries tell CGMES's
 /// identifiers by their `#_`.
 pub const LOCAL_BASE: &str = "http://cimoxide/id#";
-
-/// Namespace used for predicates whose attribute id is absent from the schema — a
-/// third-party extension, or a CIM version skew between the data and the generated schema.
-pub const FALLBACK_NS: &str = "http://iec.ch/TC57/CIM100#";
 
 /// What kind of RDF object an attribute's value denotes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,7 +41,7 @@ pub struct AttrRdf {
     pub kind: Kind,
 }
 
-// Consulted once per field of every element, so indexed once per family: by class name,
+// Consulted once per field of every element, so indexed once: by class name,
 // and by attribute id (an id names one predicate, whichever class declares it — the first
 // in table order).
 struct FamilyIndex {
@@ -73,15 +49,91 @@ struct FamilyIndex {
     attrs: HashMap<&'static str, AttrRdf>,
 }
 
-fn index(family: &str) -> &'static FamilyIndex {
-    static CGMES: OnceLock<FamilyIndex> = OnceLock::new();
-    static NC: OnceLock<FamilyIndex> = OnceLock::new();
-    let (cell, id) = if family == "nc" {
-        (&NC, "nc")
-    } else {
-        (&CGMES, "cgmes")
-    };
-    cell.get_or_init(|| build_index(family_schema(id)))
+/// The RDF names of one version of CGMES, and NC's: which one a dataset has,
+/// [`cimmodel::CimDataset::registry`] says.
+pub struct Names {
+    cgmes: FamilyIndex,
+    nc: FamilyIndex,
+    /// Where an unknown class or attribute of CGMES goes: a third-party
+    /// extension, or a CIM version skew between the data and the generated schema.
+    fallback: &'static str,
+    /// Namespace bindings for queries: every namespace the CGMES schema binds, plus `xsd:`.
+    pub(crate) prefixes: Vec<(&'static str, &'static str)>,
+}
+
+impl Names {
+    pub fn of(reg: &'static TypeRegistry) -> &'static Names {
+        static NAMES: PerVersion<Names> = PerVersion::new();
+        NAMES.get_or_init(reg.version(), || {
+            let schema = |family: &str| {
+                (reg.schema(family)).unwrap_or_else(|| panic!("the {family} family is registered"))
+            };
+            let mut prefixes = schema("cgmes").namespaces.to_vec();
+            prefixes.push(("xsd", XSD));
+            Names {
+                cgmes: build_index(schema("cgmes")),
+                nc: build_index(schema("nc")),
+                fallback: reg.version().namespace,
+                prefixes,
+            }
+        })
+    }
+
+    /// The names of `type_name`'s family, where an unknown one goes, and its name within it:
+    /// NC's classes are prefixed `nc:` (`nc:OrdinaryContingency`), CGMES's are bare.
+    fn family<'a>(&self, type_name: &'a str) -> (&FamilyIndex, &'static str, &'a str) {
+        match type_name.strip_prefix("nc:") {
+            Some(local) => (&self.nc, NC_NS, local),
+            None => (&self.cgmes, self.fallback, type_name),
+        }
+    }
+
+    /// RDF namespace IRI of a CIM class, e.g. `http://iec.ch/TC57/CIM100-European#` for
+    /// `BoundaryPoint`. Trailing `#` included.
+    pub fn type_namespace(&self, type_name: &str) -> Option<&'static str> {
+        let (family, _, local) = self.family(type_name);
+        family.types.get(local).copied()
+    }
+
+    /// Full class IRI for a decoded `type_name`.
+    pub fn type_iri(&self, type_name: &str) -> String {
+        let (_, fallback, local) = self.family(type_name);
+        format!(
+            "{}{local}",
+            self.type_namespace(type_name).unwrap_or(fallback)
+        )
+    }
+
+    /// RDF metadata for a field (`ACLineSegment.b0ch`) of an element of `type_name`, in that
+    /// element's family.
+    pub fn attr(&self, type_name: &str, attr_id: &str) -> Option<AttrRdf> {
+        self.family(type_name).0.attrs.get(attr_id).copied()
+    }
+
+    /// Full predicate IRI for a field of an element of `type_name`.
+    pub fn predicate_iri(&self, type_name: &str, attr_id: &str) -> String {
+        let ns = (self.attr(type_name, attr_id)).map_or(self.family(type_name).1, |a| a.namespace);
+        format!("{ns}{attr_id}")
+    }
+
+    /// Object IRI for an association value.
+    ///
+    /// Association targets are normally MRIDs, but two `eu:`-namespaced enumerations
+    /// (`LimitKind`, `SVCControlMode`) are generated as marker structs rather than enums —
+    /// upstream `cims:stereotype` parsing is last-write-wins and their `European` stereotype
+    /// overwrites the `enumeration` one — so `eu:OperationalLimitType.kind` arrives here as a
+    /// plain reference holding a fragment-stripped `LimitKind.patl`. A value that names no entry
+    /// in the dataset but does match a known `Type.value` is that case, and the class namespace
+    /// rebuilds the IRI the decoder discarded.
+    pub fn reference_iri(&self, value: &str, ds: &cimmodel::CimDataset) -> String {
+        if !ds.entries.contains_key(value)
+            && let Some((type_name, _)) = value.split_once('.')
+            && let Some(ns) = self.type_namespace(type_name)
+        {
+            return format!("{ns}{value}");
+        }
+        mrid_to_iri(value)
+    }
 }
 
 fn build_index(schema: &'static Schema) -> FamilyIndex {
@@ -119,52 +171,8 @@ fn build_index(schema: &'static Schema) -> FamilyIndex {
     FamilyIndex { types, attrs }
 }
 
-/// RDF namespace IRI of a CIM class, e.g. `http://iec.ch/TC57/CIM100-European#` for
-/// `BoundaryPoint`. Trailing `#` included.
-pub fn type_namespace(type_name: &str) -> Option<&'static str> {
-    let (family, local) = family_of(type_name);
-    index(family).types.get(local).copied()
-}
-
-/// Full class IRI for a decoded `type_name`.
-pub fn type_iri(type_name: &str) -> String {
-    let (family, local) = family_of(type_name);
-    format!(
-        "{}{local}",
-        type_namespace(type_name).unwrap_or(fallback_ns(family))
-    )
-}
-
-/// Where an unknown class or attribute of `family` goes.
-fn fallback_ns(family: &str) -> &'static str {
-    if family == "nc" { NC_NS } else { FALLBACK_NS }
-}
-
 /// NC's own namespace, for its classes and attributes the schema does not know.
 pub const NC_NS: &str = "https://cim4.eu/ns/nc#";
-
-/// RDF metadata for an `Element::fields` key such as `"ACLineSegment.b0ch"`.
-pub fn attr(attr_id: &str) -> Option<AttrRdf> {
-    index("cgmes").attrs.get(attr_id).copied()
-}
-
-/// [`attr`] for a field of an element of `type_name`, in that element's family.
-pub fn attr_of(type_name: &str, attr_id: &str) -> Option<AttrRdf> {
-    index(family_of(type_name).0).attrs.get(attr_id).copied()
-}
-
-/// Full predicate IRI for an `Element::fields` key.
-pub fn predicate_iri(attr_id: &str) -> String {
-    let ns = attr(attr_id).map_or(FALLBACK_NS, |a| a.namespace);
-    format!("{ns}{attr_id}")
-}
-
-/// [`predicate_iri`] for a field of an element of `type_name`.
-pub fn predicate_iri_of(type_name: &str, attr_id: &str) -> String {
-    let family = family_of(type_name).0;
-    let ns = attr_of(type_name, attr_id).map_or(fallback_ns(family), |a| a.namespace);
-    format!("{ns}{attr_id}")
-}
 
 fn is_absolute_iri(s: &str) -> bool {
     // scheme = ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ) ":"
@@ -235,31 +243,7 @@ pub fn iri_to_mrid(iri: &str, ds: &cimmodel::CimDataset) -> Option<String> {
     ds.entries.contains_key(iri).then(|| iri.to_string())
 }
 
-/// Object IRI for an association value.
-///
-/// Association targets are normally MRIDs, but two `eu:`-namespaced enumerations
-/// (`LimitKind`, `SVCControlMode`) are generated as marker structs rather than enums —
-/// upstream `cims:stereotype` parsing is last-write-wins and their `European` stereotype
-/// overwrites the `enumeration` one — so `eu:OperationalLimitType.kind` arrives here as a
-/// plain reference holding a fragment-stripped `LimitKind.patl`. A value that names no entry
-/// in the dataset but does match a known `Type.value` is that case, and the class namespace
-/// rebuilds the IRI the decoder discarded.
-pub fn reference_iri(value: &str, ds: &cimmodel::CimDataset) -> String {
-    if !ds.entries.contains_key(value)
-        && let Some((type_name, _)) = value.split_once('.')
-        && let Some(ns) = type_namespace(type_name)
-    {
-        return format!("{ns}{value}");
-    }
-    mrid_to_iri(value)
-}
-
-/// Namespace bindings for queries: every namespace the CGMES schema binds, plus `xsd:`.
+/// The namespace bindings for queries on CGMES 3.0.
 pub fn sparql_prefixes() -> &'static [(&'static str, &'static str)] {
-    static P: OnceLock<Vec<(&'static str, &'static str)>> = OnceLock::new();
-    P.get_or_init(|| {
-        let mut v: Vec<(&'static str, &'static str)> = schema().namespaces.to_vec();
-        v.push(("xsd", XSD));
-        v
-    })
+    &Names::of(type_registry()).prefixes
 }

@@ -54,7 +54,7 @@ fn is(e: &Element, key: &str, value: &str) -> bool {
 
 /// The elements `sh:targetClass` reaches for each of `classes`.
 fn targets<'a>(ds: &'a CimDataset, classes: &[&str]) -> Vec<(&'a String, &'a Element)> {
-    let reg = cimmodel::registry::type_registry();
+    let reg = ds.registry();
     let mut out = Vec::new();
     for class in classes {
         let keys = match reg.by_type_name(class) {

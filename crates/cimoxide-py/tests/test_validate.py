@@ -97,3 +97,11 @@ def test_validate_runs_the_queries_of_loaded_files():
     rules = {v.rule_id for v in cimoxide.validate_files(path, profiles=["SV"], solved=True)}
     loaded = bool(os.environ.get("CIMOXIDE_PROFILES"))
     assert ("svs456:SvVoltage.v-absoluteLimit" in rules) != loaded
+
+
+def test_cgmes_2_4_15_is_checked_by_its_own_rules():
+    grid = os.path.join(PROFILES, "testdata/benchmark-grids/entsoe-cgmes-2.4.15/microgrid-t4")
+    files = [os.path.join(grid, f) for f in sorted(os.listdir(grid)) if f.endswith(".xml")]
+    rules = {v.rule_id for v in cimoxide.validate_files(files, common=True, strict=True)}
+    assert "eqcs:Terminal.RegulatingControl-cardinality" in rules
+    assert "cimoxide:File.unknownProfile" not in rules

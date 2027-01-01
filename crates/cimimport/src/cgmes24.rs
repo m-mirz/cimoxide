@@ -31,12 +31,6 @@ impl std::fmt::Display for Cgmes24Error {
 
 impl std::error::Error for Cgmes24Error {}
 
-impl Cgmes24Error {
-    pub(crate) fn other_tables() -> Self {
-        Cgmes24Error(crate::OTHER_TABLES.to_string())
-    }
-}
-
 /// 2.4.15's profiles, by the name in `http://entsoe.eu/CIM/<name>/<version>`,
 /// and 3.0's that take their content. `TopologyBoundary` has no successor
 /// ([`boundary_topology`]).
@@ -315,7 +309,8 @@ pub fn convert(files: &[(&str, &str)]) -> Result<Converted, Cgmes24Error> {
 /// A file decoded, `None` for one of the dynamics profile.
 fn read(name: &str, text: &str) -> Result<Option<File>, Cgmes24Error> {
     let error = |what: String| Cgmes24Error(format!("{name}: {what}"));
-    let ds = CimDataset::decode_str(text).map_err(|e| error(e.to_string()))?;
+    // As 3.0, which it becomes: an object keeps what 3.0 has no name for until it is moved.
+    let ds = CimDataset::decode_str_as_cgmes_3(text).map_err(|e| error(e.to_string()))?;
     if !ds.differences.is_empty() || ds.by_type.contains_key("DifferenceModel") {
         return Err(error(
             "a difference model; convert the full models it applies to".into(),

@@ -5,8 +5,8 @@
 //! captures every place the two diverge, so the importer and generator stay
 //! branch-free and the CGMES output is provably unchanged when NC is added.
 //!
-//! CGMES 2.4.15 ([`CGMES_2_4`]) is a third, which only files can supply: loaded, it takes
-//! the place of CGMES 3.0 ([`Family::table`]), as both use the bare class names.
+//! A version of CGMES is a family of its own ([`CGMES_2_4`] beside [`CGMES`]), as its classes and
+//! rules are. All versions use the bare class names: which one a model is, its namespace tells.
 
 /// Everything that differs between one profile family and another.
 #[derive(Debug)]
@@ -85,8 +85,7 @@ pub const NC: Family = Family {
     manifest_prefix: Some("https://ap-val.cim4.eu/"),
 };
 
-/// CGMES 2.4.15, whose files [`crate::cgmes24`] tells apart. There is no generated table for
-/// it: it is read where `CIMOXIDE_PROFILES` or an explicit call gives its files.
+/// CGMES 2.4.15, whose files [`crate::cgmes24`] tells apart.
 pub const CGMES_2_4: Family = Family {
     id: "cgmes-2.4.15",
     type_prefix: "",
@@ -101,13 +100,9 @@ pub const CGMES_2_4: Family = Family {
 };
 
 impl Family {
-    /// The family whose tables this one's take the place of: itself, but for CGMES 2.4.15.
-    pub fn table(&self) -> &'static str {
-        if self.is_cgmes_2_4() {
-            CGMES.id
-        } else {
-            self.id
-        }
+    /// The id as the start of a module's name: `cgmes_2_4_15`.
+    pub fn module(&self) -> String {
+        self.id.replace(['-', '.'], "_")
     }
 
     pub fn is_cgmes_2_4(&self) -> bool {
@@ -116,10 +111,8 @@ impl Family {
 }
 
 /// The families with generated tables.
-pub const FAMILIES: &[&Family] = &[&CGMES, &NC];
+pub const FAMILIES: &[&Family] = &[&CGMES, &NC, &CGMES_2_4];
 
 pub fn by_id(id: &str) -> Option<&'static Family> {
-    (FAMILIES.iter().copied())
-        .chain([&CGMES_2_4])
-        .find(|f| f.id == id)
+    FAMILIES.iter().copied().find(|f| f.id == id)
 }

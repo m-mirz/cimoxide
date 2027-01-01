@@ -19,7 +19,7 @@ use lsp_types::{Diagnostic, DiagnosticSeverity, NumberOrString, Position, Range,
 
 use crate::index::{IdKind, Index};
 
-/// The code of the warning that a file is CGMES 2.4.15.
+/// The code of the note that a file is CGMES 2.4.15, which offers to convert its set.
 pub const CGMES_2_4: &str = "cgmes-2.4.15";
 
 /// The first tag of `text`, for what is said of the whole file: a range that is
@@ -209,12 +209,11 @@ pub fn validate(
                 if ds.is_cgmes_2_4() {
                     diags.push(Diagnostic {
                         range: beginning(text),
-                        severity: Some(DiagnosticSeverity::WARNING),
+                        severity: Some(DiagnosticSeverity::INFORMATION),
                         code: Some(NumberOrString::String(CGMES_2_4.into())),
                         source: Some("cimoxide".into()),
-                        message: "CGMES 2.4.15, read and checked as CGMES 3.0: what 3.0 renamed \
-                                  or dropped is not understood, and what it added is reported \
-                                  missing"
+                        message: "CGMES 2.4.15, checked by its own rules; it can be converted \
+                                  to CGMES 3.0"
                             .into(),
                         ..Default::default()
                     });

@@ -22,8 +22,12 @@ use crate::base::Schema;
 
 /// Resolve the schema for a family.
 ///
-/// `generated` is the table `cimgen` emitted, used unless something overrides it.
-pub fn resolve(family: &'static str, generated: &'static Schema) -> &'static Schema {
+/// `generated` is the table `cimgen` emitted, if this build has it, used unless something
+/// overrides it.
+pub fn resolve(
+    family: &'static str,
+    generated: Option<&'static Schema>,
+) -> Option<&'static Schema> {
     #[cfg(feature = "dynamic-schema")]
     {
         dynamic::resolve(family, generated)
@@ -104,24 +108,27 @@ mod dynamic {
         }
         let classes = load_table(family.id, dir)?;
         let mut map = explicit().lock().unwrap();
-        if map.contains_key(family.table()) {
+        if map.contains_key(family.id) {
             return Err(SchemaError::AlreadyLoaded);
         }
-        map.insert(family.table(), classes);
+        map.insert(family.id, classes);
         Ok(())
     }
 
-    pub(super) fn resolve(family_id: &'static str, generated: &'static Schema) -> &'static Schema {
+    pub(super) fn resolve(
+        family_id: &'static str,
+        generated: Option<&'static Schema>,
+    ) -> Option<&'static Schema> {
         RESOLVED.store(true, Ordering::SeqCst);
 
         if let Some(classes) = explicit().lock().unwrap().get(family_id) {
-            return classes;
+            return Some(classes);
         }
 
         let Some(pool) = Pool::from_env() else {
             return generated;
         };
-        let Some(family) = pool.family(family_id) else {
+        let Some(family) = family::by_id(family_id) else {
             return generated;
         };
         let files = pool.files(family, Role::Vocabulary);
@@ -129,7 +136,7 @@ mod dynamic {
             return generated;
         }
         match load_files(family, &files) {
-            Ok(classes) => classes,
+            Ok(classes) => Some(classes),
             Err(e) => {
                 eprintln!(
                     "warning: {PROFILES_ENV} set but the {family_id} schema could not be \

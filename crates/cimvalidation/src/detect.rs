@@ -1,10 +1,9 @@
 use crate::Config;
 use cimmodel::CimDataset;
 
-/// The short code for a CGMES profile IRI, from `CGMES/PROF` via
-/// [`crate::cgmes_profile_index`].
-fn uri_to_short_name(uri: &str) -> Option<&'static str> {
-    crate::cgmes_profile_index()
+/// The short code for a CGMES profile IRI of the dataset's version, 3.0's from `CGMES/PROF`.
+fn uri_to_short_name(dataset: &CimDataset, uri: &str) -> Option<&'static str> {
+    crate::version::profiles(crate::version::of(dataset))
         .0
         .iter()
         .find(|(iri, _)| *iri == uri)
@@ -27,7 +26,7 @@ fn collect_profiles_from_type(
         for p in model.texts("Model.profile") {
             let p = p.trim();
             if !p.is_empty()
-                && let Some(short) = uri_to_short_name(p)
+                && let Some(short) = uri_to_short_name(dataset, p)
             {
                 seen.insert(short);
             }
@@ -47,7 +46,7 @@ pub fn detect_config(dataset: &CimDataset) -> Config {
     collect_profiles_from_type(dataset, "FullModel", &mut seen);
     collect_profiles_from_type(dataset, "DifferenceModel", &mut seen);
     for iri in conforms_to(dataset) {
-        if let Some(short) = uri_to_short_name(iri.trim()) {
+        if let Some(short) = uri_to_short_name(dataset, iri.trim()) {
             seen.insert(short);
         }
     }
@@ -88,27 +87,6 @@ pub(crate) fn file_profiles(dataset: &CimDataset, cfg: &Config) -> Vec<String> {
         return cfg.undeclared_profiles.clone();
     }
     declared
-}
-
-/// The tag of the shapes to run for `profile` on a file: the profile's code. CGMES 2.4.15 has
-/// one set of shapes for all of an equipment file's profiles together, which run with the
-/// first of them, and none for the others.
-pub(crate) fn shape_tag(dataset: &CimDataset, profile: &str, cfg: &Config) -> Option<String> {
-    const EQUIPMENT: [&str; 3] = ["EQ", "OP", "SC"];
-    if !crate::shape_source::is_cgmes_2_4() || !EQUIPMENT.contains(&profile) {
-        return Some(profile.to_string());
-    }
-    let profiles = file_profiles(dataset, cfg);
-    let runs = |p: &&str| cfg.covers(p) && profiles.iter().any(|q| q == p);
-    if EQUIPMENT.iter().copied().find(runs).unwrap_or("EQ") != profile {
-        return None;
-    }
-    #[cfg(feature = "dynamic-shapes")]
-    return cimschema::cgmes24::file_tags(&profiles)
-        .into_iter()
-        .find(|t| t.starts_with("EQ") && t != "EQBD");
-    #[cfg(not(feature = "dynamic-shapes"))]
-    None
 }
 
 /// The first header of a file, by mRID, and what it says its profiles are.

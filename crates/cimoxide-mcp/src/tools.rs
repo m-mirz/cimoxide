@@ -9,7 +9,7 @@ use std::fmt::Write as _;
 use std::path::{Component, Path, PathBuf};
 
 use cimmodel::base::{AttrKind, ClassDef};
-use cimmodel::registry::type_registry;
+use cimmodel::registry::{self, TypeRegistry, registry_of, type_registry};
 use cimmodel::{CimDataset, Element, FieldValue};
 use cimsparql::{QueryResults, Term};
 use serde_json::{Value, json};
@@ -188,6 +188,7 @@ pub fn definitions() -> Value {
     Also describes enumerations (`WindingConnection`: every value with its definition) and enumeration values (`WindingConnection.D`).",
             "inputSchema": { "type": "object", "properties": {
                 "class": { "type": "string", "description": "Class name, e.g. `SynchronousMachine`; `nc:` prefix for NC only. Or `Class.attribute` for one attribute, or an enumeration or `Enumeration.value`." },
+                "version": { "type": "string", "enum": ["3.0", "2.4.15"], "description": "The version of CGMES to describe (default 3.0)." },
                 "include_unused": { "type": "boolean", "description": "Also list association ends no profile exchanges (default false)." },
             }, "required": ["class"] },
             "annotations": read_only,
@@ -289,7 +290,7 @@ fn lookup<'a>(ds: &'a CimDataset, mrid: &str) -> Option<&'a Element> {
 /// Whether `el` is an instance of the class `want` names (by local or
 /// qualified name), any of its types and their ancestors considered.
 fn is_a(el: &Element, want: &str) -> bool {
-    let reg = type_registry();
+    let reg = registry_of(el.class());
     let hit =
         |c: &ClassDef| c.local.eq_ignore_ascii_case(want) || c.qualified.eq_ignore_ascii_case(want);
     el.types()
@@ -505,17 +506,17 @@ fn find_objects(session: &mut Session, args: &Value) -> Result<String, String> {
     if value.is_some() && attribute.is_none() {
         return Err("`value` needs `attribute`".into());
     }
-    if let Some(c) = class {
-        let reg = type_registry();
-        if reg.by_type_name(c).is_none()
-            && reg.by_type_name(&format!("nc:{c}")).is_none()
-            && !known_local(c)
-        {
-            return Err(format!("unknown class `{c}`{}", suggest(c)));
-        }
-    }
     let set = model_set(session, args)?;
     let ds = &set.dataset;
+    if let Some(c) = class {
+        let reg = ds.registry();
+        if reg.by_type_name(c).is_none()
+            && reg.by_type_name(&format!("nc:{c}")).is_none()
+            && !known_local(reg, c)
+        {
+            return Err(format!("unknown class `{c}`{}", suggest(reg, c)));
+        }
+    }
 
     let mut hits: Vec<(&Element, Option<String>)> = ds
         .entries
@@ -579,7 +580,7 @@ fn get_object(session: &mut Session, args: &Value) -> Result<String, String> {
     let el = lookup(ds, mrid).ok_or_else(|| {
         format!("no object `{mrid}` in this model set; find_objects searches by name")
     })?;
-    let reg = type_registry();
+    let reg = ds.registry();
 
     let mut out = format!("{}\n", label(el));
     let chain: Vec<&str> = reg.chain(el.class()).iter().map(|c| c.local).collect();
@@ -864,9 +865,9 @@ fn validate(session: &mut Session, args: &Value) -> Result<String, String> {
 }
 
 /// Said of a set holding CGMES 2.4.15.
-const CGMES_2_4: &str = "The set holds CGMES 2.4.15, read as CGMES 3.0: what 3.0 renamed or \
-dropped (types of limits, boundary data) is not understood, and what 3.0 added is missing. \
-`convert` makes it 3.0.";
+const CGMES_2_4: &str = "The set holds CGMES 2.4.15, read and checked as that version: its classes, \
+attributes and rules are not those of 3.0 (`describe_class` takes the `version`). `convert` makes \
+it 3.0.";
 
 /// Most characters `export` and `edit` return in place of writing a file.
 const EXPORT_INLINE: usize = 100_000;
@@ -1009,10 +1010,11 @@ fn edit(session: &mut Session, args: &Value) -> Result<String, String> {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string();
-        let class = type_registry().by_type_name(&type_name).ok_or_else(|| {
+        let reg = ds.registry();
+        let class = reg.by_type_name(&type_name).ok_or_else(|| {
             at(format!(
                 "unknown class `{type_name}`{}",
-                suggest(&type_name)
+                suggest(reg, &type_name)
             ))
         })?;
         let element = ds.element_from_json(class, &json).map_err(at)?;
@@ -1415,8 +1417,7 @@ fn sparql(session: &mut Session, args: &Value) -> Result<String, String> {
 }
 
 /// Every class of both families whose local name is `name`, CGMES first.
-fn classes_named(name: &str) -> Vec<&'static ClassDef> {
-    let reg = type_registry();
+fn classes_named(reg: &TypeRegistry, name: &str) -> Vec<&'static ClassDef> {
     let (family, local) = match name.split_once(':') {
         Some((p, l)) => (Some(if p == "nc" { "nc" } else { "cgmes" }), l),
         None => (None, name),
@@ -1430,13 +1431,12 @@ fn classes_named(name: &str) -> Vec<&'static ClassDef> {
         .collect()
 }
 
-fn known_local(name: &str) -> bool {
-    !classes_named(name).is_empty()
+fn known_local(reg: &TypeRegistry, name: &str) -> bool {
+    !classes_named(reg, name).is_empty()
 }
 
 /// Up to a dozen class names containing `name`, as an error's hint.
-fn suggest(name: &str) -> String {
-    let reg = type_registry();
+fn suggest(reg: &TypeRegistry, name: &str) -> String {
     let want = name.rsplit(':').next().unwrap_or(name).to_lowercase();
     let mut close: Vec<&str> = ["cgmes", "nc"]
         .into_iter()
@@ -1469,16 +1469,15 @@ fn attr_type(a: &cimmodel::base::AttrDef) -> String {
 }
 
 /// One attribute, `Class.attr`, of every family declaring it.
-fn describe_attribute(name: &str) -> Result<String, String> {
+fn describe_attribute(reg: &TypeRegistry, name: &str) -> Result<String, String> {
     let (class_name, attr) = name.rsplit_once('.').expect("caller checked");
-    let classes = classes_named(class_name);
+    let classes = classes_named(reg, class_name);
     if classes.is_empty() {
         return Err(format!(
             "unknown class `{class_name}`{}",
-            suggest(class_name)
+            suggest(reg, class_name)
         ));
     }
-    let reg = type_registry();
     let mut out = String::new();
     let mut missing = Vec::new();
     for class in classes {
@@ -1517,8 +1516,7 @@ fn describe_attribute(name: &str) -> Result<String, String> {
 
 /// The enumeration `name` names, or the enumeration of the value it names,
 /// in each family that has it; `None` if no family has it.
-fn describe_enum(name: &str) -> Option<String> {
-    let reg = type_registry();
+fn describe_enum(reg: &TypeRegistry, name: &str) -> Option<String> {
     let (family, name) = match name.split_once(':') {
         Some(("nc", n)) => (Some("nc"), n),
         Some((_, n)) => (Some("cgmes"), n),
@@ -1585,18 +1583,27 @@ fn describe_enum(name: &str) -> Option<String> {
 
 fn describe_class(args: &Value) -> Result<String, String> {
     let name = str_arg(args, "class").ok_or("`class` is required")?;
-    if let Some(text) = describe_enum(name) {
+    let reg = match str_arg(args, "version") {
+        None => type_registry(),
+        Some(wanted) => (registry::VERSIONS.iter())
+            .find(|v| v.name == wanted)
+            .and_then(|v| registry::registry(v))
+            .ok_or_else(|| {
+                let known: Vec<&str> = registry::VERSIONS.iter().map(|v| v.name).collect();
+                format!("`version` is one of {}, not `{wanted}`", known.join(", "))
+            })?,
+    };
+    if let Some(text) = describe_enum(reg, name) {
         return Ok(text);
     }
     if name.contains('.') {
-        return describe_attribute(name);
+        return describe_attribute(reg, name);
     }
     let include_unused = bool_arg(args, "include_unused");
-    let found = classes_named(name);
+    let found = classes_named(reg, name);
     if found.is_empty() {
-        return Err(format!("unknown class `{name}`{}", suggest(name)));
+        return Err(format!("unknown class `{name}`{}", suggest(reg, name)));
     }
-    let reg = type_registry();
     let mut out = String::new();
     for class in found {
         let family = reg.family_of(class.qualified).unwrap_or("?");

@@ -1,4 +1,5 @@
-//! CGMES 2.4.15 with its own profiles (`CIMOXIDE_PROFILES`), run as a user runs it.
+//! CGMES 2.4.15 with the built-in rules and with its profile files (`CIMOXIDE_PROFILES`), run as
+//! a user runs it.
 //!
 //! The expected findings are those of pySHACL with the same files: each file with the rules of
 //! its profiles, and the classes of the objects it refers to taken from the whole model.
@@ -13,7 +14,7 @@ fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-fn cimox(args: &[&str], files: &[PathBuf]) -> Output {
+fn loaded(args: &[&str], files: &[PathBuf]) -> Output {
     let profiles = root().join("CGMES-AP-2.4.15");
     assert!(
         profiles.join("CGMES").is_dir(),
@@ -21,6 +22,15 @@ fn cimox(args: &[&str], files: &[PathBuf]) -> Output {
     );
     Command::new(env!("CARGO_BIN_EXE_cimox"))
         .env("CIMOXIDE_PROFILES", profiles)
+        .args(args)
+        .args(files)
+        .output()
+        .expect("run cimox")
+}
+
+fn built_in(args: &[&str], files: &[PathBuf]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_cimox"))
+        .env_remove("CIMOXIDE_PROFILES")
         .args(args)
         .args(files)
         .output()
@@ -40,16 +50,26 @@ fn grid(name: &str) -> Vec<PathBuf> {
     files
 }
 
-/// How often each rule reports, and what was said on stderr.
+/// The findings of `run`, in an order of their own, and what was said on stderr.
+fn findings(run: Output) -> (Vec<serde_json::Value>, String) {
+    let mut found: Vec<serde_json::Value> = serde_json::from_slice(&run.stdout).unwrap();
+    found.sort_by_key(|f| f.to_string());
+    (found, String::from_utf8(run.stderr).unwrap())
+}
+
+/// How often each rule reports, and what was said on stderr: the same with the loaded files and
+/// with the built-in rules as written.
 fn validate(files: &[PathBuf]) -> (BTreeMap<String, usize>, String) {
-    let run = cimox(&["validate", "--common", "--format", "json"], files);
-    let found: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+    let args = ["validate", "--common", "--format", "json"];
+    let (found, said) = findings(loaded(&args, files));
+    let strict = findings(built_in(&[&args[..], &["--strict"]].concat(), files));
+    assert_eq!(strict, (found.clone(), said.clone()));
     let mut rules = BTreeMap::new();
-    for finding in found.as_array().unwrap() {
+    for finding in &found {
         let rule = finding["rule_id"].as_str().unwrap().to_string();
         *rules.entry(rule).or_default() += 1;
     }
-    (rules, String::from_utf8(run.stderr).unwrap())
+    (rules, said)
 }
 
 fn expected(rules: &[(&str, usize)]) -> BTreeMap<String, usize> {
@@ -119,15 +139,46 @@ fn equipment_is_checked_by_the_profiles_declared_together() {
     );
 }
 
+/// The conversion makes 3.0 whichever files are loaded.
 #[test]
-fn converting_to_3_0_needs_the_tables_of_3_0() {
-    let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join("not-written");
-    let out = out.to_str().unwrap();
-    let case = root().join("testdata/benchmark-grids/matpower/case14.m");
-    for files in [grid("minigrid"), vec![case]] {
-        let run = cimox(&["convert", "--out", out], &files);
-        let said = String::from_utf8_lossy(&run.stderr);
-        assert!(!run.status.success());
-        assert!(said.contains("without CIMOXIDE_PROFILES"), "{said}");
+fn converting_gives_3_0_with_the_files_loaded() {
+    let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join("converted-with-2.4.15");
+    let _ = std::fs::remove_dir_all(&out);
+    let run = loaded(
+        &["convert", "--out", out.to_str().unwrap()],
+        &grid("minigrid"),
+    );
+    assert!(run.status.success(), "{run:?}");
+    let mut files = 0;
+    for file in std::fs::read_dir(&out).unwrap() {
+        let path = file.unwrap().path();
+        if path.extension().is_some_and(|x| x == "xml") {
+            files += 1;
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(!text.contains("CIM-schema-cim16"), "{}", path.display());
+        }
     }
+    assert!(files > 0);
+}
+
+/// Files of both versions in one run: each is checked by its own rules, and a finding says so.
+#[test]
+fn files_of_two_versions_are_told_of() {
+    let old = grid("microgrid-t4");
+    let new = root().join("testdata/test_001.xml");
+    let args = ["validate", "--common", "--format", "json"];
+    let rules = |files: &[PathBuf]| -> Vec<String> {
+        let (found, _) = findings(built_in(&args, files));
+        (found.iter())
+            .map(|f| f["rule_id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let mixed = "cimoxide:Files.mixedVersions";
+    let alone = rules(&old);
+    assert!(alone.iter().all(|r| r != mixed));
+    let both = rules(&[&old[..], &[new]].concat());
+    assert_eq!(both.iter().filter(|r| *r == mixed).count(), 1, "{both:?}");
+    let values = "dl:DiagramObject.IdentifiedObject-valueType";
+    let count = |found: &[String]| found.iter().filter(|r| *r == values).count();
+    assert_eq!(count(&both), count(&alone));
 }

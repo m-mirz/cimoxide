@@ -18,7 +18,7 @@
 use std::collections::{BTreeSet, HashSet};
 
 use cimmodel::base::ClassDef;
-use cimmodel::registry::type_registry;
+use cimmodel::registry::{TypeRegistry, registry_of};
 use serde_json::Value;
 
 use crate::edit::{self, Edits, File};
@@ -77,9 +77,9 @@ const DEPENDENT: &[&str] = &[
 ];
 
 /// The group a class is added under and how many terminals it takes;
-/// `None` for what topology editing does not add.
-pub fn kind(class: &str) -> Option<(&'static str, usize)> {
-    let reg = type_registry();
+/// `None` for what topology editing does not add. `reg` has the classes of the model
+/// ([`crate::index::Index::registry`]).
+pub fn kind(reg: &TypeRegistry, class: &str) -> Option<(&'static str, usize)> {
     let def = reg
         .schema("cgmes")?
         .classes
@@ -97,7 +97,7 @@ pub fn kind(class: &str) -> Option<(&'static str, usize)> {
 pub fn palette(files: &[File], level: &str) -> Vec<(&'static str, &'static str)> {
     let mut out: Vec<(&str, &str)> = edit::addable(files, level)
         .into_iter()
-        .filter_map(|a| kind(a.class.local).map(|(g, _)| (g, a.class.local)))
+        .filter_map(|a| kind(registry_of(a.class), a.class.local).map(|(g, _)| (g, a.class.local)))
         .collect();
     let order = |g: &str| {
         KINDS
@@ -303,9 +303,9 @@ impl<'f, 'a> Change<'f, 'a> {
         values: &[(&str, String)],
         random: &mut dyn FnMut() -> [u8; 16],
     ) -> Result<String, String> {
-        let reg = type_registry();
         let files = self.files;
         let file = &files[eq];
+        let reg = file.index.registry();
         let def: &'static ClassDef = file
             .index
             .namespaces
@@ -407,7 +407,7 @@ impl<'f, 'a> Change<'f, 'a> {
             ("IdentifiedObject.name", name.to_string()),
             ("Equipment.EquipmentContainer", container.to_string()),
         ];
-        values.extend(states(class));
+        values.extend(states(self.files[eq].index.registry(), class));
         let id = self.object(eq, class, container, &values, random)?;
         for (k, node) in nodes.iter().enumerate() {
             self.terminal(eq, &id, name, k + 1, node, random)?;
@@ -429,7 +429,7 @@ impl<'f, 'a> Change<'f, 'a> {
             ("IdentifiedObject.name", name.to_string()),
             ("Equipment.EquipmentContainer", substation.to_string()),
         ];
-        values.extend(states("PowerTransformer"));
+        values.extend(states(self.files[eq].index.registry(), "PowerTransformer"));
         let id = self.object(eq, "PowerTransformer", substation, &values, random)?;
         for (k, (node, base)) in ends.iter().enumerate() {
             let t = self.terminal(eq, &id, name, k + 1, node, random)?;
@@ -601,8 +601,7 @@ impl<'f, 'a> Change<'f, 'a> {
 /// The states new equipment of `class` starts in, for the fields its class has: in service, and a
 /// switch closed, neither locked nor retained. States, not parameters: what the user must give is
 /// left to validation.
-fn states(class: &str) -> Vec<(&'static str, String)> {
-    let reg = type_registry();
+fn states(reg: &TypeRegistry, class: &str) -> Vec<(&'static str, String)> {
     let Some(def) = reg
         .schema("cgmes")
         .and_then(|s| s.classes.iter().find(|c| c.local == class))
@@ -666,7 +665,7 @@ pub fn switch<'a>(
     let mut c = Change::new(files, tree);
     if !c
         .class(id)
-        .and_then(kind)
+        .and_then(|class| kind(edit::registry(files), class))
         .is_some_and(|(g, _)| g == "Switches")
     {
         return Err(format!("{} is no switch", c.name(id)));
@@ -805,7 +804,8 @@ pub fn add<'a>(
     random: &mut dyn FnMut() -> [u8; 16],
 ) -> Result<Done<'a>, String> {
     let mut c = Change::new(files, tree);
-    let (_, terminals) = kind(class).ok_or_else(|| format!("a {class} is not added here"))?;
+    let (_, terminals) =
+        kind(edit::registry(files), class).ok_or_else(|| format!("a {class} is not added here"))?;
     let vl = c
         .level_of(level)
         .ok_or("equipment is added in a voltage level or a bay")?;
@@ -853,7 +853,7 @@ pub fn insert<'a>(
     random: &mut dyn FnMut() -> [u8; 16],
 ) -> Result<Done<'a>, String> {
     let mut c = Change::new(files, tree);
-    if kind(class) != Some(("Switches", 2)) {
+    if kind(edit::registry(files), class) != Some(("Switches", 2)) {
         return Err(format!("a {class} cannot be inserted into a wire"));
     }
     let node = c

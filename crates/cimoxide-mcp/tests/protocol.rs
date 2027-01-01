@@ -812,6 +812,24 @@ fn a_cgmes_2_4_set_is_said_to_be_one() {
 }
 
 #[test]
+fn a_class_is_described_as_its_version_has_it() {
+    let mut s = Server::start();
+    let of = |s: &mut Server, version: &str| {
+        s.ok(
+            "describe_class",
+            json!({ "class": "OperationalLimitType", "version": version }),
+        )
+    };
+    assert!(of(&mut s, "2.4.15").contains("CIM-schema-cim16#"));
+    assert!(of(&mut s, "3.0").contains("CIM100#"));
+    let (no, err) = s.call(
+        "describe_class",
+        json!({ "class": "Terminal", "version": "4" }),
+    );
+    assert!(err && no.contains("3.0, 2.4.15"), "{no}");
+}
+
+#[test]
 fn a_cgmes_2_4_directory_converts_to_a_set_beside_it() {
     let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cgmes24-convert");
     let _ = std::fs::remove_dir_all(&base);

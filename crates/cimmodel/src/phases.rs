@@ -4,7 +4,7 @@
 //! They are the CIM's own (IEC 61970-301), in the namespace CGMES 3.0 uses, so a
 //! file with them is standard CIM. They are described here rather than in RDFS,
 //! as nothing but this library would read such a file, and [`extend`] adds them
-//! to whichever CGMES class table is in force, generated or loaded.
+//! to CGMES 3.0's class table, generated or loaded.
 //!
 //! On disk they go to a file of their own, under the profile code [`CODE`]. It
 //! adds to the other profiles and replaces nothing: EQ and SSH describe the

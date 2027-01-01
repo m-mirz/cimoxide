@@ -122,7 +122,7 @@ fn add_wired(
     let level =
         elements().any(|e| e.mrid == parent && ["VoltageLevel", "Bay"].contains(&local(&e.qname)));
     let bus_branch = written("TopologicalNode") && !written("ConnectivityNode");
-    if !level || bus_branch || topology::kind(class).is_none() {
+    if !level || bus_branch || topology::kind(cimview::edit::registry(files), class).is_none() {
         return None;
     }
     let inside = || {

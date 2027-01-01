@@ -72,14 +72,6 @@ pub fn resolve_profiles(
     }
 }
 
-/// Whether the CGMES rules in force are those of CGMES 2.4.15, which only files supply.
-pub(crate) fn is_cgmes_2_4() -> bool {
-    #[cfg(feature = "dynamic-shapes")]
-    return dynamic::is_cgmes_2_4();
-    #[cfg(not(feature = "dynamic-shapes"))]
-    false
-}
-
 #[cfg(feature = "dynamic-shapes")]
 pub use dynamic::{
     PROFILES_ENV, ShapeError, constraint_files, family_of_dir, intern_shapes, load_from,
@@ -144,7 +136,6 @@ mod dynamic {
         &'static [(&'static str, &'static str)],
         &'static [&'static str],
         &'static r::ShapeFiles,
-        &'static Family,
     );
 
     fn explicit() -> &'static Mutex<HashMap<&'static str, Loaded>> {
@@ -179,10 +170,10 @@ mod dynamic {
         }
         let loaded = load(family, dir)?;
         let mut map = explicit().lock().unwrap();
-        if map.contains_key(family.table()) {
+        if map.contains_key(family.id) {
             return Err(ShapeError::AlreadyLoaded);
         }
-        map.insert(family.table(), loaded);
+        map.insert(family.id, loaded);
         Ok(())
     }
 
@@ -243,11 +234,6 @@ mod dynamic {
         env_loaded(family_id).map(|l| l.3)
     }
 
-    /// Whether the CGMES table in force is one of CGMES 2.4.15.
-    pub(super) fn is_cgmes_2_4() -> bool {
-        env_loaded("cgmes").is_some_and(|l| l.4.is_cgmes_2_4())
-    }
-
     /// The loaded table for this family, from an explicit call or the
     /// environment, or `None` to use the generated one.
     fn env_loaded(family_id: &'static str) -> Option<Loaded> {
@@ -263,7 +249,7 @@ mod dynamic {
         }
 
         let pool = Pool::from_env();
-        let loaded = match (pool, pool.and_then(|p| p.family(family_id))) {
+        let loaded = match (pool, family::by_id(family_id)) {
             (Some(pool), Some(family)) if !pool.files(family, Role::Shapes).is_empty() => {
                 match load_pool(family, pool) {
                     Ok(l) => Some(l),
@@ -299,9 +285,7 @@ mod dynamic {
         // `NC-AP/NCP/SHACL` → `NC-AP`: the family's repository, beside which the
         // other families' repositories sit.
         let root = dir.parent().and_then(Path::parent);
-        build(family, &files, family::FAMILIES, &|f| {
-            vocabulary(f, dir, root)
-        })
+        build(family, &files, &|f| vocabulary(f, dir, root))
     }
 
     /// The same from the files a [`Pool`] found, every family's vocabulary
@@ -312,10 +296,7 @@ mod dynamic {
             manifests: pool.files(family, Role::Manifest),
             descriptors: pool.files(family, Role::Descriptor),
         };
-        let families: Vec<&'static Family> = (family::FAMILIES.iter())
-            .filter_map(|f| pool.family(f.id))
-            .collect();
-        build(family, &files, &families, &|f| {
+        build(family, &files, &|f| {
             Vocabulary::Files(pool.files(f, Role::Vocabulary))
         })
     }
@@ -329,10 +310,9 @@ mod dynamic {
     fn build(
         family: &'static Family,
         files: &r::ShapeFiles,
-        families: &[&'static Family],
         vocabulary: &dyn Fn(&'static Family) -> Vocabulary,
     ) -> Result<Loaded, ShapeError> {
-        let (spec, others) = specs(family, families, vocabulary)?;
+        let (spec, others) = specs(family, vocabulary)?;
         let other_refs: Vec<&cimschema::model::CimSpecification> = others.iter().collect();
 
         let mut collector = SkipCollector::new();
@@ -358,7 +338,6 @@ mod dynamic {
             Vec::leak(iris),
             Vec::leak(codes),
             Box::leak(Box::new(files.clone())),
-            family,
         ))
     }
 
@@ -366,7 +345,6 @@ mod dynamic {
     /// other family's for the cross-family class lists.
     fn specs(
         family: &'static Family,
-        families: &[&'static Family],
         vocabulary: &dyn Fn(&'static Family) -> Vocabulary,
     ) -> Result<
         (
@@ -389,25 +367,21 @@ mod dynamic {
 
         let spec = import(family, vocabulary(family))?;
 
-        // Every other family, for the cross-family class lists the value-type
-        // rules use: NCP's association value-type shapes name CGMES classes
-        // beside NC ones. A family whose schema cannot be read is skipped so
+        // NCP's association value-type shapes name CGMES classes beside NC ones; the rules
+        // of CGMES name only its own. A CGMES schema that cannot be read is skipped so
         // one missing tree does not fail the load — but it **warns**, because
         // the failure mode is silent: those classes simply drop out of the
         // allowed lists, and a reference that should have passed starts
         // reporting as the wrong class.
         let mut others = Vec::new();
-        // The rules of CGMES, of either version, name only its own classes.
-        if family.table() == family::CGMES.id {
-            return Ok((spec, others));
-        }
-        for f in families.iter().filter(|f| f.table() != family.table()) {
-            match import(f, vocabulary(f)) {
+        if family.id == family::NC.id {
+            let cgmes = &family::CGMES;
+            match import(cgmes, vocabulary(cgmes)) {
                 Ok(s) => others.push(s),
                 Err(e) => eprintln!(
                     "warning: the {} schema could not be read ({e}); its classes will be \
                      missing from {}'s cross-family value-type rules",
-                    f.id, family.id
+                    cgmes.id, family.id
                 ),
             }
         }

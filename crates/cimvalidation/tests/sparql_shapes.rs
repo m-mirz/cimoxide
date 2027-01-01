@@ -418,6 +418,22 @@ fn every_constraint_is_prepared() {
     assert!(rules.skipped.is_empty(), "{:?}", rules.skipped);
 }
 
+/// CGMES 2.4.15 has one, which [`cimvalidation::sparql::cgmes24`] has in Rust: another one would
+/// be missing from the built-in rules.
+#[test]
+fn cgmes_2_4_15_has_one_constraint() {
+    let rules = sparql_shapes::from_dirs(&[root().join("CGMES-AP-2.4.15")]).unwrap();
+    let ids: BTreeSet<&str> = (rules.rules.iter())
+        .map(|r| r.constraint.rule_id.as_str())
+        .collect();
+    assert_eq!(ids, BTreeSet::from(["cc:ClassCount-property"]));
+    let tags: BTreeSet<&str> = (rules.rules.iter())
+        .flat_map(|r| r.tags.iter().map(String::as_str))
+        .collect();
+    assert_eq!(tags, BTreeSet::from(["EQ", "EQ+OP", "EQ+SC"]));
+    assert!(rules.skipped.is_empty(), "{:?}", rules.skipped);
+}
+
 #[test]
 fn the_queries_and_the_hand_written_rules_agree_but_where_known() {
     let rules = rules();

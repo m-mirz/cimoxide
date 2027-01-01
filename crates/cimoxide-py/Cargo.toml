@@ -9,8 +9,8 @@ name = "cimoxide"
 crate-type = ["cdylib"]
 
 [dependencies]
-cimoxide-model      = { path = "../cimmodel", features = ["dynamic-schema"] }
-cimoxide-validation = { path = "../cimvalidation", features = ["dynamic-shapes"] }
+cimoxide-model      = { path = "../cimmodel", features = ["dynamic-schema", "cgmes-2-4"] }
+cimoxide-validation = { path = "../cimvalidation", features = ["dynamic-shapes", "cgmes-2-4"] }
 cimoxide-sparql     = { path = "../cimsparql", optional = true }
 pyo3          = { version = "0.25", features = ["extension-module", "abi3-py39"] }
 pythonize     = "0.25"
@@ -20,6 +20,10 @@ serde_json    = "1"
 # On by default: the wheel is an end-user artifact.
 default = ["sparql"]
 sparql = ["dep:cimoxide-sparql", "cimoxide-validation/sparql-shapes"]
+
+# The symbols are a third of a program's size.
+[profile.release]
+strip = true
 
 # Line numbers in backtraces, but no variable info: full debug info makes target/ several times larger.
 [profile.dev]

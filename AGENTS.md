@@ -55,7 +55,7 @@ Data flow: RDFS/SHACL → `cimgen` → `cimmodel` (class tables) + `cimvalidatio
 first, and keep it right. Below is only what spans modules, or goes wrong without anyone noticing.
 
 Generated, not to be edited by hand: `crates/cimmodel/src/generated/` and
-`crates/cimvalidation/src/{cgmes_shapes,cgmes_profiles,nc_shapes,nc_profiles}.rs`.
+`crates/cimvalidation/src/{cgmes,cgmes_2_4_15,nc}_{shapes,profiles}.rs`.
 
 ### `cimmodel`
 
@@ -91,8 +91,13 @@ apart** (`http://iec.ch/TC57/CIM100#` and `https://cim.ucaiug.io/ns#`). `Family`
 - Tables come from the generated code or, with the features `dynamic-schema` and `dynamic-shapes`,
   from ENTSO-E's files (`CIMOXIDE_PROFILES`). A file's family and role come from what it declares,
   never from its name or directory.
-- **CGMES 2.4.15** (`family::CGMES_2_4`, `cimschema::cgmes24`) comes from files only and takes the place
-  of CGMES 3.0's tables, with the same bare class names: code that builds 3.0 objects must not run then.
+- **Versions of CGMES** (`registry::VERSIONS`: 3.0 and 2.4.15) have the same bare class names and a
+  registry each, with NC's classes in both. A model has one version, by its namespace. Take the classes from
+  `CimDataset::registry()`, `cimview`'s `Index::registry()` or `registry::registry_of(class)`;
+  `type_registry()` is 3.0's, for code that makes a model. What is cached by version goes into `PerVersion`.
+- 2.4.15's tables are behind the feature `cgmes-2-4`, on in the programs, the Python package and the
+  facade. Its rules are all for one file, and its one query is in `sparql/cgmes24.rs`. The importer reads it
+  with `decode_str_as_cgmes_3`.
 - `cimschema`'s `postprocess` is mandatory for both ways. The class tables have two code paths, which
   `crates/cimmodel/tests/dynamic_schema.rs` holds together.
 

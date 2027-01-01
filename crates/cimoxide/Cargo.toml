@@ -18,5 +18,7 @@ cimoxide-sparql     = { workspace = true, optional = true }
 [features]
 # Mirrors cimoxide-cli: the facade is a convenience entry point, so SPARQL is on by
 # default. Depend on the individual crates instead to keep the dependency graph minimal.
-default = ["sparql"]
+default = ["sparql", "cgmes-2-4"]
 sparql = ["dep:cimoxide-sparql"]
+# CGMES 2.4.15 read and checked as what it is.
+cgmes-2-4 = ["cimoxide-model/cgmes-2-4", "cimoxide-validation/cgmes-2-4"]

@@ -95,6 +95,17 @@ impl From<std::io::Error> for CimSparqlError {
 pub struct CimStore {
     store: Store,
     stats: Stats,
+    /// What [`CimStore::query`] binds: the prefixes of the version of CGMES it holds.
+    prefixes: &'static [(&'static str, &'static str)],
+}
+
+/// One dataset of a store made of several ([`CimStore::from_parts`]).
+pub struct Part<'a> {
+    pub dataset: &'a CimDataset,
+    /// The named graph it gets for itself, if any.
+    pub graph: Option<&'a str>,
+    /// Whether it goes into the default graph, the merge.
+    pub merge: bool,
 }
 
 impl CimStore {
@@ -111,7 +122,12 @@ impl CimStore {
         loader.load_quads(quads(ds, opts, &mut stats))?;
         // The bulk loader buffers; without commit() it drops everything silently.
         loader.commit()?;
-        Ok(Self { store, stats })
+        let prefixes = &iri::Names::of(ds.registry()).prefixes;
+        Ok(Self {
+            store,
+            stats,
+            prefixes,
+        })
     }
 
     /// Materialise several datasets into the default graph, their merge, and each one given
@@ -125,29 +141,34 @@ impl CimStore {
     /// each graph of a union. FullGrid's SC file restating its transformer ends made every
     /// end count twice.
     ///
-    /// Without `merge` the default graph stays empty: for when every query names the graphs it
-    /// reads. A dataset without a name is then left out.
-    pub fn from_datasets(
-        graphs: &[(Option<&str>, &CimDataset)],
-        merge: bool,
-    ) -> Result<Self, CimSparqlError> {
+    /// Where no part is in the merge, the default graph stays empty: for when every query
+    /// names the graphs it reads.
+    pub fn from_parts(parts: &[Part]) -> Result<Self, CimSparqlError> {
         let store = Store::new()?;
         let mut stats = Stats::default();
         let opts = GraphOptions::new();
         let mut loader = store.bulk_loader();
-        for (name, ds) in graphs {
-            if merge {
-                loader.load_quads(quads_in(ds, &opts, &mut stats, GraphName::DefaultGraph))?;
+        for part in parts {
+            if part.merge {
+                let graph = GraphName::DefaultGraph;
+                loader.load_quads(quads_in(part.dataset, &opts, &mut stats, graph))?;
             }
-            if let Some(name) = name {
-                let graph = GraphName::NamedNode(NamedNode::new(*name)?);
+            if let Some(name) = part.graph {
+                let graph = GraphName::NamedNode(NamedNode::new(name)?);
                 let mut again = Stats::default();
-                let counted = if merge { &mut again } else { &mut stats };
-                loader.load_quads(quads_in(ds, &opts, counted, graph))?;
+                let counted = if part.merge { &mut again } else { &mut stats };
+                loader.load_quads(quads_in(part.dataset, &opts, counted, graph))?;
             }
         }
         loader.commit()?;
-        Ok(Self { store, stats })
+        let version = parts.iter().find_map(|p| p.dataset.version);
+        let reg = version.and_then(cimmodel::registry::registry);
+        let reg = reg.unwrap_or_else(cimmodel::registry::type_registry);
+        Ok(Self {
+            store,
+            stats,
+            prefixes: &iri::Names::of(reg).prefixes,
+        })
     }
 
     /// Run a query with no prefixes pre-bound, on the named graphs `graphs` as its
@@ -169,7 +190,7 @@ impl CimStore {
     }
 
     /// Run a query with the CGMES namespaces pre-bound, so `cim:`, `eu:`, `md:`, `dm:`,
-    /// `rdf:` and `xsd:` resolve without a prologue. This is what lets an ENTSO-E
+    /// `rdf:` and `xsd:` resolve without a prologue, `cim:` to that of the data's version. This is what lets an ENTSO-E
     /// `sh:select` body be pasted in unchanged. A query declaring a prefix itself wins.
     pub fn query(&self, sparql: &str) -> Result<QueryResults<'static>, CimSparqlError> {
         self.evaluate(sparql, true)
@@ -187,7 +208,7 @@ impl CimStore {
     ) -> Result<QueryResults<'static>, CimSparqlError> {
         let mut evaluator = SparqlEvaluator::new();
         if bind_prefixes {
-            for (prefix, ns) in iri::sparql_prefixes() {
+            for (prefix, ns) in self.prefixes {
                 evaluator = evaluator.with_prefix(*prefix, *ns)?;
             }
         }
@@ -217,7 +238,8 @@ impl CimStore {
     }
 }
 
-/// The namespace bindings [`CimStore::query`] pre-binds: every CGMES namespace, plus `xsd:`.
+/// The namespace bindings [`CimStore::query`] pre-binds for CGMES 3.0: each of its
+/// namespaces, plus `xsd:`.
 pub fn prefixes() -> &'static [(&'static str, &'static str)] {
     iri::sparql_prefixes()
 }
