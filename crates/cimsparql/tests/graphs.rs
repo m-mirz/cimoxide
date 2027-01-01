@@ -30,7 +30,7 @@ fn a_query_reads_the_graphs_it_is_given() {
         decode("test_sparql_EQ_001.xml"),
         decode("test_nc_CO_001.xml"),
     );
-    let store = CimStore::from_datasets(&[(Some(EQ), &eq), (Some(CO), &co)]).unwrap();
+    let store = CimStore::from_datasets(&[(Some(EQ), &eq), (Some(CO), &co)], true).unwrap();
     let all = "SELECT ?s WHERE { ?s a ?type }";
     let (in_eq, in_co, both) = (
         count(&store, all, &[EQ]),
@@ -47,7 +47,7 @@ fn a_query_reads_the_graphs_it_is_given() {
 #[test]
 fn nc_data_lands_in_nc_namespaces() {
     let co = decode("test_nc_CO_001.xml");
-    let store = CimStore::from_datasets(&[(None, &co)]).unwrap();
+    let store = CimStore::from_datasets(&[(None, &co)], true).unwrap();
     let contingencies = "PREFIX nc: <https://cim4.eu/ns/nc#>
         PREFIX cim: <https://cim.ucaiug.io/ns#>
         SELECT ?c WHERE { ?c a nc:OrdinaryContingency ; cim:IdentifiedObject.name ?n }";
@@ -62,8 +62,23 @@ fn nc_data_lands_in_nc_namespaces() {
 #[test]
 fn the_merge_holds_a_triple_once() {
     let eq = decode("test_sparql_EQ_001.xml");
-    let store = CimStore::from_datasets(&[(Some(EQ), &eq), (Some("urn:test:again"), &eq)]).unwrap();
+    let store =
+        CimStore::from_datasets(&[(Some(EQ), &eq), (Some("urn:test:again"), &eq)], true).unwrap();
     let all = "SELECT ?s WHERE { ?s a ?type }";
     assert_eq!(count(&store, all, &[]), eq.entries.len());
     assert_eq!(count(&store, all, &[EQ]), eq.entries.len());
+}
+
+#[test]
+fn without_the_merge_only_named_graphs_are_filled() {
+    let eq = decode("test_sparql_EQ_001.xml");
+    let co = decode("test_nc_CO_001.xml");
+    let all = CimStore::from_datasets(&[(Some(EQ), &eq), (None, &co)], true).unwrap();
+    let apart = CimStore::from_datasets(&[(Some(EQ), &eq), (None, &co)], false).unwrap();
+    let query = "SELECT ?s WHERE { ?s ?p ?o }";
+    let in_eq = count(&all, query, &[EQ]);
+    assert!(in_eq > 0);
+    assert_eq!(count(&apart, query, &[EQ]), in_eq);
+    assert_eq!(count(&apart, query, &[]), 0);
+    assert_eq!(apart.stats().quads, in_eq);
 }

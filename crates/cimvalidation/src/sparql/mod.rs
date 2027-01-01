@@ -23,13 +23,14 @@ pub mod topology_not_solved_mas;
 use crate::{Config, Violation, phases};
 use cimmodel::CimDataset;
 
-/// Whether a rule is our own, in no ENTSO-E file: the quality checks and those of
-/// [`phases`].
-#[cfg(feature = "sparql-shapes")]
-pub(crate) fn is_ours(rule_id: &str) -> bool {
-    ["quality:", "eqbd2:", "ph:"]
-        .iter()
-        .any(|prefix| rule_id.starts_with(prefix))
+/// Those of [`validate_profile_local`] that are our own, in no ENTSO-E file: the rules of
+/// [`phases`], and that base voltages are the boundary's.
+pub(crate) fn validate_ours(dataset: &CimDataset, profile: &str, cfg: &Config) -> Vec<Violation> {
+    match (profile, &cfg.eqbd_base_voltage_ids) {
+        (cimmodel::phases::CODE, _) => phases::validate(dataset),
+        ("EQBD", Some(ids)) => quality::check_base_voltage_in_eqbd_impl(dataset, ids),
+        _ => Vec::new(),
+    }
 }
 
 /// Per-profile SPARQL checks that only need data from a single profile's file.
@@ -52,21 +53,10 @@ pub fn validate_profile_local(dataset: &CimDataset, profile: &str, cfg: &Config)
         "SV" => {
             violations.extend(state_variables::validate(dataset));
         }
-        cimmodel::phases::CODE => {
-            violations.extend(phases::validate(dataset));
-        }
         "DL" => {
             violations.extend(diagram_layout::validate(dataset));
         }
-        "EQBD" => {
-            if let Some(ref eqbd_bv_ids) = cfg.eqbd_base_voltage_ids {
-                violations.extend(quality::check_base_voltage_in_eqbd_impl(
-                    dataset,
-                    eqbd_bv_ids,
-                ));
-            }
-        }
-        _ => {}
+        _ => violations.extend(validate_ours(dataset, profile, cfg)),
     }
     if cfg.strict {
         strict::drop_ours(dataset, cfg, &mut violations);
@@ -81,8 +71,31 @@ pub fn validate_profile_local(dataset: &CimDataset, profile: &str, cfg: &Config)
 /// over much of it, so they run on their own threads. Results are joined in a
 /// fixed order, so the output does not depend on scheduling.
 pub fn validate_crossprofile(dataset: &CimDataset, cfg: &Config) -> Vec<Violation> {
+    let mut violations = crate::par::par_groups(dataset, &merged_groups(cfg, false));
+    if cfg.strict {
+        strict::rewrite(dataset, cfg, &mut violations);
+        common_solved_mas::at_missing_object(&mut violations);
+    }
+    violations
+}
+
+/// The rule groups of [`validate_crossprofile`], or of them only those that are our own, in no
+/// ENTSO-E file: the quality checks and the rules of [`phases`].
+pub(crate) fn merged_groups(
+    cfg: &Config,
+    only_ours: bool,
+) -> Vec<fn(&CimDataset) -> Vec<Violation>> {
     type Group = fn(&CimDataset) -> Vec<Violation>;
     let mut groups: Vec<Group> = Vec::new();
+    if only_ours {
+        if cfg.quality {
+            groups.push(quality::validate);
+        }
+        if cfg.covers(cimmodel::phases::CODE) {
+            groups.push(phases::validate_across);
+        }
+        return groups;
+    }
     if cfg.common {
         groups.push(common::validate);
         if cfg.solved {
@@ -95,12 +108,7 @@ pub fn validate_crossprofile(dataset: &CimDataset, cfg: &Config) -> Vec<Violatio
     groups.push(prof10::validate);
     groups.extend(across_groups(cfg));
     groups.extend(mas_groups(cfg));
-    let mut violations = crate::par::par_groups(dataset, &groups);
-    if cfg.strict {
-        strict::rewrite(dataset, cfg, &mut violations);
-        common_solved_mas::at_missing_object(&mut violations);
-    }
-    violations
+    groups
 }
 
 /// The rules of a profile's own constraint files that read another profile's

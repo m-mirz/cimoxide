@@ -124,17 +124,26 @@ impl CimStore {
     /// it) is one triple of the merge, as the profiles' queries count it, but a match in
     /// each graph of a union. FullGrid's SC file restating its transformer ends made every
     /// end count twice.
-    pub fn from_datasets(graphs: &[(Option<&str>, &CimDataset)]) -> Result<Self, CimSparqlError> {
+    ///
+    /// Without `merge` the default graph stays empty: for when every query names the graphs it
+    /// reads. A dataset without a name is then left out.
+    pub fn from_datasets(
+        graphs: &[(Option<&str>, &CimDataset)],
+        merge: bool,
+    ) -> Result<Self, CimSparqlError> {
         let store = Store::new()?;
         let mut stats = Stats::default();
         let opts = GraphOptions::new();
         let mut loader = store.bulk_loader();
         for (name, ds) in graphs {
-            loader.load_quads(quads_in(ds, &opts, &mut stats, GraphName::DefaultGraph))?;
+            if merge {
+                loader.load_quads(quads_in(ds, &opts, &mut stats, GraphName::DefaultGraph))?;
+            }
             if let Some(name) = name {
                 let graph = GraphName::NamedNode(NamedNode::new(*name)?);
                 let mut again = Stats::default();
-                loader.load_quads(quads_in(ds, &opts, &mut again, graph))?;
+                let counted = if merge { &mut again } else { &mut stats };
+                loader.load_quads(quads_in(ds, &opts, counted, graph))?;
             }
         }
         loader.commit()?;

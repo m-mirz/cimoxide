@@ -110,8 +110,8 @@ pub fn validate_nc_profile_in(
     let mut v = bag::validate_profile_in(dataset, set, profile, nc_shapes(), cfg);
     // Every NC profile's manifest imports the files these come from, and no
     // other code names one.
-    if nc_profile_index().1.contains(&profile) {
-        v.extend(in_force("nc", sparql::nc::validate_local(dataset)));
+    if !replaced("nc") && nc_profile_index().1.contains(&profile) {
+        v.extend(sparql::nc::validate_local(dataset));
     }
     v
 }
@@ -121,11 +121,14 @@ pub fn validate_nc_profile_in(
 /// dataset. [`validate_crossprofile`] runs this when an NC profile is in play.
 pub fn validate_nc_merged(dataset: &cimmodel::CimDataset, cfg: &Config) -> Vec<Violation> {
     let mut v = bag::validate_profile(dataset, MERGED_PROFILE, nc_shapes(), cfg);
+    if replaced("nc") {
+        return v;
+    }
     let mut ours = sparql::nc::validate_merged(dataset);
     if cfg.strict {
         sparql::common_solved_mas::at_missing_object(&mut ours);
     }
-    v.extend(in_force("nc", ours));
+    v.extend(ours);
     v
 }
 
@@ -217,7 +220,11 @@ pub fn validate_profile_shacl(
 /// authority set, like the hand-written ones in [`sparql::mas_groups`] — and
 /// the rules for every profile when `cfg.common`.
 pub fn validate_crossprofile_shacl(dataset: &cimmodel::CimDataset, cfg: &Config) -> Vec<Violation> {
-    let mut active: Vec<&shapes::ShapeDef> = cimschema_cross_profiles()
+    run_cgmes(dataset, &crossprofile_shapes(cfg), cfg)
+}
+
+fn crossprofile_shapes(cfg: &Config) -> Vec<&'static shapes::ShapeDef> {
+    let mut active: Vec<&'static shapes::ShapeDef> = cimschema_cross_profiles()
         .iter()
         .filter(|p| cfg.covers(p))
         .flat_map(|p| cgmes_tagged(&format!("X:{p}")).iter().copied())
@@ -230,7 +237,7 @@ pub fn validate_crossprofile_shacl(dataset: &cimmodel::CimDataset, cfg: &Config)
     if cfg.common {
         active.extend_from_slice(cgmes_tagged("COMMON"));
     }
-    run_cgmes(dataset, &active, cfg)
+    active
 }
 
 /// The CGMES profile index in force: `md:Model.profile` IRI → short code, and
@@ -305,10 +312,10 @@ pub fn validate_profile_local_in(
         Some(tag) => run_cgmes_in(dataset, set, cgmes_tagged(&tag), cfg),
         None => Vec::new(),
     };
-    v.extend(in_force(
-        "cgmes",
-        sparql::validate_profile_local(dataset, profile, cfg),
-    ));
+    v.extend(match replaced("cgmes") {
+        true => sparql::validate_ours(dataset, profile, cfg),
+        false => sparql::validate_profile_local(dataset, profile, cfg),
+    });
     v
 }
 
@@ -338,16 +345,16 @@ pub(crate) fn as_written(family: &'static str, cfg: &Config) -> bool {
     }
 }
 
-/// The findings of our rules that count. Where a family's shapes were loaded from files,
-/// those do all of its rules ([`profile_queries`]), and what is left is what is ours alone.
-fn in_force(family: &'static str, mut found: Vec<Violation>) -> Vec<Violation> {
+/// Whether the files a family's shapes were loaded from do all of its rules
+/// ([`profile_queries`]), so that of the hand-written ones only those run that are ours alone.
+fn replaced(family: &'static str) -> bool {
     #[cfg(feature = "sparql-shapes")]
-    if sparql_shapes::loaded(family).is_some() {
-        found.retain(|v| sparql::is_ours(&v.rule_id));
-    }
+    return sparql_shapes::loaded(family).is_some();
     #[cfg(not(feature = "sparql-shapes"))]
-    let _ = (family, &mut found);
-    found
+    {
+        let _ = family;
+        false
+    }
 }
 
 /// Run the `sh:sparql` queries of the files the shapes were loaded from. A query that
@@ -401,7 +408,10 @@ fn profile_queries(
 /// over threads of its own.
 pub fn validate_crossprofile(dataset: &cimmodel::CimDataset, cfg: &Config) -> Vec<Violation> {
     let (sparql, mut v) = par::par_two(
-        || in_force("cgmes", sparql::validate_crossprofile(dataset, cfg)),
+        || match replaced("cgmes") {
+            true => par::par_groups(dataset, &sparql::merged_groups(cfg, true)),
+            false => sparql::validate_crossprofile(dataset, cfg),
+        },
         || validate_crossprofile_shacl(dataset, cfg),
     );
     v.extend(sparql);
@@ -522,7 +532,35 @@ pub fn validate_files_traced(
     per_file: Vec<cimmodel::CimDataset>,
     cfg: &Config,
 ) -> Vec<(Option<usize>, Violation)> {
-    let set = per_file.as_slice();
+    let found = validate_each(&per_file, cfg);
+    let merged = has_merged_rules(cfg).then(|| merge(per_file.into_iter()));
+    with_merged(found, merged.as_ref(), cfg)
+}
+
+/// [`validate_files`] on files the caller keeps, to validate them again or to read them. It
+/// copies them for the merge, where a rule needs that.
+pub fn validate_set(per_file: &[cimmodel::CimDataset], cfg: &Config) -> Vec<Violation> {
+    let found = validate_each(per_file, cfg);
+    let merged = has_merged_rules(cfg).then(|| merge(per_file.iter().cloned()));
+    with_merged(found, merged.as_ref(), cfg)
+        .into_iter()
+        .map(|(_, v)| v)
+        .collect()
+}
+
+type Found = Vec<(Option<usize>, Violation)>;
+
+fn merge(files: impl Iterator<Item = cimmodel::CimDataset>) -> cimmodel::CimDataset {
+    let mut merged = cimmodel::CimDataset::new();
+    for ds in files {
+        merged.merge(ds);
+    }
+    merged
+}
+
+/// What the rules for single files find, and the queries of loaded files, which have a merge
+/// of their own.
+fn validate_each(set: &[cimmodel::CimDataset], cfg: &Config) -> (Found, Found) {
     let (queried, local) = par::par_two(
         || profile_queries(set, cfg),
         || {
@@ -536,20 +574,29 @@ pub fn validate_files_traced(
             })
         },
     );
-    let mut violations: Vec<(Option<usize>, Violation)> = (local.into_iter())
+    let local = (local.into_iter())
         .enumerate()
         .flat_map(|(i, found)| found.into_iter().map(move |v| (Some(i), v)))
         .collect();
+    (local, queried)
+}
 
-    let mut merged = cimmodel::CimDataset::new();
-    for ds in per_file {
-        merged.merge(ds);
+/// Whether [`validate_crossprofile`] has a rule to run: CGMES 2.4.15's are all for one file.
+fn has_merged_rules(cfg: &Config) -> bool {
+    !crossprofile_shapes(cfg).is_empty()
+        || !sparql::merged_groups(cfg, replaced("cgmes")).is_empty()
+        || names_nc(&cfg.profiles)
+}
+
+fn with_merged(
+    (mut violations, queried): (Found, Found),
+    merged: Option<&cimmodel::CimDataset>,
+    cfg: &Config,
+) -> Found {
+    if let Some(merged) = merged {
+        let found = validate_crossprofile(merged, cfg);
+        violations.extend(found.into_iter().map(|v| (None, v)));
     }
-    violations.extend(
-        validate_crossprofile(&merged, cfg)
-            .into_iter()
-            .map(|v| (None, v)),
-    );
     violations.extend(queried);
 
     if !cfg.silenced_rules.is_empty() {
