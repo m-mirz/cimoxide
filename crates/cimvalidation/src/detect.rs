@@ -90,6 +90,27 @@ pub(crate) fn file_profiles(dataset: &CimDataset, cfg: &Config) -> Vec<String> {
     declared
 }
 
+/// The tag of the shapes to run for `profile` on a file: the profile's code. CGMES 2.4.15 has
+/// one set of shapes for all of an equipment file's profiles together, which run with the
+/// first of them, and none for the others.
+pub(crate) fn shape_tag(dataset: &CimDataset, profile: &str, cfg: &Config) -> Option<String> {
+    const EQUIPMENT: [&str; 3] = ["EQ", "OP", "SC"];
+    if !crate::shape_source::is_cgmes_2_4() || !EQUIPMENT.contains(&profile) {
+        return Some(profile.to_string());
+    }
+    let profiles = file_profiles(dataset, cfg);
+    let runs = |p: &&str| cfg.covers(p) && profiles.iter().any(|q| q == p);
+    if EQUIPMENT.iter().copied().find(runs).unwrap_or("EQ") != profile {
+        return None;
+    }
+    #[cfg(feature = "dynamic-shapes")]
+    return cimschema::cgmes24::file_tags(&profiles)
+        .into_iter()
+        .find(|t| t.starts_with("EQ") && t != "EQBD");
+    #[cfg(not(feature = "dynamic-shapes"))]
+    None
+}
+
 /// The first header of a file, by mRID, and what it says its profiles are.
 pub(crate) fn header(dataset: &CimDataset) -> Option<(&str, Vec<&str>)> {
     let mrid = HEADERS

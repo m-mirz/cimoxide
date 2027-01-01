@@ -126,7 +126,29 @@ pub fn import_schema_paths(
     }
 
     super::processing::postprocess(&mut spec);
+    if family.is_cgmes_2_4() {
+        equipment_once(&mut spec);
+    }
     Ok(spec)
+}
+
+/// CGMES 2.4.15's equipment vocabularies for operation and short-circuit data repeat the core
+/// profile's. What the core profile has is its own alone, as in CGMES 3.0's vocabularies.
+fn equipment_once(spec: &mut CimSpecification) {
+    let core_only = |origins: &mut Vec<String>| {
+        if origins.iter().any(|o| o == "EQ") {
+            origins.retain(|o| o != "OP" && o != "SC");
+        }
+    };
+    for class in spec.types.values_mut() {
+        core_only(&mut class.origins);
+        for attribute in &mut class.attributes {
+            core_only(&mut attribute.origins);
+        }
+    }
+    for list in spec.enums.values_mut() {
+        core_only(&mut list.origins);
+    }
 }
 
 /// How deep in the elements of a file its reader is. quick-xml ends a document that was
@@ -268,6 +290,15 @@ fn parse_file(
         .find(|b| b.rdf_types.iter().any(|t| t.contains("owl#Ontology")))
         .map(|b| b.keyword.clone())
         .unwrap_or_default();
+    // CGMES 2.4.15's have no ontology.
+    let keyword = match family.is_cgmes_2_4() {
+        true => {
+            let part = crate::cgmes24::part(&content, crate::profile_file::Role::Vocabulary)
+                .ok_or("no vocabulary of a CGMES 2.4.15 profile")?;
+            crate::cgmes24::vocabulary_code(part).to_string()
+        }
+        false => keyword,
+    };
 
     // Classify and collect per-file results
     let mut types: HashMap<String, CimType> = HashMap::new();
@@ -326,6 +357,11 @@ fn parse_file(
     merge_datatypes(&mut spec.cim_datatypes, datatypes);
     merge_primitives(&mut spec.primitive_types, primitives);
 
+    if family.is_cgmes_2_4() {
+        let iri = (crate::cgmes24::PROFILES.iter()).find(|(_, code)| *code == keyword);
+        ontology.owl_version_iri = iri.map(|(iri, _)| iri.to_string()).unwrap_or_default();
+        ontology.keyword = keyword;
+    }
     if !ontology.keyword.is_empty() {
         spec.ontologies.insert(ontology.keyword.clone(), ontology);
     }

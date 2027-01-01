@@ -4,6 +4,9 @@
 //! identical: CGMES (grid models) and NCP (Network Code Profiles). A `Family`
 //! captures every place the two diverge, so the importer and generator stay
 //! branch-free and the CGMES output is provably unchanged when NC is added.
+//!
+//! CGMES 2.4.15 ([`CGMES_2_4`]) is a third, which only files can supply: loaded, it takes
+//! the place of CGMES 3.0 ([`Family::table`]), as both use the bare class names.
 
 /// Everything that differs between one profile family and another.
 #[derive(Debug)]
@@ -82,8 +85,41 @@ pub const NC: Family = Family {
     manifest_prefix: Some("https://ap-val.cim4.eu/"),
 };
 
+/// CGMES 2.4.15, whose files [`crate::cgmes24`] tells apart. There is no generated table for
+/// it: it is read where `CIMOXIDE_PROFILES` or an explicit call gives its files.
+pub const CGMES_2_4: Family = Family {
+    id: "cgmes-2.4.15",
+    type_prefix: "",
+    default_schema: "CGMES-AP-2.4.15/CGMES/Original/RDFS/*.rdf",
+    base_profile: Some("EQ"),
+    extra_namespaces: CGMES.extra_namespaces,
+    stereotype_first_wins: false,
+    shacl_manifest: None,
+    ontology_prefixes: &[],
+    cim_namespace: "http://iec.ch/TC57/2013/CIM-schema-cim16#",
+    manifest_prefix: None,
+};
+
+impl Family {
+    /// The family whose tables this one's take the place of: itself, but for CGMES 2.4.15.
+    pub fn table(&self) -> &'static str {
+        if self.is_cgmes_2_4() {
+            CGMES.id
+        } else {
+            self.id
+        }
+    }
+
+    pub fn is_cgmes_2_4(&self) -> bool {
+        self.id == CGMES_2_4.id
+    }
+}
+
+/// The families with generated tables.
 pub const FAMILIES: &[&Family] = &[&CGMES, &NC];
 
 pub fn by_id(id: &str) -> Option<&'static Family> {
-    FAMILIES.iter().copied().find(|f| f.id == id)
+    (FAMILIES.iter().copied())
+        .chain([&CGMES_2_4])
+        .find(|f| f.id == id)
 }

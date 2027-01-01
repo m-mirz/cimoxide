@@ -13,6 +13,7 @@
 //! validators from them, `cimvalidation` can load a shape table from them at
 //! runtime.
 
+pub mod cgmes24;
 pub mod family;
 pub mod import;
 pub mod model;

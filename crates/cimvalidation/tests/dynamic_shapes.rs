@@ -243,3 +243,19 @@ fn loading_after_the_table_is_resolved_is_reported() {
         "unexpected error: {err}"
     );
 }
+
+/// CGMES 2.4.15's files name no version and come without PROF, and its vocabulary is not beside
+/// its shapes.
+#[test]
+fn cgmes_2_4_15_loads_from_its_shacl_directory() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../CGMES-AP-2.4.15/CGMES");
+    let dir = dir.canonicalize().expect("CGMES-AP-2.4.15 is a submodule");
+    let shapes = load_table("cgmes-2.4.15", &dir.join("Enhanced/SHACL")).unwrap();
+    let tags: std::collections::BTreeSet<&str> =
+        shapes.iter().flat_map(|s| s.profiles).copied().collect();
+    let expected = [
+        "DL", "DY", "EQ", "EQ+OP", "EQ+OP+SC", "EQ+SC", "EQBD", "GL", "HDR", "SSH", "SV", "TP",
+        "TPBD",
+    ];
+    assert_eq!(tags.into_iter().collect::<Vec<_>>(), expected);
+}

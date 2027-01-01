@@ -27,7 +27,7 @@ cargo fmt --all && cargo fmt --manifest-path crates/cimoxide-py/Cargo.toml   # C
 Formatting is rustfmt's defaults, no `rustfmt.toml`; the generated modules are declared
 `#[rustfmt::skip]`.
 
-Submodules: `CGMES-AP/` and `NC-AP/` (ENTSO-E's RDFS and SHACL), and in `testdata/`
+Submodules: `CGMES-AP/`, `NC-AP/` and `CGMES-AP-2.4.15/` (ENTSO-E's RDFS and SHACL), and in `testdata/`
 `CGMES-Test-Configurations/`, `benchmark-grids/` (for `cimimport`'s tests; the commit gridoxide
 pins) and `relicapgrid/` (for `scripts/relicapgrid` and an example of the Python package), which only
 `git submodule update --init --checkout testdata/relicapgrid` fetches.
@@ -91,6 +91,8 @@ apart** (`http://iec.ch/TC57/CIM100#` and `https://cim.ucaiug.io/ns#`). `Family`
 - Tables come from the generated code or, with the features `dynamic-schema` and `dynamic-shapes`,
   from ENTSO-E's files (`CIMOXIDE_PROFILES`). A file's family and role come from what it declares,
   never from its name or directory.
+- **CGMES 2.4.15** (`family::CGMES_2_4`, `cimschema::cgmes24`) comes from files only and takes the place
+  of CGMES 3.0's tables, with the same bare class names: code that builds 3.0 objects must not run then.
 - `cimschema`'s `postprocess` is mandatory for both ways. The class tables have two code paths, which
   `crates/cimmodel/tests/dynamic_schema.rs` holds together.
 

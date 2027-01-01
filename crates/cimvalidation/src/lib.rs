@@ -301,7 +301,10 @@ pub fn validate_profile_local_in(
         return validate_nc_profile_in(dataset, set, profile, cfg);
     }
 
-    let mut v = run_cgmes_in(dataset, set, cgmes_tagged(profile), cfg);
+    let mut v = match detect::shape_tag(dataset, profile, cfg) {
+        Some(tag) => run_cgmes_in(dataset, set, cgmes_tagged(&tag), cfg),
+        None => Vec::new(),
+    };
     v.extend(in_force(
         "cgmes",
         sparql::validate_profile_local(dataset, profile, cfg),
