@@ -24,6 +24,10 @@ cimoxide-sparql = { path = "crates/cimsparql", version = "0.10.1" }
 cimoxide-view = { path = "crates/cimview", version = "0.10.1" }
 cimoxide-import = { path = "crates/cimimport", version = "0.10.1" }
 
+# The symbols are a third of a program's size.
+[profile.release]
+strip = true
+
 # Line numbers in backtraces, but no variable info: full debug info makes target/ several times larger.
 [profile.dev]
 debug = "line-tables-only"

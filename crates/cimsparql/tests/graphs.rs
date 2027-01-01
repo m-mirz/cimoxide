@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use cimmodel::CimDataset;
-use cimsparql::{CimStore, QueryResults};
+use cimsparql::{CimSparqlError, CimStore, Part, QueryResults};
 
 fn decode(name: &str) -> CimDataset {
     CimDataset::decode_file(
@@ -24,13 +24,25 @@ fn count(store: &CimStore, sparql: &str, graphs: &[&str]) -> usize {
 const EQ: &str = "urn:test:eq";
 const CO: &str = "urn:test:co";
 
+/// A store of datasets, each with the graph it gets for itself, and with their merge or not.
+fn store(parts: &[(Option<&str>, &CimDataset)], merge: bool) -> Result<CimStore, CimSparqlError> {
+    let parts: Vec<Part> = (parts.iter())
+        .map(|&(graph, dataset)| Part {
+            dataset,
+            graph,
+            merge,
+        })
+        .collect();
+    CimStore::from_parts(&parts)
+}
+
 #[test]
 fn a_query_reads_the_graphs_it_is_given() {
     let (eq, co) = (
         decode("test_sparql_EQ_001.xml"),
         decode("test_nc_CO_001.xml"),
     );
-    let store = CimStore::from_datasets(&[(Some(EQ), &eq), (Some(CO), &co)], true).unwrap();
+    let store = store(&[(Some(EQ), &eq), (Some(CO), &co)], true).unwrap();
     let all = "SELECT ?s WHERE { ?s a ?type }";
     let (in_eq, in_co, both) = (
         count(&store, all, &[EQ]),
@@ -47,7 +59,7 @@ fn a_query_reads_the_graphs_it_is_given() {
 #[test]
 fn nc_data_lands_in_nc_namespaces() {
     let co = decode("test_nc_CO_001.xml");
-    let store = CimStore::from_datasets(&[(None, &co)], true).unwrap();
+    let store = store(&[(None, &co)], true).unwrap();
     let contingencies = "PREFIX nc: <https://cim4.eu/ns/nc#>
         PREFIX cim: <https://cim.ucaiug.io/ns#>
         SELECT ?c WHERE { ?c a nc:OrdinaryContingency ; cim:IdentifiedObject.name ?n }";
@@ -62,8 +74,7 @@ fn nc_data_lands_in_nc_namespaces() {
 #[test]
 fn the_merge_holds_a_triple_once() {
     let eq = decode("test_sparql_EQ_001.xml");
-    let store =
-        CimStore::from_datasets(&[(Some(EQ), &eq), (Some("urn:test:again"), &eq)], true).unwrap();
+    let store = store(&[(Some(EQ), &eq), (Some("urn:test:again"), &eq)], true).unwrap();
     let all = "SELECT ?s WHERE { ?s a ?type }";
     assert_eq!(count(&store, all, &[]), eq.entries.len());
     assert_eq!(count(&store, all, &[EQ]), eq.entries.len());
@@ -73,8 +84,8 @@ fn the_merge_holds_a_triple_once() {
 fn without_the_merge_only_named_graphs_are_filled() {
     let eq = decode("test_sparql_EQ_001.xml");
     let co = decode("test_nc_CO_001.xml");
-    let all = CimStore::from_datasets(&[(Some(EQ), &eq), (None, &co)], true).unwrap();
-    let apart = CimStore::from_datasets(&[(Some(EQ), &eq), (None, &co)], false).unwrap();
+    let all = store(&[(Some(EQ), &eq), (None, &co)], true).unwrap();
+    let apart = store(&[(Some(EQ), &eq), (None, &co)], false).unwrap();
     let query = "SELECT ?s WHERE { ?s ?p ?o }";
     let in_eq = count(&all, query, &[EQ]);
     assert!(in_eq > 0);

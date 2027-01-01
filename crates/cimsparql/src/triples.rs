@@ -78,13 +78,15 @@ pub fn quads<'a>(
 /// [`quads`] in the graph `graph`.
 ///
 /// An NC element (`nc:` type) takes its class's and attributes' namespaces from the NC
-/// schema, where `cim:` is `https://cim.ucaiug.io/ns#`; a CGMES one from CGMES's.
+/// schema, where `cim:` is `https://cim.ucaiug.io/ns#`; a CGMES one from that of the
+/// dataset's version of CGMES.
 pub fn quads_in<'a>(
     ds: &'a CimDataset,
     opts: &'a GraphOptions,
     stats: &'a mut Stats,
     graph: GraphName,
 ) -> impl Iterator<Item = Quad> + 'a {
+    let names = iri::Names::of(ds.registry());
     ds.entries.iter().flat_map(move |(mrid, entry)| {
         let type_name = entry.type_name();
         if let Some(want) = &opts.include_types
@@ -104,14 +106,14 @@ pub fn quads_in<'a>(
         if opts.emit_rdf_type {
             // An object that files type differently is of every class they give it.
             for class in entry.types() {
-                if let Ok(class) = NamedNode::new(iri::type_iri(class.qualified)) {
+                if let Ok(class) = NamedNode::new(names.type_iri(class.qualified)) {
                     out.push(Quad::new(subject.clone(), RDF_TYPE, class, graph.clone()));
                 }
             }
         }
 
         for (key, value) in entry.fields() {
-            let meta = iri::attr_of(type_name, key);
+            let meta = names.attr(type_name, key);
             if meta.is_none() {
                 stats.unmapped_predicates += 1;
             }
@@ -120,10 +122,10 @@ pub fn quads_in<'a>(
                 Some(_) => None,
             }
             .unwrap_or_default();
-            // CGMES 2.4.15 is read as 3.0, in its names and so in its namespace.
+            // CGMES 2.4.15 may be read as 3.0, in its names and so in its namespace.
             let predicate = match form.ns.filter(|ns| !ns.contains("CIM-schema-cim16")) {
                 Some(ns) => format!("{ns}{key}"),
-                None => iri::predicate_iri_of(type_name, key),
+                None => names.predicate_iri(type_name, key),
             };
             let Ok(predicate) = NamedNode::new(predicate) else {
                 continue;
@@ -138,11 +140,11 @@ pub fn quads_in<'a>(
                     (None, None, FieldValue::Resource(_) | FieldValue::ResourceList(_)) => {
                         let target = match form.resource_ns {
                             Some(ns) => format!("{ns}{text}"),
-                            None => iri::reference_iri(text, ds),
+                            None => names.reference_iri(text, ds),
                         };
                         NamedNode::new(target).ok().map(Into::into)
                     }
-                    _ => object_term(meta, text, ds),
+                    _ => object_term(names, meta, text, ds),
                 };
                 let Some(object) = object else {
                     continue;
@@ -168,7 +170,12 @@ fn field_values(value: &FieldValue) -> &[String] {
     }
 }
 
-fn object_term(meta: Option<iri::AttrRdf>, text: &str, ds: &CimDataset) -> Option<Term> {
+fn object_term(
+    names: &iri::Names,
+    meta: Option<iri::AttrRdf>,
+    text: &str,
+    ds: &CimDataset,
+) -> Option<Term> {
     match meta {
         // Typing matters: an untyped literal makes `FILTER(?r > 0.1)` compare lexically.
         Some(m) if m.kind == iri::Kind::Literal => Some(if m.range.is_empty() {
@@ -180,7 +187,7 @@ fn object_term(meta: Option<iri::AttrRdf>, text: &str, ds: &CimDataset) -> Optio
         Some(m) if m.kind == iri::Kind::Enum => NamedNode::new(format!("{}{text}", m.range))
             .ok()
             .map(Into::into),
-        Some(_) => NamedNode::new(iri::reference_iri(text, ds))
+        Some(_) => NamedNode::new(names.reference_iri(text, ds))
             .ok()
             .map(Into::into),
         // Unknown predicate: keep the value rather than dropping it.

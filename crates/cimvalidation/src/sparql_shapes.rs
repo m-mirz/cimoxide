@@ -12,7 +12,7 @@
 //! twice in a union of the files' graphs), and an NC file also into a named graph of its own
 //! ([`graph_name`]):
 //!
-//! - **CGMES** constraints run on the merge, as ENTSO-E's reference validation runs the
+//! - **CGMES 3.0** constraints run on the merge, as ENTSO-E's reference validation runs the
 //!   Complex shapes they all sit in, gated by their file's tag
 //!   ([`cimschema::shacl::cgmes_manifest::sparql_tags`]): its profile in play, `!NS` when the
 //!   model is not solved, `!S` when it is, `COMMON` with common checks on.
@@ -31,14 +31,15 @@ use std::sync::Mutex;
 
 use cimmodel::CimDataset;
 use cimmodel::base::FieldValue;
+use cimmodel::registry::{CGMES_2_4, VERSIONS};
 use cimschema::family::{self, Family};
 use cimschema::profile_file::{Pool, Role};
 use cimschema::shacl::as_query::{expand, path_expression};
 use cimschema::shacl::model::{SparqlConstraint, SparqlTarget};
 use cimschema::shacl::resolve::ShapeFiles;
-use cimsparql::{CimStore, QueryResults, Term};
+use cimsparql::{CimStore, Part, QueryResults, Term};
 
-use crate::{Config, Violation};
+use crate::{Config, Violation, version};
 
 /// One constraint, ready to run.
 #[derive(Debug, Clone)]
@@ -78,7 +79,7 @@ impl SparqlRules {
     /// NC's manifests for where its constraints run.
     pub fn from_pool(pool: &Pool) -> Result<SparqlRules, String> {
         let mut out = SparqlRules::default();
-        for family in family::FAMILIES.iter().filter_map(|f| pool.family(f.id)) {
+        for family in family::FAMILIES {
             let files = ShapeFiles {
                 shapes: pool.files(family, Role::Shapes),
                 manifests: pool.files(family, Role::Manifest),
@@ -161,10 +162,7 @@ pub fn loaded(family_id: &'static str) -> Option<&'static SparqlRules> {
     let files = crate::shape_source::constraint_files(family_id)?;
     let mut cache = RULES.lock().unwrap();
     *cache.entry(family_id).or_insert_with(|| {
-        let family = match crate::shape_source::is_cgmes_2_4() && family_id == "cgmes" {
-            true => &family::CGMES_2_4,
-            false => family::by_id(family_id)?,
-        };
+        let family = family::by_id(family_id)?;
         match SparqlRules::from_files(family, files) {
             Ok(rules) => {
                 for (rule, why) in &rules.skipped {
@@ -216,8 +214,11 @@ pub(crate) fn run_loaded(per_file: &[CimDataset], cfg: &Config) -> Report {
     // Asking for NC's loads its table, so only when a file or the user names it.
     let nc = crate::names_nc(&cfg.profiles)
         || (per_file.iter()).any(|ds| crate::names_nc(&crate::detect::file_profiles(ds, cfg)));
-    let families = [Some("cgmes"), nc.then_some("nc")];
-    let mut rules = (families.into_iter().flatten())
+    let cgmes = (VERSIONS.into_iter())
+        .filter(|v| per_file.iter().any(|ds| version::of(ds) == *v))
+        .map(|v| v.family);
+    let mut rules = cgmes
+        .chain(nc.then_some("nc"))
         .filter_map(loaded)
         .flat_map(|r| &r.rules);
     run_rules(per_file, cfg, &mut rules)
@@ -254,7 +255,9 @@ fn run_rules(
                 if tag == "HDR" || tag.split('+').any(has) {
                     plan.extend(
                         (file_profiles.iter().enumerate())
-                            .filter(|(_, profiles)| runs(profiles))
+                            .filter(|(i, profiles)| {
+                                *version::of(&per_file[*i]) == CGMES_2_4 && runs(profiles)
+                            })
                             .map(|(i, _)| (rule, Some(i))),
                     );
                 }
@@ -292,13 +295,15 @@ fn run_rules(
     // runs on is not filled, as that takes longer than the queries.
     let merge = plan.iter().any(|(_, file)| file.is_none());
     let alone: HashSet<usize> = plan.iter().filter_map(|(_, file)| *file).collect();
-    let graphs: Vec<(Option<&str>, &CimDataset)> = names
-        .iter()
-        .zip(per_file)
-        .enumerate()
-        .map(|(i, (name, ds))| (alone.contains(&i).then_some(name.as_str()), ds))
+    let (version, _) = version::of_set(per_file);
+    let parts: Vec<Part> = (names.iter().zip(per_file).enumerate())
+        .map(|(i, (name, dataset))| Part {
+            dataset,
+            graph: alone.contains(&i).then_some(name.as_str()),
+            merge: merge && version::merges(dataset, version),
+        })
         .collect();
-    let store = match CimStore::from_datasets(&graphs, merge) {
+    let store = match CimStore::from_parts(&parts) {
         Ok(s) => s,
         Err(e) => {
             report

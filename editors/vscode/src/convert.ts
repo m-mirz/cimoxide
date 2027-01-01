@@ -1,6 +1,6 @@
 // Converts grids of other formats, and CGMES 2.4.15 model sets, to CGMES 3.0:
 // a file from the Explorer or the command palette, a set from any of its files
-// there or the quick fix on the warning that they are 2.4.15. The language server converts
+// there or the quick fix on the note that they are 2.4.15. The language server converts
 // (`cimoxide/convert`) into a folder of its own; the notes on what it assumed
 // or left out go to an output channel.
 
@@ -17,7 +17,7 @@ const FORMATS = ["m", "uct", "raw", "rawx", "dgs", "xiidm", "iidm", "jiidm", "js
 const WRITTEN = /\.(source|gridox)\.json$/i;
 /** Files that add to a PSS/E one, as `cimimport::adds` has them. */
 const ADDED = ["seq", "dyr"];
-/** The code of the server's warning that a file is CGMES 2.4.15. */
+/** The code of the server's note that a file is CGMES 2.4.15. */
 const OLD = "cgmes-2.4.15";
 
 /** The `cimoxide/convert` response. */

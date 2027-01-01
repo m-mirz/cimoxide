@@ -23,4 +23,4 @@ python-build:
 clean:
 	cargo clean
 	rm -rf crates/cimmodel/src/generated
-	rm -f crates/cimvalidation/src/cgmes_shapes.rs crates/cimvalidation/src/cgmes_profiles.rs crates/cimvalidation/src/nc_shapes.rs crates/cimvalidation/src/nc_profiles.rs
+	rm -f $(addprefix crates/cimvalidation/src/,$(foreach f,cgmes cgmes_2_4_15 nc,$(f)_shapes.rs $(f)_profiles.rs))

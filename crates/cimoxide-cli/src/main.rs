@@ -11,26 +11,11 @@ fn or_die<T, E: std::fmt::Display>(result: Result<T, E>, context: &str) -> T {
     })
 }
 
-/// Decode each file on its own, warning of those that are CGMES 2.4.15.
+/// Decode each file on its own.
 fn decode_files(
     paths: &[&std::path::Path],
 ) -> Result<Vec<cimmodel::CimDataset>, Box<dyn std::error::Error>> {
-    let datasets = cimmodel::CimDataset::decode_files_parallel_separate(paths)?;
-    let old: Vec<String> = paths
-        .iter()
-        .zip(&datasets)
-        .filter(|(_, ds)| ds.is_cgmes_2_4())
-        .map(|(path, _)| path.display().to_string())
-        .collect();
-    if !old.is_empty() {
-        eprintln!(
-            "warning: CGMES 2.4.15, read as CGMES 3.0; what 3.0 renamed or dropped \
-             (types of limits, boundary data) is not understood; `cimox convert` turns it into 3.0, \
-             and with its profiles in CIMOXIDE_PROFILES it is checked as what it is: {}",
-            old.join(", ")
-        );
-    }
-    Ok(datasets)
+    cimmodel::CimDataset::decode_files_parallel_separate(paths)
 }
 
 fn merged(datasets: Vec<cimmodel::CimDataset>) -> cimmodel::CimDataset {
@@ -425,6 +410,12 @@ fn cmd_to_json(xml_files: &[PathBuf], out: Option<&std::path::Path>) {
     let paths: Vec<&std::path::Path> = xml_files.iter().map(PathBuf::as_path).collect();
     let ds = or_die(decode_files(&paths).map(merged), "error decoding XML");
     warn_unknown([&ds], "left out of the JSON");
+    if ds.is_cgmes_2_4() {
+        eprintln!(
+            "warning: the model is CGMES 2.4.15, which the JSON does not say: it is read back as \
+             CGMES 3.0"
+        );
+    }
     let json = cimmodel::convert::dataset_to_json(&ds);
     let text = or_die(
         serde_json::to_string_pretty(&json),

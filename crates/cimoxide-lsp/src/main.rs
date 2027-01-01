@@ -1280,7 +1280,7 @@ fn quick_fixes(
         .collect()
 }
 
-/// For the warning that a file is CGMES 2.4.15, the action converting its set.
+/// For the note that a file is CGMES 2.4.15, the action converting its set.
 fn conversion(uri: &Url, diagnostics: &[lsp_types::Diagnostic]) -> Option<CodeActionOrCommand> {
     let old = lsp_types::NumberOrString::String(validate::CGMES_2_4.into());
     let said = diagnostics.iter().find(|d| d.code.as_ref() == Some(&old))?;

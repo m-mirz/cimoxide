@@ -167,7 +167,7 @@ pub fn dataset_to_xml_for_nc_profile(
 ) -> Result<String, Box<dyn Error>> {
     let profile_uri =
         nc_profile_uri(code).ok_or_else(|| format!("unknown NC profile code {code:?}"))?;
-    let reg = type_registry();
+    let reg = ds.registry();
     let mut prefixes = Prefixes::seeded(ds, &[]);
     let mut body = String::new();
 
@@ -303,7 +303,7 @@ fn write_element(
     let tag_ns = ds.type_ns.get(element.mrid()).copied().unwrap_or(class_ns);
     let tag = format!("{}:{}", prefixes.of(tag_ns), class.local);
     write!(out, "  <{tag} {}>", identity(element))?;
-    let reg = type_registry();
+    let reg = ds.registry();
     // A foreign object's fields are named only by the documents: a CIM
     // attribute of the same bare name may live in another namespace.
     let foreign = ds

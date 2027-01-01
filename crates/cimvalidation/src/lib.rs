@@ -8,6 +8,8 @@ pub use detect::{declared_profiles, detect_config, detect_nc_profiles};
 
 use std::collections::HashSet;
 
+use cimmodel::registry::{CGMES_2_4, CGMES_3, VERSIONS, Version};
+
 #[derive(Debug, Default, Clone)]
 pub struct Config {
     /// Profile short names to validate (e.g. "EQ", "SSH"). Empty = all detected.
@@ -50,6 +52,7 @@ impl Config {
 
 pub mod helpers;
 mod par;
+mod version;
 
 // ── property-bag families ──────────────────────────────────────────────────
 //
@@ -149,28 +152,23 @@ pub const MERGED_PROFILE: &str = "ALL";
 pub mod cgmes_shapes;
 #[rustfmt::skip] // written by cimgen
 pub mod cgmes_profiles;
+#[cfg(feature = "cgmes-2-4")]
+#[rustfmt::skip] // written by cimgen
+pub mod cgmes_2_4_15_shapes;
+#[cfg(feature = "cgmes-2-4")]
+#[rustfmt::skip] // written by cimgen
+pub mod cgmes_2_4_15_profiles;
 
-/// The CGMES shape table in force: loaded from SHACL if the `dynamic-shapes`
+/// The CGMES 3.0 shape table in force: loaded from SHACL if the `dynamic-shapes`
 /// feature is on and a directory was supplied, otherwise the generated one.
 pub fn cgmes_shapes() -> &'static [shapes::ShapeDef] {
-    static R: std::sync::OnceLock<&'static [shapes::ShapeDef]> = std::sync::OnceLock::new();
-    R.get_or_init(|| shape_source::resolve("cgmes", cgmes_shapes::SHAPES))
+    version::shapes(&CGMES_3)
 }
 
-/// The CGMES shapes carrying one manifest tag, indexed once per process.
-fn cgmes_tagged(tag: &str) -> &'static [&'static shapes::ShapeDef] {
-    type Index = std::collections::HashMap<&'static str, Vec<&'static shapes::ShapeDef>>;
-    static IDX: std::sync::OnceLock<Index> = std::sync::OnceLock::new();
-    let idx = IDX.get_or_init(|| {
-        let mut idx = Index::new();
-        for shape in cgmes_shapes() {
-            for tag in shape.profiles {
-                idx.entry(*tag).or_default().push(shape);
-            }
-        }
-        idx
-    });
-    idx.get(tag).map_or(&[], Vec::as_slice)
+/// [`cgmes_shapes`] for another version of CGMES; empty where this build has none for it and
+/// none were loaded.
+pub fn cgmes_shapes_of(version: &'static Version) -> &'static [shapes::ShapeDef] {
+    version::shapes(version)
 }
 
 fn run_cgmes(
@@ -192,7 +190,7 @@ fn run_cgmes_in(
         set,
         bag::Source::Cgmes,
         active,
-        as_written("cgmes", cfg),
+        as_written(version::of(dataset).family, cfg),
     )
 }
 
@@ -200,7 +198,7 @@ fn run_cgmes_in(
 
 /// Phase 1 — header: validate FullModel/DifferenceModel rules for a single file's dataset.
 pub fn validate_header(dataset: &cimmodel::CimDataset, cfg: &Config) -> Vec<Violation> {
-    run_cgmes(dataset, cgmes_tagged("HDR"), cfg)
+    run_cgmes(dataset, version::tagged(version::of(dataset), "HDR"), cfg)
 }
 
 /// The SHACL half of [`validate_profile_local`] for one CGMES profile: its
@@ -211,7 +209,7 @@ pub fn validate_profile_shacl(
     profile: &str,
     cfg: &Config,
 ) -> Vec<Violation> {
-    run_cgmes(dataset, cgmes_tagged(profile), cfg)
+    run_cgmes(dataset, version::tagged(version::of(dataset), profile), cfg)
 }
 
 /// The SHACL half of [`validate_crossprofile`]: every enabled profile's
@@ -220,17 +218,26 @@ pub fn validate_profile_shacl(
 /// authority set, like the hand-written ones in [`sparql::mas_groups`] — and
 /// the rules for every profile when `cfg.common`.
 pub fn validate_crossprofile_shacl(dataset: &cimmodel::CimDataset, cfg: &Config) -> Vec<Violation> {
-    run_cgmes(dataset, &crossprofile_shapes(cfg), cfg)
+    run_cgmes(
+        dataset,
+        &crossprofile_shapes(version::of(dataset), cfg),
+        cfg,
+    )
 }
 
-fn crossprofile_shapes(cfg: &Config) -> Vec<&'static shapes::ShapeDef> {
+fn crossprofile_shapes(version: &'static Version, cfg: &Config) -> Vec<&'static shapes::ShapeDef> {
+    let cgmes_tagged = |tag: &str| version::tagged(version, tag);
     let mut active: Vec<&'static shapes::ShapeDef> = cimschema_cross_profiles()
         .iter()
         .filter(|p| cfg.covers(p))
         .flat_map(|p| cgmes_tagged(&format!("X:{p}")).iter().copied())
         .collect();
     if cfg.not_solved {
-        for p in cgmes_profile_index().1.iter().filter(|p| cfg.covers(p)) {
+        for p in version::profiles(version)
+            .1
+            .iter()
+            .filter(|p| cfg.covers(p))
+        {
             active.extend_from_slice(cgmes_tagged(&format!("{p}!NS")));
         }
     }
@@ -240,25 +247,11 @@ fn crossprofile_shapes(cfg: &Config) -> Vec<&'static shapes::ShapeDef> {
     active
 }
 
-/// The CGMES profile index in force: `md:Model.profile` IRI → short code, and
+/// The CGMES 3.0 profile index in force: `md:Model.profile` IRI → short code, and
 /// every short code, read from `CGMES/PROF`. Loaded together with the shapes,
 /// like [`nc_profile_index`].
 pub fn cgmes_profile_index() -> ProfileIndex {
-    static R: std::sync::OnceLock<ProfileIndex> = std::sync::OnceLock::new();
-    *R.get_or_init(|| {
-        let (iris, codes) = shape_source::resolve_profiles(
-            "cgmes",
-            cgmes_profiles::PROFILE_IRIS,
-            cgmes_profiles::PROFILES,
-        );
-        // Beside CGMES's own: the file of `cimmodel::phases`.
-        let mut iris = iris.to_vec();
-        iris.push((cimmodel::phases::PROFILE, cimmodel::phases::CODE));
-        let mut codes = codes.to_vec();
-        codes.push(cimmodel::phases::CODE);
-        codes.sort_unstable();
-        (Vec::leak(iris), Vec::leak(codes))
-    })
+    version::profiles(&CGMES_3)
 }
 
 /// The profiles with cross-profile rules. Mirrors
@@ -301,31 +294,42 @@ pub fn validate_profile_local_in(
         return Vec::new();
     }
     // NC profile codes cannot collide with CGMES ones, so one flat
-    // `Config::profiles` list carries both families. The CGMES codes are
-    // checked first: asking the NC index loads the NC table — 170 ms when it
-    // comes from SHACL — for data that has no NC in it.
-    if !cgmes_profile_index().1.contains(&profile) && nc_profile_index().1.contains(&profile) {
+    // `Config::profiles` list carries both families.
+    if is_nc(profile) {
         return validate_nc_profile_in(dataset, set, profile, cfg);
     }
 
-    let mut v = match detect::shape_tag(dataset, profile, cfg) {
-        Some(tag) => run_cgmes_in(dataset, set, cgmes_tagged(&tag), cfg),
-        None => Vec::new(),
-    };
-    v.extend(match replaced("cgmes") {
+    let version = version::of(dataset);
+    let mut v = Vec::new();
+    let profiles = detect::file_profiles(dataset, cfg);
+    if let Some(tag) = version::shape_tag(version, profile, &profiles, |p| cfg.covers(p)) {
+        v = run_cgmes_in(dataset, set, version::tagged(version, &tag), cfg);
+        if *version == CGMES_2_4 && !replaced(version.family) {
+            v.extend(sparql::cgmes24::class_count(dataset, &tag));
+        }
+    }
+    v.extend(match only_ours(version) {
         true => sparql::validate_ours(dataset, profile, cfg),
         false => sparql::validate_profile_local(dataset, profile, cfg),
     });
     v
 }
 
-/// Whether one of `profiles` is an NC one. The CGMES codes are checked first, as asking
-/// the NC index loads the NC table.
+/// Whether `profile` is an NC one. The CGMES codes are checked first: asking the NC index
+/// loads the NC table — 170 ms when it comes from SHACL — for data that has no NC in it.
+fn is_nc(profile: &str) -> bool {
+    !(VERSIONS.iter()).any(|v| version::profiles(v).1.contains(&profile))
+        && nc_profile_index().1.contains(&profile)
+}
+
 fn names_nc(profiles: &[String]) -> bool {
-    let cgmes = cgmes_profile_index().1;
-    profiles
-        .iter()
-        .any(|p| !cgmes.contains(&p.as_str()) && nc_profile_index().1.contains(&p.as_str()))
+    profiles.iter().any(|p| is_nc(p))
+}
+
+/// Whether of the rules written by hand for CGMES only our own run on `version`: ENTSO-E's
+/// are those of 3.0, and files loaded for it bring theirs.
+fn only_ours(version: &Version) -> bool {
+    *version != CGMES_3 || replaced(version.family)
 }
 
 /// Whether a family's rules run as their files state them, which they do with
@@ -408,7 +412,7 @@ fn profile_queries(
 /// over threads of its own.
 pub fn validate_crossprofile(dataset: &cimmodel::CimDataset, cfg: &Config) -> Vec<Violation> {
     let (sparql, mut v) = par::par_two(
-        || match replaced("cgmes") {
+        || match only_ours(version::of(dataset)) {
             true => par::par_groups(dataset, &sparql::merged_groups(cfg, true)),
             false => sparql::validate_crossprofile(dataset, cfg),
         },
@@ -533,7 +537,8 @@ pub fn validate_files_traced(
     cfg: &Config,
 ) -> Vec<(Option<usize>, Violation)> {
     let found = validate_each(&per_file, cfg);
-    let merged = has_merged_rules(cfg).then(|| merge(per_file.into_iter()));
+    let (version, _) = version::of_set(&per_file);
+    let merged = has_merged_rules(version, cfg).then(|| merge(per_file.into_iter(), version));
     with_merged(found, merged.as_ref(), cfg)
 }
 
@@ -541,7 +546,8 @@ pub fn validate_files_traced(
 /// copies them for the merge, where a rule needs that.
 pub fn validate_set(per_file: &[cimmodel::CimDataset], cfg: &Config) -> Vec<Violation> {
     let found = validate_each(per_file, cfg);
-    let merged = has_merged_rules(cfg).then(|| merge(per_file.iter().cloned()));
+    let (version, _) = version::of_set(per_file);
+    let merged = has_merged_rules(version, cfg).then(|| merge(per_file.iter().cloned(), version));
     with_merged(found, merged.as_ref(), cfg)
         .into_iter()
         .map(|(_, v)| v)
@@ -550,9 +556,13 @@ pub fn validate_set(per_file: &[cimmodel::CimDataset], cfg: &Config) -> Vec<Viol
 
 type Found = Vec<(Option<usize>, Violation)>;
 
-fn merge(files: impl Iterator<Item = cimmodel::CimDataset>) -> cimmodel::CimDataset {
+/// The files of `version` in one, with those that are of none, as NC's.
+fn merge(
+    files: impl Iterator<Item = cimmodel::CimDataset>,
+    version: &Version,
+) -> cimmodel::CimDataset {
     let mut merged = cimmodel::CimDataset::new();
-    for ds in files {
+    for ds in files.filter(|ds| version::merges(ds, version)) {
         merged.merge(ds);
     }
     merged
@@ -574,17 +584,48 @@ fn validate_each(set: &[cimmodel::CimDataset], cfg: &Config) -> (Found, Found) {
             })
         },
     );
-    let local = (local.into_iter())
+    let mut local: Found = (local.into_iter())
         .enumerate()
         .flat_map(|(i, found)| found.into_iter().map(move |v| (Some(i), v)))
         .collect();
+    local.extend(mixed_versions(set).map(|v| (None, v)));
     (local, queried)
 }
 
+/// The finding on a set with files of several versions of CGMES, which no rules are for.
+fn mixed_versions(set: &[cimmodel::CimDataset]) -> Option<Violation> {
+    let (version, one) = version::of_set(set);
+    if one {
+        return None;
+    }
+    let count = |v: &&Version| set.iter().filter(|ds| ds.version == Some(*v)).count();
+    let files: Vec<String> = (VERSIONS.into_iter())
+        .filter(|v| count(v) > 0)
+        .map(|v| format!("{} of CGMES {}", count(&v), v.name))
+        .collect();
+    Some(Violation {
+        object_id: String::new(),
+        rule_id: "cimoxide:Files.mixedVersions".into(),
+        class: String::new(),
+        property: String::new(),
+        message: format!(
+            "The files are of several versions of CGMES: {}. Each was checked by the rules of \
+             its own; the rules for the whole model saw those of {} alone.",
+            files.join(", "),
+            version.name
+        ),
+        severity: "sh:Warning".into(),
+        name: "Files.mixedVersions".into(),
+        description: "The files of a model are of one version of CGMES. Convert those of the \
+                      older one."
+            .into(),
+    })
+}
+
 /// Whether [`validate_crossprofile`] has a rule to run: CGMES 2.4.15's are all for one file.
-fn has_merged_rules(cfg: &Config) -> bool {
-    !crossprofile_shapes(cfg).is_empty()
-        || !sparql::merged_groups(cfg, replaced("cgmes")).is_empty()
+fn has_merged_rules(version: &'static Version, cfg: &Config) -> bool {
+    !crossprofile_shapes(version, cfg).is_empty()
+        || !sparql::merged_groups(cfg, only_ours(version)).is_empty()
         || names_nc(&cfg.profiles)
 }
 

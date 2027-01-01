@@ -232,7 +232,7 @@ fn what_cannot_be_converted_is_refused() {
 }
 
 #[test]
-fn cgmes_2_4_files_are_named_in_a_warning() {
+fn json_warns_of_cgmes_2_4() {
     let dir = out("cgmes24");
     std::fs::create_dir_all(&dir).unwrap();
     let file = |name: &str, ns: &str| {
@@ -245,16 +245,11 @@ fn cgmes_2_4_files_are_named_in_a_warning() {
     };
     let old = file("old.xml", "2013/CIM-schema-cim16");
     let new = file("new.xml", "CIM100");
-    for command in [&["convert", "--to", "json"][..], &["import"], &["validate"]] {
-        let run = cimox(&[command, &[&old, &new]].concat());
-        let said = text(&run.stderr);
-        assert!(said.contains("CGMES 2.4.15"), "{command:?}: {said}");
-        assert!(
-            said.contains("old.xml") && !said.contains("new.xml"),
-            "{said}"
-        );
-        let run = cimox(&[command, &[new.as_str()]].concat());
-        assert!(!text(&run.stderr).contains("2.4.15"), "{command:?}");
+    let said = |args: &[&str]| text(&cimox(args).stderr).to_string();
+    assert!(said(&["convert", "--to", "json", &old]).contains("CGMES 2.4.15"));
+    assert!(!said(&["convert", "--to", "json", &new]).contains("2.4.15"));
+    for command in ["import", "validate"] {
+        assert!(!said(&[command, &old]).contains("2.4.15"), "{command}");
     }
 }
 

@@ -13,7 +13,7 @@
 use std::sync::OnceLock;
 
 use cimmodel::base::{ClassDef, FastMap};
-use cimmodel::registry::type_registry;
+use cimmodel::registry::{self, TypeRegistry};
 use quick_xml::Reader;
 use quick_xml::events::Event;
 
@@ -429,10 +429,16 @@ impl Index {
             .map(|(p, _)| p.as_str())
     }
 
+    /// The classes of the document's version of CGMES, by the namespaces it binds.
+    pub fn registry(&self) -> &'static TypeRegistry {
+        let bound: Vec<&str> = self.namespaces.iter().map(|(_, ns)| ns.as_str()).collect();
+        registry::for_namespaces(&bound)
+    }
+
     /// The class of an element written `qname` here: by its prefix's namespace, else by its
     /// local name alone.
     pub fn class_of(&self, qname: &str) -> Option<&'static ClassDef> {
-        let reg = type_registry();
+        let reg = self.registry();
         self.namespace(prefix(qname))
             .and_then(|ns| reg.ns_table(ns))
             .and_then(|t| t.get(local(qname)).copied())

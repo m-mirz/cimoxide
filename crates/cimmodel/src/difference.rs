@@ -18,7 +18,6 @@ use std::fmt::Write;
 use crate::base::{ClassDef, Element, FastMap, FastSet, FieldValue, Value, foreign_class};
 use crate::convert_nc::Prefixes;
 use crate::decode::{CimDataset, FieldForm};
-use crate::registry::type_registry;
 
 /// RDF's namespace, whose `Description` an untyped statement is written as.
 const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
@@ -192,7 +191,7 @@ fn named(block: &mut CimDataset, from: &CimDataset, id: &str, like: &Element) {
     let Some(e) = block.foreign.get(id).filter(|e| untyped(e)) else {
         return;
     };
-    let reg = type_registry();
+    let reg = from.registry();
     let class = e.class().qualified;
     for &key in e.fields().keys() {
         let form = from

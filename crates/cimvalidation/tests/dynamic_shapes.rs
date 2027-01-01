@@ -258,4 +258,13 @@ fn cgmes_2_4_15_loads_from_its_shacl_directory() {
         "TPBD",
     ];
     assert_eq!(tags.into_iter().collect::<Vec<_>>(), expected);
+
+    #[cfg(feature = "cgmes-2-4")]
+    {
+        let generated = cimvalidation::cgmes_2_4_15_shapes::SHAPES;
+        assert_eq!(shapes.len(), generated.len());
+        for (i, (a, b)) in shapes.iter().zip(generated).enumerate() {
+            assert_eq!(describe(a), describe(b), "shape {i} differs");
+        }
+    }
 }

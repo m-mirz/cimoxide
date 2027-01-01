@@ -114,6 +114,17 @@ Common without TTL backing.
 | CIMdesk quality | 15 | n/a | n/a |
 | **Total** | **186** | **186** | **100.0%** |
 
+### CGMES 2.4.15
+
+[Models of 2.4.15](data.md#cgmes-2415) are checked by ENTSO-E's rules for that version, built in like those of 3.0.
+There is one constraint file for each profile, and four for equipment: with or without operation and
+short-circuit data. A file is checked by those of its own profiles, and equipment by the one for the
+profiles its header declares together. The class of an object referred to is looked up in all files. None of
+ENTSO-E's rules is about the whole model; cimoxide's own quality checks (`--quality`) are, and run as for 3.0.
+
+With `--strict` the findings are those of the loaded files. RealGrid takes 0.6 s and 290 MB, against 2.7 s and
+830 MB with them loaded, where the one query among the rules needs the RDF store.
+
 ## The profiles' own queries
 
 Where a family's rules are loaded from files (`CIMOXIDE_PROFILES`), all of them are the files': the
@@ -140,11 +151,6 @@ known to be wrong. What the built-in rules leave out or sum up is reported:
 - a result for each value that fails, each shape and each row of a query, so a finding can occur twice;
 - the missing object, not the one that refers to it, as the object of a dangling reference. The
   message names one that does.
-
-For CGMES 2.4.15 ([loading it](data.md#cgmes-2415)) ENTSO-E has one constraint file for each profile, and
-four for equipment: with or without operation and short-circuit data. A file is checked by those of its
-own profiles, and equipment by the one for the profiles its header declares together. The class of an object
-referred to is looked up in all files. RealGrid takes 2.7 s.
 
 One difference is left: a rule about the whole model is reported on `global`, or on the object its
 query names, not on the placeholder node it targets.

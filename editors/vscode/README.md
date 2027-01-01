@@ -118,7 +118,7 @@ Language support for ENTSO-E **CGMES** and **Network Code (NC)** RDF/XML, powere
 - **Converting to CGMES 3.0** — *Convert to CGMES 3.0* on a MATPOWER case (`.m`), UCTE-DEF file (`.uct`),
   PSS/E file (`.raw`, `.rawx`), PowerFactory DGS file (`.dgs`) or PowSyBl IIDM file (`.xiidm`, `.iidm`, `.jiidm`) in the Explorer, or from the command
   palette, writes it as a model set into a folder beside it, named after it. On a file of a
-  CGMES 2.4.15 set it converts the whole set, as does the quick fix on the warning at the top of its files, into a folder
+  CGMES 2.4.15 set it converts the whole set, as does the quick fix on the note at the top of its files, into a folder
   whose name ends in `-cgmes3` (`cgmes3` inside it, if the set is the workspace's own folder). Existing
   files are replaced only after asking. A pandapower network (`.json`) is converted from the command palette only, as
   most files of that kind are no grids: the one in the active editor, or else one to pick. A PSS/E file's sequence data (`.seq`) and dynamic data (`.dyr`) go into its model: those

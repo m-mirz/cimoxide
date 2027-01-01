@@ -21,16 +21,21 @@ this sits behind the `dynamic-schema` / `dynamic-shapes` features, off by defaul
 
 ### CGMES 2.4.15
 
-There are no built-in tables for it. Without its files, a 2.4.15 model is read as 3.0, which leaves
-out most rules and says so. With them (branch `cgmes-v2-4` of ENTSO-E's
-`application-profiles-library`, here the submodule `CGMES-AP-2.4.15`) its classes, attributes and rules
-are those of 2.4.15, and queries use its namespace, `http://iec.ch/TC57/2013/CIM-schema-cim16#`.
+2.4.15 has tables of its own beside those of 3.0, built in. The namespace of a file's objects tells
+which a model is read with, so one process can hold models of both. Classes, attributes, rules and the
+`cim:` of queries are then those of the model's version, here
+`http://iec.ch/TC57/2013/CIM-schema-cim16#`.
 
-- **One version at a time.** 2.4.15 takes the place of CGMES 3.0. Where the directories hold both, 3.0 is
-  used, with a warning, and a file of the other version is reported as `cimoxide:File.unknownProfile`.
-- **Converting to CGMES 3.0** needs the tables of 3.0, so it is refused.
-- Its files have neither `owl:versionIRI` nor PROF descriptors. What each is for is read from its `@base`,
-  its fixed values and its classes (`cimschema::cgmes24`).
+- **One version for each model.** In a set with files of both, each file is checked by its own version's rules,
+  and `cimoxide:Files.mixedVersions` is reported. [Convert](howto/convert.md) those of 2.4.15.
+- **JSON** does not say the version: a model written as JSON is read back as 3.0.
+- **In library crates** the tables are behind the feature `cgmes-2-4` of `cimoxide-model` and
+  `cimoxide-validation`, off by default; the `cimoxide` crate, the programs and the Python package have
+  them. A build without them reads 2.4.15 as 3.0, which leaves out most rules.
+- **Loading its files** works as for the others: branch `cgmes-v2-4` of ENTSO-E's
+  `application-profiles-library`, here the submodule `CGMES-AP-2.4.15`. They have neither `owl:versionIRI` nor
+  PROF descriptors; what each is for is read from its `@base`, its fixed values and its classes
+  (`cimschema::cgmes24`).
 
 | Cost (`scripts/bench_schema_source.sh`, `bench_shape_source.sh`) | From RDFS | From SHACL |
 |---|---|---|

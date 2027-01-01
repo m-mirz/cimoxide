@@ -8,7 +8,7 @@ use crate::base::{
     AttrDef, AttrKind, ClassDef, Element, FastMap, FastSet, FieldValue, TypeRegistry, intern,
 };
 use crate::difference::{Block, Differences};
-use crate::registry;
+use crate::registry::{self, Version};
 
 /// Whether `text` looks like CGMES or NC RDF/XML: near the top it names one
 /// of the two CIM namespaces, an NC profile (`https://ap.cim4.eu/`, which a
@@ -30,9 +30,6 @@ pub fn is_cim(text: &str) -> bool {
     .iter()
     .any(|marker| head.contains(marker))
 }
-
-/// The namespace of CGMES 2.4.15's classes.
-const CIM16: &str = "http://iec.ch/TC57/2013/CIM-schema-cim16#";
 
 /// How a dataset's files wrote one field of one class
 /// ([`CimDataset::field_forms`]). Each part is the first the files showed;
@@ -97,6 +94,12 @@ pub struct CimDataset {
     /// differences, each read into a dataset of its own. The decoder applies
     /// none of them; [`CimDataset::apply`] does.
     pub differences: Vec<Differences>,
+    /// The version of CGMES its objects were read as; `None` where there is no CGMES object
+    /// to tell it, as in an NC file. Merging keeps the first, and
+    /// [`CimDataset::versions`] has all.
+    pub version: Option<&'static Version>,
+    /// The other versions of what was merged into it.
+    other_versions: Vec<&'static Version>,
 }
 
 impl Default for CimDataset {
@@ -115,17 +118,35 @@ impl CimDataset {
             prefixes: FastMap::default(),
             foreign: FastMap::default(),
             differences: Vec::new(),
+            version: None,
+            other_versions: Vec::new(),
         }
     }
 
-    /// Whether any object was written as CGMES 2.4.15. The decoder finds its
-    /// classes in the 3.0 tables by name alone, so it is read as 3.0, and what
-    /// 3.0 renamed or dropped is held under a key no profile writes.
+    /// The classes and attributes its objects are described by.
+    pub fn registry(&self) -> &'static TypeRegistry {
+        (self.version)
+            .and_then(registry::registry)
+            .unwrap_or_else(registry::type_registry)
+    }
+
+    /// Every version of CGMES its objects were read as: several after a merge of files of
+    /// several.
+    pub fn versions(&self) -> impl Iterator<Item = &'static Version> {
+        self.version
+            .into_iter()
+            .chain(self.other_versions.iter().copied())
+    }
+
+    /// Whether any object was written as CGMES 2.4.15, also where it was read as 3.0
+    /// ([`registry::CGMES_2_4`]).
     ///
     /// Told by the objects, not by the namespaces declared: NC files name
     /// CIM16 in their headers, and reference data declares it, to refer to it.
     pub fn is_cgmes_2_4(&self) -> bool {
-        self.type_ns.values().any(|ns| same_ns(ns, CIM16))
+        let version = &registry::CGMES_2_4;
+        self.versions().any(|v| v == version)
+            || (self.type_ns.values()).any(|ns| same_ns(ns, version.namespace))
             || self.differences.iter().any(|d| {
                 [&d.forward, &d.reverse, &d.preconditions]
                     .iter()
@@ -144,14 +165,28 @@ impl CimDataset {
         out
     }
 
-    /// Decode an RDF/XML string into a CimDataset, using the provided type registry.
+    /// Decode an RDF/XML string into a CimDataset, as the version of CGMES its namespaces say.
     pub fn decode_str(content: &str) -> Result<Self, Box<dyn std::error::Error>> {
+        Self::decode(content, None)
+    }
+
+    /// Decode an RDF/XML string as CGMES 3.0, whichever version it is: objects of 2.4.15 get
+    /// 3.0's classes, found by name, and keep their fields as written. Where
+    /// a conversion starts.
+    pub fn decode_str_as_cgmes_3(content: &str) -> Result<Self, Box<dyn std::error::Error>> {
+        Self::decode(content, Some(registry::type_registry()))
+    }
+
+    fn decode(
+        content: &str,
+        reg: Option<&'static TypeRegistry>,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         let mut ds = Self::new();
-        parse_rdf(content, registry::type_registry(), &mut ds)?;
+        parse_rdf(content, reg, &mut ds)?;
         Ok(ds)
     }
 
-    /// Decode an RDF/XML file into a CimDataset, using the provided type registry.
+    /// Decode an RDF/XML file into a CimDataset, as [`CimDataset::decode_str`].
     /// An error names the file, as callers decode many at once.
     pub fn decode_file(path: &Path) -> Result<Self, Box<dyn std::error::Error>> {
         let named = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
@@ -216,6 +251,13 @@ impl CimDataset {
     /// and its class (and `by_type` bucket) is the most specific, whichever
     /// file came first. Of unrelated classes the first stays the class.
     pub fn merge(&mut self, other: CimDataset) {
+        for version in other.versions() {
+            if self.version.is_none() {
+                self.version = Some(version);
+            } else if self.versions().all(|v| v != version) {
+                self.other_versions.push(version);
+            }
+        }
         self.differences.extend(other.differences);
         for (key, form) in other.field_forms {
             self.field_forms.entry(key).or_default().fill_from(form);
@@ -234,7 +276,7 @@ impl CimDataset {
                 }
             }
         }
-        let reg = registry::type_registry();
+        let reg = self.registry();
         let mut moved: FastMap<&'static str, FastSet<String>> = FastMap::default();
         for (mrid, incoming) in other.entries {
             if let Some(existing) = self.entries.get_mut(&mrid) {
@@ -280,7 +322,7 @@ impl CimDataset {
         class: &'static ClassDef,
         value: &serde_json::Value,
     ) -> Result<Element, String> {
-        let reg = registry::type_registry();
+        let reg = self.registry();
         let mut element = Element::from_json(class, reg, value)?;
         let keys: Vec<&'static str> = element.fields().keys().copied().collect();
         for key in keys {
@@ -350,7 +392,7 @@ impl CimDataset {
     /// type). An SSH file's `cim:Equipment` for an EQ `cim:ACLineSegment` is a
     /// superclass, not a conflict.
     pub fn type_conflicts(&self) -> Vec<(&str, Vec<&'static str>)> {
-        let reg = registry::type_registry();
+        let reg = self.registry();
         let related = |a: &ClassDef, b: &ClassDef| {
             reg.chain(a).iter().any(|c| c.qualified == b.qualified)
                 || reg.chain(b).iter().any(|c| c.qualified == a.qualified)
@@ -535,7 +577,7 @@ fn object(
 
 /// Whether two namespace IRIs name the same vocabulary: a document may write
 /// one without its trailing `#`, which the decoder's tables accept.
-fn same_ns(a: &str, b: &str) -> bool {
+pub(crate) fn same_ns(a: &str, b: &str) -> bool {
     a == b || a.strip_suffix('#') == Some(b) || b.strip_suffix('#') == Some(a)
 }
 
@@ -589,14 +631,30 @@ fn resolve(
     Ok(reg.bare().get(local).copied())
 }
 
-/// Parse an RDF/XML string into a CimDataset, using the provided type registry.
+/// Parse an RDF/XML string into a CimDataset, with the given registry or the one its root
+/// element's namespaces call for.
 fn parse_rdf(
     content: &str,
-    reg: &'static TypeRegistry,
+    reg: Option<&'static TypeRegistry>,
     ds: &mut CimDataset,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut reader = Reader::from_str(content);
     parse_events(&mut reader, reg, ds, Scope::default(), false)
+}
+
+/// The namespaces an element declares.
+fn namespaces(e: &BytesStart) -> Vec<String> {
+    e.attributes()
+        .flatten()
+        .filter(|a| a.key.as_ref().starts_with(b"xmlns"))
+        .filter_map(|a| String::from_utf8(a.value.into_owned()).ok())
+        .collect()
+}
+
+/// The version `ds` was read as with `reg`: none if it holds no CGMES object.
+fn version_read(ds: &CimDataset, reg: &TypeRegistry) -> Option<&'static Version> {
+    let cgmes = (ds.by_type.keys()).any(|t| !t.contains(':'));
+    cgmes.then(|| reg.version())
 }
 
 /// Which statements of a difference header a field holds: the key of a
@@ -617,11 +675,12 @@ fn block_of(key: &str) -> Option<Block> {
 /// document's root, in the namespaces its document declared.
 fn parse_events(
     reader: &mut Reader<&[u8]>,
-    reg: &'static TypeRegistry,
+    given: Option<&'static TypeRegistry>,
     ds: &mut CimDataset,
     mut scope: Scope,
     block: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let mut reg = given.unwrap_or_else(registry::type_registry);
     let mut buf = Vec::new();
 
     let mut depth: u32 = u32::from(block);
@@ -688,6 +747,11 @@ fn parse_events(
                 match depth {
                     1 => {
                         root = true;
+                        if given.is_none() {
+                            let bound = namespaces(e);
+                            let bound: Vec<&str> = bound.iter().map(String::as_str).collect();
+                            reg = registry::for_namespaces(&bound);
+                        }
                         scope.absorb(e, reg);
                         for (prefix, ns, _) in &scope.prefixes {
                             if let Ok(prefix) = std::str::from_utf8(prefix) {
@@ -738,7 +802,7 @@ fn parse_events(
                                     .get_or_insert_with(|| Differences::new(element.mrid()));
                                 parse_events(
                                     reader,
-                                    reg,
+                                    Some(reg),
                                     found.block_mut(which),
                                     scope.clone(),
                                     true,
@@ -875,6 +939,7 @@ fn parse_events(
         buf.clear();
     }
 
+    ds.version = version_read(ds, reg);
     Ok(())
 }
 

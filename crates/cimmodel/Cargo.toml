@@ -19,6 +19,9 @@ default = []
 # pulls the RDFS importer, and the crates that depend on cimmodel for its
 # types have no use for one.
 dynamic-schema = ["dep:cimoxide-schema"]
+# The class tables of CGMES 2.4.15, by which its files are then read. Off by default: they
+# make a program some megabytes larger, and without them its files are read as CGMES 3.0.
+cgmes-2-4 = []
 
 [dependencies]
 cimoxide-schema = { workspace = true, optional = true }

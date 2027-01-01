@@ -200,11 +200,10 @@ impl PyCimDataset {
             .and_then(|v| v.as_str())
             .ok_or_else(|| PyValueError::new_err("element dict missing \"_type\" key"))?
             .to_string();
-        let reg = cimmodel::registry::type_registry();
-        let class = reg
+        let mut guard = self.lock()?;
+        let class = (guard.ds.registry())
             .by_type_name(&type_name)
             .ok_or_else(|| PyValueError::new_err(format!("unknown CIM type \"{type_name}\"")))?;
-        let mut guard = self.lock()?;
         let element = guard
             .ds
             .element_from_json(class, &json_val)

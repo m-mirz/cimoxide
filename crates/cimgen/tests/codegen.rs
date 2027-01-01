@@ -72,7 +72,7 @@ fn cimmodel_codegen_stable() {
 
     let hash = hash_dir(&out);
     assert_eq!(
-        hash, "655d958b74d0f9975c26f9fc4d2fbfde518406f986286ab84e7efc07b6f86484",
+        hash, "959b25152ab84aad63dabf5e1e834683802c9b5877215b907992092448d3d5f3",
         "cimmodel output drifted — rerun to update hash"
     );
 }
@@ -145,6 +145,15 @@ fn cgmes_shapes_codegen_stable() {
     assert_eq!(
         hash, "b5d34de7f05d21ca601cdd8055e8434601384336948c870c909aff0dec18bf27",
         "CGMES shape table drifted — rerun to update hash"
+    );
+
+    let mut h = Sha256::new();
+    h.update(std::fs::read(shacl_out.join("cgmes_2_4_15_shapes.rs")).unwrap());
+    h.update(std::fs::read(shacl_out.join("cgmes_2_4_15_profiles.rs")).unwrap());
+    let hash: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(
+        hash, "204cb94a74711ce19182e816d16fe1e4908377f4c53a717190349ffc06f9e464",
+        "CGMES 2.4.15 shape table drifted — rerun to update hash"
     );
 }
 

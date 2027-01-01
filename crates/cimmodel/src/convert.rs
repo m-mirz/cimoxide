@@ -1,12 +1,11 @@
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::fmt::Write as FmtWrite;
-use std::sync::OnceLock;
 
 use crate::CimDataset;
 use crate::base::{AttrKind, Schema};
 use crate::base::{Element, FieldValue};
-use crate::registry::type_registry;
+use crate::registry::{PerVersion, TypeRegistry, type_registry};
 
 /// Prefix for a class or attribute absent from the generated tables — a third-party
 /// extension, or a CIM version skew between the data and the schema it was generated from.
@@ -21,7 +20,7 @@ struct AttrMeta {
     is_enum: bool,
 }
 
-/// The CGMES schema, indexed once for writing: prefixes, profile membership and the
+/// One version's CGMES schema, indexed once for writing: prefixes, profile membership and the
 /// namespaces the decoder dropped.
 struct Tables {
     schema: &'static Schema,
@@ -35,12 +34,10 @@ struct Tables {
     self_defining: HashSet<&'static str>,
 }
 
-fn tables() -> &'static Tables {
-    static T: OnceLock<Tables> = OnceLock::new();
-    T.get_or_init(|| {
-        let schema = type_registry()
-            .schema("cgmes")
-            .expect("the CGMES family is registered");
+fn tables(reg: &'static TypeRegistry) -> &'static Tables {
+    static T: PerVersion<Tables> = PerVersion::new();
+    T.get_or_init(reg.version(), || {
+        let schema = reg.schema("cgmes").expect("the CGMES family is registered");
         // The decoder throws namespaces away, so the schema is the only runtime source of
         // them; its classes and attributes draw on exactly the namespaces it binds, so this
         // reverse map is total over them.
@@ -118,31 +115,22 @@ fn tables() -> &'static Tables {
     })
 }
 
-/// XML prefix for a CIM class, e.g. `eu` for `BoundaryPoint`.
-fn prefix_for_type(type_name: &str) -> &'static str {
-    tables()
-        .type_prefix
-        .get(type_name)
-        .copied()
-        .unwrap_or(FALLBACK_PREFIX)
-}
+impl Tables {
+    /// XML prefix for a CIM class, e.g. `eu` for `BoundaryPoint`.
+    fn prefix_for_type(&self, type_name: &str) -> &'static str {
+        (self.type_prefix.get(type_name).copied()).unwrap_or(FALLBACK_PREFIX)
+    }
 
-/// Namespace IRI of a CIM class, for rebuilding a stripped enum value.
-fn type_ns_iri(type_name: &str) -> Option<&'static str> {
-    tables().type_ns.get(type_name).copied()
-}
-
-/// RDF metadata for an `Element::fields` key owned by `type_name`.
-///
-/// Most keys are already `Class.attr` and hit directly. A few arrive bare — the decoder's
-/// `local_name()` reduces `<dm:forwardDifferences>` to `forwardDifferences`, while the schema
-/// holds `DifferenceModel.forwardDifferences` — so retry qualified before giving up.
-fn attr_meta(key: &str, type_name: &str) -> Option<AttrMeta> {
-    let t = tables();
-    t.attrs
-        .get(key)
-        .or_else(|| t.attrs.get(format!("{type_name}.{key}").as_str()))
-        .copied()
+    /// RDF metadata for an `Element::fields` key owned by `type_name`.
+    ///
+    /// Most keys are already `Class.attr` and hit directly. A few arrive bare — the decoder's
+    /// `local_name()` reduces `<dm:forwardDifferences>` to `forwardDifferences`, while the schema
+    /// holds `DifferenceModel.forwardDifferences` — so retry qualified before giving up.
+    fn attr_meta(&self, key: &str, type_name: &str) -> Option<AttrMeta> {
+        (self.attrs.get(key))
+            .or_else(|| self.attrs.get(format!("{type_name}.{key}").as_str()))
+            .copied()
+    }
 }
 
 pub fn dataset_to_json(ds: &CimDataset) -> serde_json::Value {
@@ -186,6 +174,7 @@ pub(crate) fn write_objects(
     prefixes: &mut crate::convert_nc::Prefixes,
     ds: &CimDataset,
 ) -> Result<(), Box<dyn Error>> {
+    let tables = tables(ds.registry());
     let mut mrids: Vec<&str> = ds.entries.keys().map(String::as_str).collect();
     mrids.sort();
 
@@ -199,7 +188,7 @@ pub(crate) fn write_objects(
         // The namespaces it was read in, where they differ from the schema's.
         let ns = match ds.type_ns.get(mrid) {
             Some(written) => prefixes.of(written),
-            None => prefix_for_type(type_name).to_string(),
+            None => tables.prefix_for_type(type_name).to_string(),
         };
         write!(body, "  <{ns}:{type_name} {}>", about(mrid))?;
 
@@ -247,7 +236,7 @@ pub(crate) fn write_objects(
 /// prefixes that do not clash with CGMES's (NC's `cim:` is another namespace).
 pub fn dataset_to_xml(ds: &CimDataset) -> Result<String, Box<dyn Error>> {
     let mut body = String::new();
-    let cgmes = tables().schema.namespaces;
+    let cgmes = tables(ds.registry()).schema.namespaces;
     let mut prefixes = crate::convert_nc::Prefixes::seeded(ds, cgmes);
 
     write_objects(&mut body, &mut prefixes, ds)?;
@@ -288,7 +277,7 @@ pub fn dataset_to_xml_for_profile(
     ds: &CimDataset,
     profile_code: &str,
 ) -> Result<String, Box<dyn Error>> {
-    let tables = tables();
+    let tables = tables(ds.registry());
     if !tables
         .schema
         .profiles
@@ -350,7 +339,7 @@ pub fn dataset_to_xml_for_profile(
         // Model.* field in the ModelDescription namespace. The header keeps only its
         // genuinely different behaviour — `rdf:about` with no `#`, and no fragment on
         // resource references.
-        let hdr = prefix_for_type("FullModel");
+        let hdr = tables.prefix_for_type("FullModel");
         if let Some((mrid, block)) = header {
             write!(
                 out,
@@ -418,7 +407,7 @@ pub fn dataset_to_xml_for_profile(
             continue;
         }
 
-        let ns = prefix_for_type(type_name);
+        let ns = tables.prefix_for_type(type_name);
         if is_primary {
             if mrid.contains(':') {
                 write!(out, "  <{ns}:{type_name} {}>", about(mrid))?;
@@ -475,9 +464,11 @@ fn write_synthesized_header(
     profile_code: &str,
     profile_uri: &str,
 ) -> Result<(), Box<dyn Error>> {
-    let hdr = prefix_for_type("FullModel");
+    let tables = tables(ds.registry());
+    let hdr = tables.prefix_for_type("FullModel");
     let md = |field: &str| {
-        attr_meta(&format!("Model.{field}"), "FullModel").map_or(FALLBACK_PREFIX, |m| m.prefix)
+        (tables.attr_meta(&format!("Model.{field}"), "FullModel"))
+            .map_or(FALLBACK_PREFIX, |m| m.prefix)
     };
     let inherited = |field: &str| -> Option<String> {
         let mut headers: Vec<(&String, &Element)> = ds
@@ -626,7 +617,7 @@ fn write_carried_fields(
         }
     }
     for (class, mut fields) in by_class {
-        let ns = prefix_for_type(class);
+        let ns = tables(ds.registry()).prefix_for_type(class);
         write!(out, "  <{ns}:{class} {}>", about(mrid))?;
         fields.sort_by_key(|(k, _)| **k);
         let mut children = String::new();
@@ -672,7 +663,8 @@ fn write_field_as(
     ds: &CimDataset,
     prefix: Option<&str>,
 ) -> Result<(), Box<dyn Error>> {
-    let meta = attr_meta(key, type_name);
+    let tables = tables(ds.registry());
+    let meta = tables.attr_meta(key, type_name);
     let ns = prefix.unwrap_or_else(|| meta.map_or(FALLBACK_PREFIX, |m| m.prefix));
     let resource = |r: &str| {
         if let Some(m) = meta
@@ -687,7 +679,7 @@ fn write_field_as(
         // IRI the decoder stripped, as `cimsparql::iri::reference_iri` does on the way in.
         if !ds.entries.contains_key(r)
             && let Some((owner, _)) = r.split_once('.')
-            && let Some(ns_iri) = type_ns_iri(owner)
+            && let Some(ns_iri) = tables.type_ns.get(owner)
         {
             return format!("{ns_iri}{}", escape_attr(r));
         }

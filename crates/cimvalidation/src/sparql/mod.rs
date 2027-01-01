@@ -1,3 +1,4 @@
+pub(crate) mod cgmes24;
 pub mod common;
 mod fields;
 pub(crate) use fields::Fields;

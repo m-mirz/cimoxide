@@ -11,7 +11,7 @@
 use std::collections::{HashMap, HashSet};
 
 use cimmodel::base::AttrKind;
-use cimmodel::registry::type_registry;
+use cimmodel::registry::{CGMES_3, TypeRegistry, registry_of, type_registry};
 
 use crate::index::{IdKind, Index, local};
 use crate::text::{LineIndex, Position, Range, TextEdit, contains};
@@ -238,10 +238,17 @@ impl Addition {
     }
 }
 
+/// The classes of the set's version of CGMES.
+pub fn registry(files: &[File]) -> &'static TypeRegistry {
+    (files.iter().map(|f| f.index.registry()))
+        .find(|reg| *reg.version() != CGMES_3)
+        .unwrap_or_else(type_registry)
+}
+
 /// The profile codes `file`'s header declares (`md:Model.profile`,
 /// `dcterms:conformsTo`), by the schemas' profile tables.
 pub(crate) fn profiles(file: &File) -> Vec<&'static str> {
-    let reg = type_registry();
+    let reg = file.index.registry();
     let tables: Vec<&[(&str, &str)]> = ["cgmes", "nc"]
         .iter()
         .filter_map(|f| reg.schema(f))
@@ -294,7 +301,6 @@ fn addition(
     key: &str,
     given: Option<&str>,
 ) -> Option<Addition> {
-    let reg = type_registry();
     let sites: Vec<(&File, &crate::index::Element)> = files
         .iter()
         .flat_map(|f| {
@@ -315,6 +321,7 @@ fn addition(
         .iter()
         .max_by_key(|(_, e)| e.id_kind == Some(IdKind::Id))?;
     let class = def_file.index.class_of(&def.qname)?;
+    let reg = def_file.index.registry();
     let attr = reg.attr(class, key).filter(|a| a.used)?;
     let fits = |f: &File| {
         let declared = profiles(f);
@@ -456,7 +463,6 @@ pub fn set_field<'a>(
     key: &str,
     value: &str,
 ) -> Result<Edits<'a>, String> {
-    let reg = type_registry();
     let (def_file, def) = files
         .iter()
         .flat_map(|f| {
@@ -472,7 +478,7 @@ pub fn set_field<'a>(
         .index
         .class_of(&def.qname)
         .ok_or_else(|| format!("`{}` is no class of the tables", def.qname))?;
-    let attr = reg
+    let attr = (def_file.index.registry())
         .attr(class, key)
         .ok_or_else(|| format!("{} has no field {key}", class.local))?;
     let mut changes: Edits<'a> = Vec::new();
@@ -553,7 +559,7 @@ pub(crate) fn field_element(
     key: &str,
     value: &str,
 ) -> Result<String, String> {
-    let attr = type_registry()
+    let attr = (file.index.registry())
         .attr(class, key)
         .ok_or_else(|| format!("{} has no field {key}", class.local))?;
     let prefix = file
@@ -617,11 +623,11 @@ pub fn create<'a>(
     values: &[(&str, &str)],
     random: &mut dyn FnMut() -> [u8; 16],
 ) -> Result<Added<'a>, String> {
-    let reg = type_registry();
     let file = files
         .iter()
         .find(|f| f.name == into)
         .ok_or_else(|| format!("no file {into}"))?;
+    let reg = file.index.registry();
     // The class by the namespaces the file binds: CGMES's or NC's, whichever has it.
     let found = file
         .index
@@ -661,7 +667,7 @@ pub fn create<'a>(
 /// model id `urn:uuid:{id}` dependent on `like`'s model, with its times,
 /// version and modelling authority set.
 pub fn companion(like: &File, code: &str, id: &str) -> Result<String, String> {
-    let profile = type_registry()
+    let profile = (like.index.registry())
         .schema("cgmes")
         .and_then(|s| s.profiles.iter().find(|(c, _)| *c == code))
         .map(|(_, uri)| *uri)
@@ -991,7 +997,7 @@ pub fn move_points<'a>(
 
 /// The class `local` of a namespace `file` binds.
 fn class_named(file: &File, local: &str) -> Result<&'static cimmodel::base::ClassDef, String> {
-    let reg = type_registry();
+    let reg = file.index.registry();
     (file.index.namespaces.iter())
         .find_map(|(_, ns)| reg.ns_table(ns)?.get(local).copied())
         .ok_or_else(|| format!("{} binds no namespace with a class {local}", file.name))
@@ -1014,7 +1020,7 @@ pub(crate) fn element(
 ) -> Result<Vec<String>, String> {
     let prefix = file.index.prefix_of(class.ns).ok_or("no prefix")?;
     let mut lines = vec![format!("<{prefix}:{} rdf:ID=\"{id}\">", class.local)];
-    let mrid_key = type_registry()
+    let mrid_key = (file.index.registry())
         .attrs(class)
         .map(|a| a.id)
         .find(|k| k.ends_with(".mRID"));
@@ -1210,8 +1216,7 @@ pub fn candidates(
     key: &str,
     limit: usize,
 ) -> Vec<Candidate> {
-    let reg = type_registry();
-    let class = indexes
+    let found = indexes
         .iter()
         .flat_map(|ix| {
             ix.elements
@@ -1220,7 +1225,9 @@ pub fn candidates(
                 .map(move |e| (ix, e))
         })
         .max_by_key(|(_, e)| e.id_kind == Some(IdKind::Id))
-        .and_then(|(ix, e)| ix.class_of(&e.qname));
+        .map(|(ix, e)| (ix.registry(), ix.class_of(&e.qname)));
+    let reg = found.map_or_else(type_registry, |(reg, _)| reg);
+    let class = found.and_then(|(_, class)| class);
     let Some(attr) = class
         .and_then(|c| reg.attr(c, key))
         .filter(|a| a.kind == AttrKind::Association)
@@ -1350,10 +1357,10 @@ fn class_in(files: &[File], id: &str) -> Option<&'static cimmodel::base::ClassDe
 /// ranges over its class. Only classes of the profiles the set's files
 /// declare (all, if none declares one).
 pub fn addable(files: &[File], parent: &str) -> Vec<Addable> {
-    let reg = type_registry();
     let Some(class) = class_in(files, parent) else {
         return Vec::new();
     };
+    let reg = registry_of(class);
     let Some(schema) = reg.family_of(class.qualified).and_then(|f| reg.schema(f)) else {
         return Vec::new();
     };
@@ -1421,12 +1428,12 @@ pub fn add<'a>(
     name: Option<&str>,
     random: &mut dyn FnMut() -> [u8; 16],
 ) -> Result<Added<'a>, String> {
-    let reg = type_registry();
     let found = addable(files, parent);
     let Addable { class, key } = found
         .into_iter()
         .find(|a| a.class.local == class)
         .ok_or_else(|| format!("a {class} cannot be added there"))?;
+    let reg = registry_of(class);
     let fits = |f: &File| {
         let declared = profiles(f);
         declared.is_empty() || declared.iter().any(|p| class.origins.contains(p))
