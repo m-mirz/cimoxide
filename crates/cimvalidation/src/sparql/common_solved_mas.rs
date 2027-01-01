@@ -289,6 +289,15 @@ fn check_dangling_references(dataset: &CimDataset) -> Vec<Violation> {
     })
 }
 
+/// The references [`check_dangling_references`] leaves to NC's rule, which CGMES's as written
+/// reads too.
+pub(crate) fn dangling_from_nc(dataset: &CimDataset) -> Vec<Violation> {
+    let nc: Vec<(&String, &cimmodel::Element)> = (dataset.entries.iter())
+        .filter(|(_, e)| e.type_name().starts_with("nc:"))
+        .collect();
+    dangling_in(dataset, &nc)
+}
+
 fn dangling_in(dataset: &CimDataset, run: &[(&String, &cimmodel::Element)]) -> Vec<Violation> {
     use cimmodel::base::FieldValue;
     let mut v = Vec::new();

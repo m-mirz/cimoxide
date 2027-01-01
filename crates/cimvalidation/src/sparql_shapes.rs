@@ -1,4 +1,5 @@
-//! The profiles' `sh:sparql` constraints, run as written.
+//! The profiles' `sh:sparql` constraints, run as written, and the constraints that only a
+//! query can check ([`cimschema::shacl::as_query`]).
 //!
 //! cimoxide has hand-written rules for the constraints of the profiles it is built with
 //! ([`crate::sparql`]). This module runs the queries themselves, with oxigraph through
@@ -27,8 +28,10 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use cimmodel::CimDataset;
+use cimmodel::base::FieldValue;
 use cimschema::family::{self, Family};
 use cimschema::profile_file::{Pool, Role};
+use cimschema::shacl::as_query::{expand, path_expression};
 use cimschema::shacl::model::{SparqlConstraint, SparqlTarget};
 use cimschema::shacl::resolve::ShapeFiles;
 use cimsparql::{CimStore, QueryResults, Term};
@@ -55,20 +58,9 @@ pub struct SparqlRules {
     pub rules: Vec<Rule>,
     /// Constraints that could not be prepared, with why.
     pub skipped: Vec<(String, String)>,
-    /// What the files declare ([`cimschema::shacl::model::FileResults::declared`]).
-    declared: HashSet<String>,
-    /// The constraints that are queries, also those deactivated or skipped.
-    queries: HashSet<String>,
 }
 
 impl SparqlRules {
-    /// Whether the files have this rule as something else than a query. A hand-written rule
-    /// of that id does what the shape table cannot express (the PROF10 rules, counts of a
-    /// class's instances) and is needed beside the queries.
-    pub fn declares_without_query(&self, rule_id: &str) -> bool {
-        self.declared.contains(rule_id) && !self.queries.contains(rule_id)
-    }
-
     /// The constraints of the files a family's shape table was read from. A file that cannot
     /// be read is left out, as the table's loader left it out, with a warning.
     fn from_files(family: &'static Family, files: &ShapeFiles) -> Result<SparqlRules, String> {
@@ -101,10 +93,8 @@ impl SparqlRules {
     ) -> Result<(), String> {
         let file = cimschema::shacl::ttl_import::import_ttl_file(path)
             .map_err(|e| format!("{}: {e}", path.display()))?;
-        self.declared.extend(file.declared);
-        self.queries
-            .extend(file.sparql.iter().map(|c| c.rule_id.clone()));
-        if file.sparql.is_empty() {
+        self.skipped.extend(file.not_as_query);
+        if file.sparql.is_empty() && file.as_query.is_empty() {
             return Ok(());
         }
         let tags: Vec<String> = match nc_tags {
@@ -114,7 +104,7 @@ impl SparqlRules {
                 .map(String::from)
                 .collect(),
         };
-        for constraint in file.sparql {
+        for constraint in file.sparql.into_iter().chain(file.as_query) {
             if constraint.deactivated {
                 continue;
             }
@@ -164,7 +154,7 @@ pub fn loaded(family_id: &'static str) -> Option<&'static SparqlRules> {
         match SparqlRules::from_files(family::by_id(family_id)?, files) {
             Ok(rules) => {
                 for (rule, why) in &rules.skipped {
-                    eprintln!("warning: SPARQL constraint {rule} not run: {why}");
+                    eprintln!("warning: rule {rule} not run: {why}");
                 }
                 Some(Box::leak(Box::new(rules)))
             }
@@ -344,6 +334,7 @@ fn run(
         Some(i) => vec![&per_file[i]],
         None => per_file.iter().collect(),
     };
+    let mut references = None;
     for solution in solutions {
         let solution = match solution {
             Ok(s) => s,
@@ -367,12 +358,27 @@ fn run(
                     .map(|m| (m.clone(), ds.entries[&m].type_name().to_string()))
             })
         };
+        // A focus node that is no element, which a target's query can select: an object that
+        // is referred to, but in no file.
+        let mut missing = || {
+            let selects = |t: &SparqlTarget| matches!(t, SparqlTarget::Select(_));
+            let found = references
+                .get_or_insert_with(|| references_to_missing(&datasets))
+                .get(this.as_str())?;
+            (rule.constraint.targets.iter().any(selects)).then(|| found.clone())
+        };
         let value = match solution.get("value") {
             Some(Term::NamedNode(v)) => Some(v.as_str()),
             _ => None,
         };
+        let mut from = String::new();
         let (object_id, class) = element(this.as_str())
             .or_else(|| value.and_then(element))
+            .or_else(|| {
+                let (object, referrer) = missing()?;
+                from = format!(" Referred to by {referrer}.");
+                Some((object, String::new()))
+            })
             .unwrap_or_else(|| ("global".to_string(), String::new()));
         let bindings: Vec<(String, String)> = solution
             .iter()
@@ -385,13 +391,36 @@ fn run(
                 rule_id: rule.constraint.rule_id.clone(),
                 class,
                 property: property(&rule.constraint.path),
-                message: message(&rule.constraint, &bindings),
+                message: message(&rule.constraint, &bindings) + &from,
                 severity: rule.constraint.severity.clone(),
                 name: rule.constraint.name.clone(),
                 description: rule.constraint.description.clone(),
             },
         ));
     }
+}
+
+/// The IRI of each object that is referred to but in none of the files → its id as the
+/// reference has it, and who refers to it: the first by id, and its field.
+fn references_to_missing(datasets: &[&CimDataset]) -> HashMap<String, (String, String)> {
+    let mut out: HashMap<String, (String, String)> = HashMap::new();
+    let known = |id: &String| datasets.iter().any(|ds| ds.entries.contains_key(id));
+    for (mrid, element) in datasets.iter().flat_map(|ds| &ds.entries) {
+        for (field, value) in element.fields() {
+            let (FieldValue::Resource(_) | FieldValue::ResourceList(_)) = value else {
+                continue;
+            };
+            for id in element.get_refs(field).iter().filter(|id| !known(id)) {
+                let referrer = format!("{mrid} ({field})");
+                let entry = (out.entry(cimsparql::iri::mrid_to_iri(id)))
+                    .or_insert_with(|| (id.clone(), referrer.clone()));
+                if referrer < entry.1 {
+                    *entry = (id.clone(), referrer);
+                }
+            }
+        }
+    }
+    out
 }
 
 /// A term as a message shows it: an IRI's text, a literal's value.
@@ -481,43 +510,6 @@ pub fn prepare(
         .map(|(p, ns)| format!("PREFIX {p}: <{ns}>\n"))
         .collect();
     Ok(format!("{prologue}{body}"))
-}
-
-/// A prefixed name, or a `<full IRI>`, as a full IRI in angle brackets.
-fn expand(name: &str, prefixes: &HashMap<String, String>) -> Result<String, String> {
-    if name.starts_with('<') {
-        return Ok(name.to_string());
-    }
-    let (prefix, local) = name
-        .split_once(':')
-        .ok_or_else(|| format!("not a prefixed name: {name}"))?;
-    let ns = prefixes
-        .get(prefix)
-        .ok_or_else(|| format!("prefix {prefix}: is not declared"))?;
-    Ok(format!("<{ns}{local}>"))
-}
-
-/// A shape's path as a SPARQL property path: segments in sequence, `^` for an inverse,
-/// `|a|b` for alternatives.
-fn path_expression(path: &[String], prefixes: &HashMap<String, String>) -> Result<String, String> {
-    let segment = |s: &str| -> Result<String, String> {
-        if let Some(alternatives) = s.strip_prefix('|') {
-            let parts = alternatives
-                .split('|')
-                .map(|a| expand(a, prefixes))
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(format!("({})", parts.join("|")))
-        } else if let Some(inverse) = s.strip_prefix('^') {
-            Ok(format!("^{}", expand(inverse, prefixes)?))
-        } else {
-            expand(s, prefixes)
-        }
-    };
-    Ok(path
-        .iter()
-        .map(|s| segment(s))
-        .collect::<Result<Vec<_>, _>>()?
-        .join("/"))
 }
 
 /// `body` with `pattern` joined in at the start of its outermost group, so the group's

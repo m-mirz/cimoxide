@@ -17,10 +17,12 @@ use cimmodel::{CimDataset, Element};
 use super::Fields;
 use crate::{Config, Violation};
 
-/// Queries that can never report, whatever the data. Why is in the test's `KNOWN`.
-const NEVER: [&str; 17] = [
+/// Rules that can never report, whatever the data. Why is in the test's `KNOWN`, but for
+/// `All-HGEN2`: its shape has no target, as the two it names are in an `sh:or`.
+const NEVER: [&str; 18] = [
     "all600:All-GENC1",
     "all600:All-GENC5",
+    "all600:All-HGEN2",
     "all600:Float-specialValues",
     "eq600:ReactiveCapabilityCurve-units",
     "eq452:VsCapabilityCurve-VsCapabilityCurveCount",
@@ -230,8 +232,25 @@ const SV_VOLTAGE: Rule = Rule {
     message: "SvVoltage is not instantiated for a TopologicalNode which is referenced by a TopologicalIsland.",
     severity: "sh:Violation",
 };
+const REGIONS: Rule = Rule {
+    id: "eq600:GeographicalRegion-EQ__4",
+    name: "C:600:EQ:GeographicalRegion:EQ__4",
+    property: "rdf:type",
+    message: "Muliple GeographicalRegion-s are present.",
+    severity: "sh:Violation",
+};
 
-const REPLACED: [&Rule; 26] = [
+const ISLANDS: Rule = Rule {
+    id: "sv456:TopologicalIsland-instance",
+    name: "C:456:SV:TopologicalIsland:instance",
+    property: "rdf:type",
+    message: "No TopologicalIsland instantiated.",
+    severity: "sh:Violation",
+};
+
+const REPLACED: [&Rule; 28] = [
+    &REGIONS,
+    &ISLANDS,
     &SWITCH_LEVELS,
     &ONE_NODE,
     &PHASES,
@@ -260,6 +279,9 @@ const REPLACED: [&Rule; 26] = [
     &SAME_POINT,
 ];
 
+/// The shape table has this one too.
+const IN_TABLE: &str = "all600:Model.modelingAuthoritySet-marp10-12";
+
 /// In a file of unsolved models' rules, which ours run in either state.
 const UNSOLVED_ONLY: &str = "dyn457:TurbineGovernorDynamics-mbaseEquation";
 
@@ -276,6 +298,8 @@ pub(crate) fn drop_ours(ds: &CimDataset, cfg: &Config, found: &mut Vec<Violation
     found.retain(|v| {
         let id = v.rule_id.as_str();
         !NEVER.contains(&id)
+            && id != IN_TABLE
+            && !id.starts_with("prof10:")
             && !REPLACED.iter().any(|r| r.id == id)
             && (cfg.not_solved || id != UNSOLVED_ONLY)
             && (id != CURVE_ONLY || has_curve(&v.object_id))
@@ -337,8 +361,11 @@ pub(crate) fn rewrite(ds: &CimDataset, cfg: &Config, found: &mut Vec<Violation>)
     on_machine(&g, found);
     per_type(ds, found);
     let out = found;
+    prof10(&g, out);
     if cfg.covers("EQ") {
         substation_count(&g, out);
+        let regions = ds.by_type.get("GeographicalRegion").map_or(0, Vec::len);
+        g.report(&REGIONS, None, usize::from(regions > 1), out);
         two_terminals(&g, out);
         limit_kinds(&g, out);
         load_response(&g, out);
@@ -368,15 +395,110 @@ pub(crate) fn rewrite(ds: &CimDataset, cfg: &Config, found: &mut Vec<Violation>)
     if cfg.not_solved && cfg.covers("SSH") {
         net_interchange(&g, out);
     }
+    if cfg.covers("SV") {
+        let islands = ds.by_type.get("TopologicalIsland").map_or(0, Vec::len);
+        g.report(&ISLANDS, None, usize::from(islands == 0), out);
+    }
     if cfg.solved && cfg.covers("SV") {
         sv_power_flow(&g, out);
     }
     if cfg.common && cfg.solved {
+        out.extend(super::common_solved_mas::dangling_from_nc(ds));
         angle_reference(&g, out);
         sv_status(&g, out);
         sv_sections(&g, out);
         control_point(&g, out);
         same_point(&g, out);
+    }
+}
+
+/// What a header's dependencies have to be, by the profile of the file.
+enum Depends {
+    /// On a file of this profile.
+    On(&'static str),
+    /// On files of these profiles only, a finding for each other one, and of no more than
+    /// this many.
+    Only(usize, &'static [&'static str]),
+    /// On this many files, and on one of this profile.
+    CountOn(usize, usize, &'static str),
+    /// On one file, of one of these profiles.
+    OneOf(&'static [&'static str]),
+}
+
+const EQ: &str = "CoreEquipment-EU/3.0";
+const EQBD: &str = "EquipmentBoundary-EU/3.0";
+const SC: &str = "ShortCircuit-EU/3.0";
+const OP: &str = "Operation-EU/3.0";
+const DY: &str = "Dynamics-EU/1.0";
+const TP: &str = "Topology-EU/3.0";
+const SSH: &str = "SteadyStateHypothesis-EU/3.0";
+const DL: &str = "DiagramLayout-EU/3.0";
+const GL: &str = "GeographicalLocation-EU/3.0";
+const SV: &str = "StateVariables-EU/3.0";
+
+/// The PROF10 shapes: the class and the profile of the header they are for, which our rules
+/// do not tell apart, and what they ask of it.
+#[rustfmt::skip]
+const PROF10: [(&str, &str, &str, Depends); 14] = [
+    ("PROF10-EQ", "FullModel", EQ, Depends::On(EQBD)),
+    ("PROF10-EQ", "DifferenceModel", EQ, Depends::On(EQBD)),
+    ("PROF10-DL", "FullModel", DL, Depends::Only(usize::MAX, &[DY, TP, EQ, SC, OP])),
+    ("PROF10-GL", "FullModel", GL, Depends::Only(2, &[EQBD, EQ, SC, OP])),
+    ("PROF10-GL", "DifferenceModel", GL, Depends::Only(2, &[EQBD, EQ, SC, OP])),
+    ("PROF10-DY", "FullModel", DY, Depends::CountOn(1, 1, EQ)),
+    ("DiffModel-DY", "DifferenceModel", DY, Depends::CountOn(1, 1, EQ)),
+    ("PROF10-SSH", "FullModel", SSH, Depends::CountOn(1, 1, EQ)),
+    ("PROF10-SV", "FullModel", SV, Depends::CountOn(1, 1, TP)),
+    ("PROF10-TP", "FullModel", TP, Depends::CountOn(1, usize::MAX, SSH)),
+    ("PROF10-SC", "FullModel", SC, Depends::OneOf(&[EQ, EQBD, OP])),
+    ("DiffModel-SC", "DifferenceModel", SC, Depends::OneOf(&[EQ, EQBD, OP, SC])),
+    ("PROF10-OP", "FullModel", OP, Depends::OneOf(&[EQ, EQBD, SC])),
+    ("DiffModel-OP", "DifferenceModel", OP, Depends::OneOf(&[EQ, EQBD, OP, SC])),
+];
+
+fn prof10(g: &Graph, out: &mut Vec<Violation>) {
+    let profiles = |model: &str| -> Vec<&str> {
+        let texts = g.of(model).map(|m| m.texts("Model.profile"));
+        (texts.into_iter().flatten())
+            .map(|p| p.trim_start_matches("http://iec.ch/TC57/ns/CIM/"))
+            .collect()
+    };
+    for (model, e) in g.instances(&["FullModel", "DifferenceModel"]) {
+        let own = profiles(model);
+        let on: BTreeSet<&String> =
+            (Fields::of(e).references("Model.DependentOn").iter()).collect();
+        let of: BTreeSet<&str> = on.iter().flat_map(|d| profiles(d)).collect();
+        for (rule, class, profile, depends) in &PROF10 {
+            if !own.contains(profile) || !g.is_a(model, class) {
+                continue;
+            }
+            let others = |allowed: &[&str]| of.iter().filter(|p| !allowed.contains(p)).count();
+            let findings = match depends {
+                Depends::On(p) => usize::from(!of.contains(p)),
+                Depends::Only(most, allowed) => others(allowed) + usize::from(of.len() > *most),
+                Depends::CountOn(least, most, p) => {
+                    usize::from(on.len() < *least || on.len() > *most || !of.contains(p))
+                }
+                Depends::OneOf(allowed) => usize::from(on.len() != 1 || others(allowed) > 0),
+            };
+            let severity = match *rule {
+                "PROF10-EQ" => "sh:Info",
+                _ => "sh:Violation",
+            };
+            out.extend(std::iter::repeat_n(
+                Violation {
+                    object_id: model.to_string(),
+                    rule_id: format!("prof10:{rule}"),
+                    class: e.type_name().into(),
+                    property: "Model.profile".into(),
+                    message: "The file header dependencies cardinalities and types are not according to PROF10.".into(),
+                    severity: severity.into(),
+                    name: "C:600:ALL:NA:PROF10".into(),
+                    description: String::new(),
+                },
+                findings,
+            ));
+        }
     }
 }
 

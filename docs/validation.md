@@ -118,13 +118,15 @@ Common without TTL backing.
 
 Where a family's rules are loaded from files (`CIMOXIDE_PROFILES`), all of them are the files': the
 shapes, and the `sh:select` queries of the `sh:sparql` constraints, run as written with oxigraph
-through `cimsparql` (220 constraints in `CGMES-AP` and `NC-AP`). Of the hand-written rules only these
-are left:
+through `cimsparql` (220 constraints in `CGMES-AP` and `NC-AP`). Shapes the table has no form for are
+written as queries too (`cimschema::shacl::as_query`, 21 constraints): those whose objects a query
+selects (`sh:SPARQLTarget`: PROF10, dangling references) and the instance counts under
+[Skipped constraints](#skipped-constraints). One that cannot be written so is not checked, which a
+warning says. Of the hand-written rules only cimoxide's own are left: the quality checks and the rules
+for unbalanced grids.
 
-- those for constraints the files have, but not as a query, and the shape table cannot express
-  (PROF10, dangling references, the instance counts under [Skipped constraints](#skipped-constraints)).
-  A rule the files do not have does not run.
-- cimoxide's own: the quality checks and the rules for unbalanced grids.
+`All-HGEN2` (a file without a header) does not run: its shape has no target, as ENTSO-E's file has
+them inside an `sh:or`. `cimoxide:File.noHeader` reports such a file.
 
 A family without loaded files keeps its built-in shapes and hand-written rules. A query that fails is
 reported as `cimoxide:Sparql.failed`.
@@ -137,14 +139,14 @@ known to be wrong. What the built-in rules leave out or sum up is reported:
   fails for nearly every `SvStatus` ([defects](#upstream-shacl-ttl-defects));
 - a result for each value that fails, each shape and each row of a query, so a finding can occur twice;
 - the missing object, not the one that refers to it, as the object of a dangling reference. The
-  message names the other.
+  message names one that does.
 
 One difference is left: a rule about the whole model is reported on `global`, or on the object its
 query names, not on the placeholder node it targets.
 
 There is no way to run the hand-written rules on loaded files: they are those of the profiles cimoxide
-was built with. The queries take longer and hold the model in an RDF store too: RealGrid takes 6.4 s
-and 970 MB, against 1.1 s and 380 MB without loaded files.
+was built with. The queries take longer and hold the model in an RDF store too: RealGrid takes 7.2 s
+and 1,000 MB, against 1.1 s and 380 MB without loaded files.
 
 The queries need the `sparql-shapes` feature of `cimoxide-validation`, on in all programs and the
 wheel. A build without it warns and runs the hand-written rules.
@@ -161,10 +163,10 @@ second time.
 By default the two do not find the same: several queries cannot report what their description says, and the
 hand-written rules implement the description. `crates/cimvalidation/tests/sparql_shapes.rs` runs
 both on the rules' fixtures and the CGMES conformance sets and fails on any difference not
-listed with its reason. Of the 32 listed, 17 queries can never fire (misspelt or undefined
+listed with its reason. Of the 36 listed, 17 queries can never fire (misspelt or undefined
 names such as `SvVoltage.ToplogicalNode`, `STRENDS(str(?value), ".")` for a whole number,
 contradictory filters, grouping by the counted terminal, a `HAVING` on a count that is unbound
-there), 4 check less than they describe, 5 reach the topology only through ConnectivityNodes, and 6
+there), 4 check less than they describe, 5 reach the topology only through ConnectivityNodes, and 10
 read the rule differently (the focus, the solved state, per file).
 
 ## The built-in rules as written (`--strict`)
@@ -177,7 +179,8 @@ nothing, as their rules always run so.
 
 The test above holds strict to the queries too, without exceptions and with the number of findings, on
 the same models and fixtures. On models damaged in many places at once, a few rules still count
-differently from their query, or report another object; loaded files are exact there.
+differently from their query, or report another object; loaded files are exact there. So are they
+where two files give one object different values: the built-in rules see the later file's.
 
 ## CIMdesk quality checks (`--quality`)
 

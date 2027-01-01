@@ -59,7 +59,7 @@ and `cimoxide-py` include SPARQL behind the default `sparql` feature.
 How data becomes RDF: the CGMES schema table restores what the decoder strips — each class's
 and attribute's namespace (so `eu:` attributes stay out of `cim:`), a literal's XSD type
 (`Float` → `xsd:double`) and an enumeration's value namespace. Subjects normalise onto
-`urn:uuid:` (non-UUIDs onto `http://cimoxide/id/`). Every field becomes a quad, including
+`urn:uuid:` (non-UUIDs onto `http://cimoxide/id#`). Every field becomes a quad, including
 undeclared ones. Everything goes in the default graph; elements record no source file.
 
 **Cost.** The graph is held in addition to the elements. Merged RealGrid (117 MB RDF/XML,

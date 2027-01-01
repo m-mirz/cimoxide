@@ -36,7 +36,9 @@ fn family_of(type_name: &str) -> (&'static str, &str) {
 
 /// Base for identifiers that are neither absolute IRIs nor UUIDs. Nothing in the CGMES test
 /// configurations hits this, but `rdf:ID` is not required to be a UUID.
-pub const LOCAL_BASE: &str = "http://cimoxide/id/";
+/// A fragment, as an `rdf:ID` is of its document's IRI: ENTSO-E's queries tell CGMES's
+/// identifiers by their `#_`.
+pub const LOCAL_BASE: &str = "http://cimoxide/id#";
 
 /// Namespace used for predicates whose attribute id is absent from the schema — a
 /// third-party extension, or a CIM version skew between the data and the generated schema.
