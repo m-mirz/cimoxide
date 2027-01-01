@@ -14,7 +14,8 @@ rules run on it, which the warning `cimoxide:File.noHeader` or `cimoxide:File.un
   is written for literal matching.
 - `sh:datatype`, `sh:nodeKind` and `sh:closed` are checked against the text as written, so a
   malformed number or an undeclared property is reported.
-- A finding is reported once per element and rule.
+- A finding is reported once per element and rule (with [loaded files](#the-profiles-own-queries), as
+  often as SHACL gives it).
 - `IdentifiedObject.mRID-cardinality` does not ask for an mRID where a CGMES file only adds to an
   object (`rdf:about`). The SSH shape for `cim:Equipment` does, and as written would report 9,070
   objects on RealGrid, whose EQ file has the mRIDs.
@@ -68,7 +69,7 @@ compare per file with the `PERFILE` lines of `--rule-report`:
 | 457 Dynamics CrossProfile (×2) | `CSCDynamics.CSConverter-valueType` | `sh:in (cim:CSConverter)` — class is `CsConverter` |
 | 301 Operation Complex | `C:301:OP:AccumulatorValue.value:valueRange` | field removed in CGMES 3.0 |
 | 600-2 Operation Simple | `Measurement.Terminal-valueType` | empty `sh:in ()` |
-| 600-2 SV Simple | `SvStatus.ConductingEquipment-valueType` | `sh:in` lists only `CsConverter`/`VsConverter`; cimoxide runs it per SV file, where it is silent |
+| 600-2 SV Simple | `SvStatus.ConductingEquipment-valueType` | `sh:in` lists only `CsConverter`/`VsConverter`; the built-in rules run it per SV file, where it is silent |
 
 ## SHACL Rules by Profile
 
@@ -127,6 +128,19 @@ are left:
 
 A family without loaded files keeps its built-in shapes and hand-written rules. A query that fails is
 reported as `cimoxide:Sparql.failed`.
+
+The findings are then the results SHACL defines, as other engines report them, also where a rule is
+known to be wrong. What the built-in rules leave out or sum up is reported:
+
+- an mRID missing where a file only adds to an object;
+- a class that a profile's list lacks, looked up in all files: `SvStatus.ConductingEquipment-valueType`
+  fails for nearly every `SvStatus` ([defects](#upstream-shacl-ttl-defects));
+- a result for each value that fails, each shape and each row of a query, so a finding can occur twice;
+- the missing object, not the one that refers to it, as the object of a dangling reference. The
+  message names the other.
+
+One difference is left: a rule about the whole model is reported on `global`, or on the object its
+query names, not on the placeholder node it targets.
 
 There is no way to run the hand-written rules on loaded files: they are those of the profiles cimoxide
 was built with. The queries take longer and hold the model in an RDF store too: RealGrid takes 6.4 s

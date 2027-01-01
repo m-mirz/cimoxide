@@ -56,6 +56,8 @@ struct Ctx<'a> {
     set: &'a [CimDataset],
     source: Source,
     reverse: ReverseIndex<'a>,
+    /// [`crate::as_written`] for this source's family.
+    as_written: bool,
 }
 
 /// What a [`Path::Chain`] collected.
@@ -366,6 +368,36 @@ fn any_type(
     held.then_some(false)
 }
 
+/// Does this literal violate a constraint on single values?
+fn text_fails(v: &str, constraint: &Constraint) -> bool {
+    let chars = || v.chars().count() as u32;
+    match constraint {
+        Constraint::Datatype(xsd) => !datatype_ok(v, xsd),
+        Constraint::NodeKind(kind) => !matches!(kind, NodeKind::Literal),
+        Constraint::In(allowed) => !allowed.contains(&v.trim()),
+        Constraint::MaxLength(n) => chars() > *n,
+        Constraint::MinLength(n) => chars() < *n,
+        Constraint::Length(n) => chars() != *n,
+        Constraint::MinInclusive(b) => number(v).is_some_and(|x| x < *b),
+        Constraint::MaxInclusive(b) => number(v).is_some_and(|x| x > *b),
+        Constraint::MinExclusive(b) => number(v).is_some_and(|x| x <= *b),
+        Constraint::MaxExclusive(b) => number(v).is_some_and(|x| x >= *b),
+        _ => false,
+    }
+}
+
+/// Does this reference violate a constraint on single values? A literal constraint on a
+/// reference is a node-kind problem, which the shape's own `sh:nodeKind` check reports:
+/// flagging it twice would double-count one mistake. A reference decodes the same whether
+/// the XML wrote an IRI or a blank node, so only a literal is certainly not one.
+fn ref_fails(r: &str, constraint: &Constraint) -> bool {
+    match constraint {
+        Constraint::NodeKind(kind) => matches!(kind, NodeKind::Literal),
+        Constraint::In(allowed) => !allowed.contains(&r),
+        _ => false,
+    }
+}
+
 /// Does `values` violate `constraint`? Unknown values violate nothing.
 fn fails(ctx: &Ctx<'_>, el: &Fields, values: &Values<'_>, constraint: &Constraint) -> bool {
     if matches!(values, Values::Unknown) {
@@ -375,34 +407,24 @@ fn fails(ctx: &Ctx<'_>, el: &Fields, values: &Values<'_>, constraint: &Constrain
         Constraint::MinCount(n) => values.count().is_some_and(|c| c < *n),
         Constraint::MaxCount(n) => values.count().is_some_and(|c| c > *n),
 
-        // A literal constraint on a reference is a node-kind problem, which
-        // the shape's own sh:nodeKind check reports. Flagging it twice would
-        // double-count one mistake.
-        Constraint::Datatype(xsd) => values.any_text(|v| !datatype_ok(v, xsd)),
-
-        // An inverse or alternative path yields only a count, so there is no
-        // node to inspect.
-        Constraint::NodeKind(kind) => match kind {
-            NodeKind::Literal => values.is_refs() && values.count() != Some(0),
-            NodeKind::Iri => values.is_text() && values.count() != Some(0),
-            // A reference decodes the same whether the XML wrote an IRI or a
-            // blank node, so only a literal is certainly not one.
-            NodeKind::BlankNode => values.is_text() && values.count() != Some(0),
-        },
-
-        Constraint::In(allowed) => {
-            values.any_text(|v| !allowed.contains(&v.trim()))
-                || values.any_ref(|r| !allowed.contains(&r))
+        Constraint::Datatype(_)
+        | Constraint::NodeKind(_)
+        | Constraint::In(_)
+        | Constraint::MaxLength(_)
+        | Constraint::MinLength(_)
+        | Constraint::Length(_)
+        | Constraint::MinInclusive(_)
+        | Constraint::MaxInclusive(_)
+        | Constraint::MinExclusive(_)
+        | Constraint::MaxExclusive(_) => {
+            values.any_text(|v| text_fails(v, constraint))
+                || values.any_ref(|r| ref_fails(r, constraint))
         }
         Constraint::HasValue(want) => match values {
             v if v.is_text() => !v.any_text(|t| t.trim() == *want),
             v if v.is_refs() => !v.any_ref(|r| r == *want),
             _ => false,
         },
-
-        Constraint::MaxLength(n) => values.any_text(|v| v.chars().count() as u32 > *n),
-        Constraint::MinLength(n) => values.any_text(|v| (v.chars().count() as u32) < *n),
-        Constraint::Length(n) => values.any_text(|v| v.chars().count() as u32 != *n),
 
         // An element merged from files that typed it differently has several
         // types (`Element::types`). `sh:class` needs one of them to be an
@@ -430,16 +452,84 @@ fn fails(ctx: &Ctx<'_>, el: &Fields, values: &Values<'_>, constraint: &Constrain
             n < *min
         }
 
-        Constraint::MinInclusive(b) => values.any_text(|v| number(v).is_some_and(|x| x < *b)),
-        Constraint::MaxInclusive(b) => values.any_text(|v| number(v).is_some_and(|x| x > *b)),
-        Constraint::MinExclusive(b) => values.any_text(|v| number(v).is_some_and(|x| x <= *b)),
-        Constraint::MaxExclusive(b) => values.any_text(|v| number(v).is_some_and(|x| x >= *b)),
-
         // Every pairing of this property's values with the other's, as SHACL
         // defines it. Silent unless both sides are present.
         Constraint::LessThan(other) => pair(values, el, other, |a, b| a < b),
         Constraint::LessThanOrEquals(other) => pair(values, el, other, |a, b| a <= b),
     }
+}
+
+/// Every type of `mrid` in `ds` and the files validated with it, each once.
+fn types_in_set(ctx: &Ctx<'_>, mrid: &str) -> Vec<&'static str> {
+    let mut types: Vec<&'static str> = std::iter::once(ctx.ds)
+        .chain(ctx.set)
+        .filter_map(|d| d.entries.get(mrid))
+        .flat_map(|e| e.types().map(|t| t.qualified))
+        .collect();
+    types.sort_unstable();
+    types.dedup();
+    types
+}
+
+/// How many results `values` gives for `constraint`: 0 or 1, or with the rules
+/// [as written](crate::as_written) one for each value that fails, as SHACL defines it.
+fn results(ctx: &Ctx<'_>, el: &Fields, values: &Values<'_>, constraint: &Constraint) -> usize {
+    if !ctx.as_written || matches!(values, Values::Unknown) {
+        return usize::from(fails(ctx, el, values, constraint));
+    }
+    // The values of a path are a set.
+    let mut failing: Vec<String> = Vec::new();
+    match constraint {
+        Constraint::Class(allowed) => {
+            values.any_ref(|r| {
+                if !types_in_set(ctx, r).iter().any(|t| allowed.contains(t)) {
+                    failing.push(r.to_string());
+                }
+                false
+            });
+        }
+        Constraint::NotClass(forbidden) => {
+            values.any_ref(|r| {
+                if types_in_set(ctx, r).iter().any(|t| forbidden.contains(t)) {
+                    failing.push(r.to_string());
+                }
+                false
+            });
+        }
+        // On a path that ends in `rdf:type` the values are the types.
+        Constraint::RefClass(allowed) => {
+            values.any_ref(|r| {
+                let types = types_in_set(ctx, r).into_iter();
+                failing.extend(types.filter(|t| !allowed.contains(t)).map(String::from));
+                false
+            });
+        }
+        Constraint::MinCount(_)
+        | Constraint::MaxCount(_)
+        | Constraint::HasValue(_)
+        | Constraint::QualifiedIn { .. }
+        | Constraint::LessThan(_)
+        | Constraint::LessThanOrEquals(_) => {
+            return usize::from(fails(ctx, el, values, constraint));
+        }
+        _ => {
+            values.any_text(|v| {
+                if text_fails(v, constraint) {
+                    failing.push(v.to_string());
+                }
+                false
+            });
+            values.any_ref(|r| {
+                if ref_fails(r, constraint) {
+                    failing.push(r.to_string());
+                }
+                false
+            });
+        }
+    }
+    failing.sort_unstable();
+    failing.dedup();
+    failing.len()
 }
 
 /// `IdentifiedObject.mRID`'s field key.
@@ -452,7 +542,8 @@ const MRID: &str = "IdentifiedObject.mRID";
 /// SHACL nevertheless requires one on its `ssh:Equipment` shape, so every
 /// SSH file that writes `inService` under `cim:Equipment` — the ENTSO-E
 /// MicroGrid and Svedala among them — fails it once per piece of equipment.
-/// Only the minimum is skipped. NC objects are defined with `rdf:about`, so
+/// Only the minimum is skipped, and not with the rules [as written](crate::as_written).
+/// NC objects are defined with `rdf:about`, so
 /// this never applies to them.
 fn mrid_exempt(t: &Resolved<'_>, prop: &PropShape) -> bool {
     t.described && prop.path == Path::Forward(MRID)
@@ -472,7 +563,7 @@ fn check_prop<'a>(
         if no_min && matches!(c.constraint, Constraint::MinCount(_)) {
             continue;
         }
-        if fails(ctx, el, &values, &c.constraint) {
+        for _ in 0..results(ctx, el, &values, &c.constraint) {
             out.push(violation(mrid, class, &path_label(&prop.path), c));
         }
     }
@@ -749,7 +840,7 @@ fn run_shape<'a>(ctx: &Ctx<'a>, shape: &ShapeDef, t: &Resolved<'a>, out: &mut Ve
             t.class,
             t.mrid,
             prop,
-            mrid_exempt(t, prop),
+            !ctx.as_written && mrid_exempt(t, prop),
             out,
         );
     }
@@ -819,6 +910,10 @@ pub fn validate_shapes_in(
     if active.is_empty() {
         return Vec::new();
     }
+    let as_written = crate::as_written(match source {
+        Source::Nc => "nc",
+        Source::Cgmes => "cgmes",
+    });
 
     // Build the reverse index only if something asks an inverse question, and
     // only over the fields that are actually asked about.
@@ -873,6 +968,7 @@ pub fn validate_shapes_in(
         set,
         source,
         reverse,
+        as_written,
     };
 
     // Element-major: visit each target once and apply every shape that
@@ -977,6 +1073,11 @@ pub fn validate_shapes_in(
         for t in targets_of(ds, source, shape, &subjects, &mut by_class) {
             run_shape(&ctx, shape, &t, &mut out);
         }
+    }
+
+    // Where SHACL gives a result for each shape, so do the rules as written.
+    if as_written {
+        return out;
     }
 
     // One result per element and rule. A property shape that several node

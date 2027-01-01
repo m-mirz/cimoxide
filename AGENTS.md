@@ -113,6 +113,9 @@ else none, and a finding says so. To preserve:
 - A finding is reported once for each element and rule. `sh:Info` does not count for `cimox
   validate`'s exit code; tests that want a clean NC dataset filter it, as `ClassCount` is on every
   class.
+- **Loaded files mean the rules as written** (`as_written`): none of the exceptions above for the set,
+  the mRID and one finding for each element hold, so that the results are those of other SHACL engines.
+  cim-bench's expected reports for ReliCapGrid are the reference.
 - Resolve when the table is built, never for each element.
 - **Threads go through `par.rs`,** in runs joined in order, so that the output is that of one thread.
   Small fixtures do not split: compare `cimox`'s output on real data. On wasm32-unknown-unknown

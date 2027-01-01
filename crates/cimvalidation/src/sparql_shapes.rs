@@ -294,12 +294,6 @@ fn run_rules(
         let graph: Vec<&str> = file.map(|i| names[i].as_str()).into_iter().collect();
         run(&store, rule, &graph, file, per_file, &mut report);
     }
-
-    // One finding per rule and object, as the hand-written rules report.
-    let mut once = HashSet::new();
-    report
-        .violations
-        .retain(|(_, v)| once.insert((v.rule_id.clone(), v.object_id.clone())));
     report
 }
 
