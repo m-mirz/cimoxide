@@ -98,8 +98,6 @@ pub fn validate_crossprofile(dataset: &CimDataset, cfg: &Config) -> Vec<Violatio
     let mut violations = crate::par::par_groups(dataset, &groups);
     if cfg.strict {
         strict::rewrite(dataset, cfg, &mut violations);
-    }
-    if crate::as_written("cgmes", cfg) {
         common_solved_mas::at_missing_object(&mut violations);
     }
     violations
