@@ -74,6 +74,19 @@ def test_validate_common_flag():
     assert isinstance(result, list)
 
 
+def test_strict_reports_the_rules_as_written():
+    path = td("test_sparql_SV_SOLVED_003.xml")
+    rule = "svs456:SvVoltage.v-absoluteLimit"
+
+    def rules(**kwargs):
+        found = cimoxide.validate_files([path], profiles=["SV"], solved=True, **kwargs)
+        return {v.rule_id for v in found}
+
+    assert rule not in rules(strict=True)
+    if not os.environ.get("CIMOXIDE_PROFILES"):
+        assert rule in rules()
+
+
 PROFILES = os.path.join(os.path.dirname(__file__), "../../..")
 
 

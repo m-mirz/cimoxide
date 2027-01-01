@@ -282,12 +282,7 @@ pub fn validate_merged(ds: &CimDataset) -> Vec<Violation> {
     remedial_action_schedule(ds, &inv, &mut v);
     security_analysis_result(ds, &mut v);
     power_bid_schedule(ds, &mut v);
-    let mut dangling = Vec::new();
-    dangling_references(ds, &mut dangling);
-    if crate::as_written("nc") {
-        dangling = super::common_solved_mas::at_missing_object(dangling);
-    }
-    v.extend(dangling);
+    dangling_references(ds, &mut v);
     v
 }
 

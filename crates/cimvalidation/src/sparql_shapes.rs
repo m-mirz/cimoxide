@@ -521,11 +521,18 @@ fn path_expression(path: &[String], prefixes: &HashMap<String, String>) -> Resul
 }
 
 /// `body` with `pattern` joined in at the start of its outermost group, so the group's
-/// filters and `NOT EXISTS` see `?this` bound.
+/// filters and `NOT EXISTS` see `?this` bound, and of every subquery that selects `?this`,
+/// in which SHACL has it bound too: an aggregate over the focus node's values gives a row
+/// also where it has none.
 fn inject(body: &str, pattern: &str) -> Result<String, String> {
+    let mut out = String::with_capacity(body.len() + 2 * pattern.len());
     let mut in_string: Option<char> = None;
     let mut in_comment = false;
+    let mut injected = false;
+    // Where the SELECT whose group comes next begins, in `body`.
+    let mut select: Option<usize> = None;
     for (i, c) in body.char_indices() {
+        out.push(c);
         if in_comment {
             in_comment = c != '\n';
             continue;
@@ -536,18 +543,39 @@ fn inject(body: &str, pattern: &str) -> Result<String, String> {
             None => match c {
                 '"' | '\'' => in_string = Some(c),
                 '#' => in_comment = true,
+                's' | 'S' => {
+                    let word = |w: &str| {
+                        body.get(i..i + w.len())
+                            .is_some_and(|b| b.eq_ignore_ascii_case(w))
+                    };
+                    let starts =
+                        !body[..i].ends_with(|p: char| p.is_alphanumeric() || "?$_:".contains(p));
+                    if starts && word("select") {
+                        select = Some(i);
+                    }
+                }
                 '{' => {
-                    return Ok(format!(
-                        "{}{{ {{ {pattern} }} {}",
-                        &body[..i],
-                        &body[i + 1..]
-                    ));
+                    let of_this = select.take().is_some_and(|s| selects_this(&body[s..i]));
+                    if !injected || of_this {
+                        out.push_str(&format!(" {{ {pattern} }} "));
+                        injected = true;
+                    }
                 }
                 _ => {}
             },
         }
     }
-    Err("no group to bind $this in".into())
+    if injected {
+        Ok(out)
+    } else {
+        Err("no group to bind $this in".into())
+    }
+}
+
+/// Whether the text from a SELECT to its group names `?this`.
+fn selects_this(head: &str) -> bool {
+    head.match_indices("?this")
+        .any(|(i, v)| !head[i + v.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '_'))
 }
 
 /// [`SparqlRules`] from explicit directories, searched as `CIMOXIDE_PROFILES` is.
@@ -568,6 +596,14 @@ mod tests {
             out,
             "SELECT ?this WHERE { { { ?this a <urn:C> } }  ?this a ?t . FILTER NOT EXISTS { ?this ?p ?o } }"
         );
+    }
+
+    #[test]
+    fn this_is_bound_in_the_subqueries_that_select_it() {
+        let q = "SELECT ?this WHERE { ?this ?p ?o { SELECT ?this (MAX(?x) AS ?m) WHERE { ?x ?y ?z } GROUP BY ?this } { SELECT ?o WHERE { ?o ?y ?z } } }";
+        let out = inject(q, "P").unwrap();
+        assert_eq!(out.matches("{ P }").count(), 2);
+        assert!(out.contains("AS ?m) WHERE { { P }  ?x ?y ?z }"), "{out}");
     }
 
     #[test]
