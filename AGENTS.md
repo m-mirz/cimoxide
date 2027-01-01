@@ -113,7 +113,7 @@ else none, and a finding says so. To preserve:
 - A finding is reported once for each element and rule. `sh:Info` does not count for `cimox
   validate`'s exit code; tests that want a clean NC dataset filter it, as `ClassCount` is on every
   class.
-- **Loaded files mean the rules as written** (`as_written`): none of the exceptions above for the set,
+- **Loaded files and `Config::strict` mean the rules as written** (`as_written`): none of the exceptions above for the set,
   the mRID and one finding for each element hold, so that the results are those of other SHACL engines.
   cim-bench's expected reports for ReliCapGrid are the reference.
 - Resolve when the table is built, never for each element.
@@ -128,7 +128,8 @@ ENTSO-E's `sh:sparql` rules in Rust, read through `sparql::Fields`, whose key is
 `validate_files` does instead of these rules where the shapes came from files: then only a rule whose
 id the files declare without a query still counts, and our own (`is_ours`).
 `tests/sparql_shapes.rs` lists every difference with its reason (`KNOWN`): a change that moves one
-updates that table.
+updates that table. With `Config::strict` the rules in `strict.rs` stand in for those, and the test
+allows no difference, in number either: a query that differs from its rule needs an entry in both.
 
 - **An absent value is not a value.** Never default a missing number to 0; compare an `OPTIONAL` one
   only when given. A flag is `== Some(true)`.

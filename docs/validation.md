@@ -14,8 +14,8 @@ rules run on it, which the warning `cimoxide:File.noHeader` or `cimoxide:File.un
   is written for literal matching.
 - `sh:datatype`, `sh:nodeKind` and `sh:closed` are checked against the text as written, so a
   malformed number or an undeclared property is reported.
-- A finding is reported once per element and rule (with [loaded files](#the-profiles-own-queries), as
-  often as SHACL gives it).
+- A finding is reported once per element and rule (with [loaded files](#the-profiles-own-queries) or
+  [`--strict`](#the-built-in-rules-as-written---strict), as often as SHACL gives it).
 - `IdentifiedObject.mRID-cardinality` does not ask for an mRID where a CGMES file only adds to an
   object (`rdf:about`). The SSH shape for `cim:Equipment` does, and as written would report 9,070
   objects on RealGrid, whose EQ file has the mRIDs.
@@ -158,14 +158,26 @@ is joined with the shape's targets, matched literally, and `$PATH` replaced by i
 query runs once. On merged RealGrid the 105 that apply take 5.9 s; the store holds the model a
 second time.
 
-The two do not find the same: several queries cannot report what their description says, and the
+By default the two do not find the same: several queries cannot report what their description says, and the
 hand-written rules implement the description. `crates/cimvalidation/tests/sparql_shapes.rs` runs
 both on the rules' fixtures and the CGMES conformance sets and fails on any difference not
-listed with its reason. Of the 25 listed, 15 queries can never fire (misspelt or undefined
+listed with its reason. Of the 32 listed, 17 queries can never fire (misspelt or undefined
 names such as `SvVoltage.ToplogicalNode`, `STRENDS(str(?value), ".")` for a whole number,
-contradictory filters, grouping by the counted terminal), 1 checks less than it describes, 5
-reach the topology only through ConnectivityNodes, 3 read the rule differently (the focus, the
-solved state, per file), and 1 is a duplicate id the decoder merges.
+contradictory filters, grouping by the counted terminal, a `HAVING` on a count that is unbound
+there), 4 check less than they describe, 5 reach the topology only through ConnectivityNodes, and 6
+read the rule differently (the focus, the solved state, per file).
+
+## The built-in rules as written (`--strict`)
+
+`cimox validate --strict`, or `strict=True` in Python, reports what the built-in rules give as
+written, as loaded files do, without reading them: the results listed above, and the queries'
+findings where they differ from the hand-written rules, which `sparql/strict.rs` has. It is for
+comparing with other SHACL engines. RealGrid takes 1.4 s and 420 MB with it. Where files are loaded it changes
+nothing, as their rules always run so.
+
+The test above holds strict to the queries too, without exceptions and with the number of findings, on
+the same models and fixtures. On models damaged in many places at once, a few rules still count
+differently from their query, or report another object; loaded files are exact there.
 
 ## CIMdesk quality checks (`--quality`)
 

@@ -97,6 +97,41 @@ const KNOWN: &[(&str, bool, &str)] = &[
         false,
         "checks only measurements whose equipment has a terminal numbered 1",
     ),
+    (
+        "eq452:VsCapabilityCurve-VsCapabilityCurveCount",
+        false,
+        "its HAVING tests a count that only the SELECT names and so is not bound there",
+    ),
+    (
+        "equ:ACDCTerminal.sequenceNumber-numbering",
+        false,
+        "its HAVING tests a count that only the SELECT names and so is not bound there",
+    ),
+    (
+        "equ:LimitKind.patl-numberOfLimitType",
+        false,
+        "its HAVING tests a count that only the SELECT names and so is not bound there, so it does not see a second limit",
+    ),
+    (
+        "eq452:SynchronousMachine-reactiveLimits",
+        false,
+        "joins the curve's points also in its case of a machine without a curve",
+    ),
+    (
+        "svs456:SvPowerFlow.p-synchronousMachine",
+        false,
+        "reports the machine, and asks for the unit's limits also where a curve is given",
+    ),
+    (
+        "svs456:SvPowerFlow.q-synchronousMachine",
+        false,
+        "reports the machine; the hand-written rule its SvPowerFlow",
+    ),
+    (
+        "tpn600:Terminal-EXCH8TopologicalNode",
+        false,
+        "does not accept a TopologicalNode reached through the ConnectivityNode",
+    ),
     // Topology read through ConnectivityNodes only: bus-branch data has none.
     (
         "sm600:SvShuntCompensatorSections-SV__4",
@@ -145,8 +180,7 @@ const KNOWN: &[(&str, bool, &str)] = &[
     (
         "all600:All-GENC1",
         false,
-        "an id written twice is one element to the decoder and one node in the union, so \
-         the query cannot see the duplicate",
+        "its HAVING tests ?counts, which only the SELECT names and so is not bound there",
     ),
 ];
 
@@ -162,9 +196,12 @@ fn rules() -> SparqlRules {
         .expect("reading the profiles")
 }
 
-/// The findings, by rule: `(hand-written, SPARQL)` objects, each as `run|object`, so a
-/// finding of one run does not stand in for another's.
-type Findings = BTreeMap<String, (BTreeSet<String>, BTreeSet<String>)>;
+/// Objects found, each as `run|object`, so a finding of one run does not stand in for
+/// another's, and how often.
+type Objects = BTreeMap<String, usize>;
+
+/// The findings, by rule: hand-written and SPARQL.
+type Findings = BTreeMap<String, (Objects, Objects)>;
 
 fn compare(
     run: &str,
@@ -179,28 +216,42 @@ fn compare(
         .iter()
         .map(|r| r.constraint.rule_id.as_str())
         .collect();
+    let severities: BTreeMap<&str, &str> = (rules.rules.iter())
+        .map(|r| (&*r.constraint.rule_id, &*r.constraint.severity))
+        .collect();
+    for v in &hand {
+        if let Some(severity) = severities.get(v.rule_id.as_str()) {
+            assert_eq!(v.severity, *severity, "{}", v.rule_id);
+        }
+    }
     let report = sparql_shapes::validate_files(per_file, cfg, rules);
     assert!(report.failed.is_empty(), "{:?}", report.failed);
     for v in hand
         .into_iter()
         .filter(|v| ids.contains(v.rule_id.as_str()))
     {
-        into.entry(v.rule_id)
-            .or_default()
-            .0
-            .insert(format!("{run}|{}", v.object_id));
+        let hand = &mut into.entry(v.rule_id).or_default().0;
+        *hand.entry(format!("{run}|{}", v.object_id)).or_default() += 1;
     }
     for (_, v) in report.violations {
-        into.entry(v.rule_id)
-            .or_default()
-            .1
-            .insert(format!("{run}|{}", v.object_id));
+        let sparql = &mut into.entry(v.rule_id).or_default().1;
+        *sparql.entry(format!("{run}|{}", v.object_id)).or_default() += 1;
     }
+}
+
+/// A file without a header.
+fn cim(body: &str) -> CimDataset {
+    CimDataset::decode_str(&format!(
+        r##"<rdf:RDF xmlns:cim="http://iec.ch/TC57/CIM100#" xmlns:eu="http://iec.ch/TC57/CIM100-European#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">{body}</rdf:RDF>"##
+    ))
+    .unwrap()
 }
 
 /// The hand-written rules' fixtures, each a model of its own, unsolved and solved. A fixture
 /// without a header takes its profile from its name (`test_sparql_EQ_001` → `EQ`).
-fn fixtures(rules: &SparqlRules, into: &mut Findings) {
+/// `retyped` adds a file that types every object again as `cim:Equipment`, as SSH files do:
+/// some queries give a row for each type.
+fn fixtures(rules: &SparqlRules, strict: bool, retyped: bool, into: &mut Findings) {
     let mut paths: Vec<PathBuf> = std::fs::read_dir(root().join("testdata"))
         .unwrap()
         .filter_map(|e| e.ok().map(|e| e.path()))
@@ -213,10 +264,18 @@ fn fixtures(rules: &SparqlRules, into: &mut Findings) {
         let Ok(ds) = CimDataset::decode_file(&path) else {
             continue;
         };
-        let set = vec![ds];
+        let mut set = vec![ds];
+        if retyped {
+            let about: String = (set[0].entries.values())
+                .filter(|e| !e.type_name().starts_with("nc:") && e.type_name() != "FullModel")
+                .map(|e| format!(r##"<cim:Equipment rdf:about="#{}"/>"##, e.mrid()))
+                .collect();
+            set.push(cim(&about));
+        }
         for solved in [false, true] {
             let mut cfg =
                 cimvalidation::combined_config(&set, None, Some(solved), true, false, vec![]);
+            cfg.strict = strict;
             if cfg.profiles.is_empty() {
                 let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
                 cfg.profiles = stem
@@ -226,15 +285,21 @@ fn fixtures(rules: &SparqlRules, into: &mut Findings) {
                     .into_iter()
                     .collect();
             }
-            let mut hand = Vec::new();
-            for profile in &cfg.profiles {
-                hand.extend(cimvalidation::validate_profile_local(
-                    &set[0], profile, &cfg,
-                ));
-            }
-            hand.extend(cimvalidation::validate_crossprofile(&set[0], &cfg));
+            let hand = if retyped {
+                cfg.undeclared_profiles = cfg.profiles.clone();
+                cimvalidation::validate_files(set.clone(), &cfg)
+            } else {
+                let mut hand = Vec::new();
+                for profile in &cfg.profiles {
+                    hand.extend(cimvalidation::validate_profile_local(
+                        &set[0], profile, &cfg,
+                    ));
+                }
+                hand.extend(cimvalidation::validate_crossprofile(&set[0], &cfg));
+                hand
+            };
             let run = format!(
-                "{} solved={solved}",
+                "{} solved={solved} retyped={retyped}",
                 path.file_name().unwrap().to_string_lossy()
             );
             compare(&run, &set, &cfg, rules, hand, into);
@@ -243,7 +308,7 @@ fn fixtures(rules: &SparqlRules, into: &mut Findings) {
 }
 
 /// A conformance set, every file of its directory, with the configuration its headers give.
-fn conformance(set: &str, rules: &SparqlRules, into: &mut Findings) {
+fn conformance(set: &str, rules: &SparqlRules, strict: bool, into: &mut Findings) {
     let dir = root()
         .join("testdata/CGMES-Test-Configurations/v3.0")
         .join(set);
@@ -257,7 +322,8 @@ fn conformance(set: &str, rules: &SparqlRules, into: &mut Findings) {
         .iter()
         .map(|p| CimDataset::decode_file(p).unwrap())
         .collect();
-    let cfg = cimvalidation::combined_config(&per_file, None, None, true, false, vec![]);
+    let mut cfg = cimvalidation::combined_config(&per_file, None, None, true, false, vec![]);
+    cfg.strict = strict;
     let hand = cimvalidation::validate_files(per_file.clone(), &cfg);
     compare(set, &per_file, &cfg, rules, hand, into);
 }
@@ -266,7 +332,7 @@ fn conformance(set: &str, rules: &SparqlRules, into: &mut Findings) {
 fn differing(findings: &Findings) -> BTreeSet<&str> {
     findings
         .iter()
-        .filter(|(_, (hand, sparql))| hand != sparql)
+        .filter(|(_, (hand, sparql))| !hand.keys().eq(sparql.keys()))
         .map(|(rule, _)| rule.as_str())
         .collect()
 }
@@ -281,8 +347,15 @@ fn check(findings: &Findings, large: bool) {
             let (hand, sparql) = &findings[*r];
             format!(
                 "{r}: hand-written only {:?}, SPARQL only {:?}",
-                hand.difference(sparql).take(3).collect::<Vec<_>>(),
-                sparql.difference(hand).take(3).collect::<Vec<_>>()
+                hand.keys()
+                    .filter(|o| !sparql.contains_key(*o))
+                    .take(3)
+                    .collect::<Vec<_>>(),
+                sparql
+                    .keys()
+                    .filter(|o| !hand.contains_key(*o))
+                    .take(3)
+                    .collect::<Vec<_>>()
             )
         })
         .collect();
@@ -302,6 +375,20 @@ fn check(findings: &Findings, large: bool) {
     );
 }
 
+/// The conformance sets that are small enough for every run.
+const SETS: [&str; 10] = [
+    "MicroGrid/MicroGid-BaseCase/MicroGrid-BaseCase-Merged",
+    "MicroGrid/MicroGrid-Type1/MicroGrid-Type1-Merged",
+    "MicroGrid/MicroGrid-Type2/MicroGrid-Type2-Merged",
+    "MiniGrid/MiniGrid-Merged",
+    "SmallGrid/SmallGrid-Merged",
+    "Svedala/Svedala-Merged",
+    "PST/PST_PhaseTapChangerLinear_Type1",
+    "PST/PST_PhaseTapChangerLinear_Type2",
+    "PST/PST_PhaseTapChangerTable_Type3",
+    "PowerFlow/PowerFlow",
+];
+
 /// Every constraint in ENTSO-E's files is read and prepared.
 #[test]
 fn every_constraint_is_prepared() {
@@ -314,25 +401,138 @@ fn every_constraint_is_prepared() {
 fn the_queries_and_the_hand_written_rules_agree_but_where_known() {
     let rules = rules();
     let mut findings = Findings::new();
-    fixtures(&rules, &mut findings);
-    for set in [
-        "MicroGrid/MicroGid-BaseCase/MicroGrid-BaseCase-Merged",
-        "MicroGrid/MicroGrid-Type1/MicroGrid-Type1-Merged",
-        "MicroGrid/MicroGrid-Type2/MicroGrid-Type2-Merged",
-        "MiniGrid/MiniGrid-Merged",
-        "SmallGrid/SmallGrid-Merged",
-        "Svedala/Svedala-Merged",
-        "PST/PST_PhaseTapChangerLinear_Type1",
-        "PST/PST_PhaseTapChangerLinear_Type2",
-        "PST/PST_PhaseTapChangerTable_Type3",
-        "PowerFlow/PowerFlow",
-    ] {
-        conformance(set, &rules, &mut findings);
+    fixtures(&rules, false, false, &mut findings);
+    for set in SETS {
+        conformance(set, &rules, false, &mut findings);
     }
+    node_breaker(&rules, false, &mut findings);
     // Most rules find nothing in this corpus; those that do, agree.
     let agree = findings.len() - differing(&findings).len();
-    assert!(agree >= 50, "only {agree} rules agree");
+    assert!(agree >= 45, "only {agree} rules agree");
     check(&findings, false);
+}
+
+/// With [`cimvalidation::Config::strict`] they agree on everything, also how often.
+fn strict_agrees(findings: &Findings) {
+    let differ: Vec<String> = findings
+        .iter()
+        .filter(|(_, (hand, sparql))| hand != sparql)
+        .map(|(rule, (hand, sparql))| {
+            let of = |a: &Objects, b: &Objects| -> Vec<String> {
+                a.iter()
+                    .filter(|(o, n)| b.get(*o) != Some(n))
+                    .take(3)
+                    .map(|(o, n)| format!("{o} ×{n}"))
+                    .collect()
+            };
+            format!(
+                "{rule}: hand-written {:?}, SPARQL {:?}",
+                of(hand, sparql),
+                of(sparql, hand)
+            )
+        })
+        .collect();
+    assert!(differ.is_empty(), "{}", differ.join("\n"));
+}
+
+/// A model with ConnectivityNodes, by which some queries alone reach the topology. Its
+/// second file adds to objects, which gives them a second type.
+const NODE_BREAKER: [&str; 2] = [
+    r##"<cim:ConnectivityNode rdf:ID="_c1"><cim:ConnectivityNode.TopologicalNode rdf:resource="#_n1"/></cim:ConnectivityNode>
+    <cim:ConnectivityNode rdf:ID="_c2"><cim:ConnectivityNode.TopologicalNode rdf:resource="#_n1"/></cim:ConnectivityNode>
+    <cim:ConnectivityNode rdf:ID="_c3"><cim:ConnectivityNode.TopologicalNode rdf:resource="#_n3"/></cim:ConnectivityNode>
+    <cim:TopologicalNode rdf:ID="_n1"/><cim:TopologicalNode rdf:ID="_n3"/>
+    <cim:TopologicalIsland rdf:ID="_i1"><cim:TopologicalIsland.TopologicalNodes rdf:resource="#_n1"/><cim:TopologicalIsland.AngleRefTopologicalNode rdf:resource="#_n1"/></cim:TopologicalIsland>
+    <cim:TopologicalIsland rdf:ID="_i3"><cim:TopologicalIsland.TopologicalNodes rdf:resource="#_n3"/></cim:TopologicalIsland>
+    <cim:Breaker rdf:ID="_b"><cim:Switch.retained>true</cim:Switch.retained></cim:Breaker>
+    <cim:Terminal rdf:ID="_b1"><cim:Terminal.ConductingEquipment rdf:resource="#_b"/><cim:Terminal.ConnectivityNode rdf:resource="#_c1"/><cim:ACDCTerminal.sequenceNumber>1</cim:ACDCTerminal.sequenceNumber></cim:Terminal>
+    <cim:Terminal rdf:ID="_b2"><cim:Terminal.ConductingEquipment rdf:resource="#_b"/><cim:Terminal.ConnectivityNode rdf:resource="#_c2"/><cim:ACDCTerminal.sequenceNumber>2</cim:ACDCTerminal.sequenceNumber></cim:Terminal>
+    <cim:LinearShuntCompensator rdf:ID="_s"/>
+    <cim:Terminal rdf:ID="_s1"><cim:Terminal.ConductingEquipment rdf:resource="#_s"/><cim:Terminal.ConnectivityNode rdf:resource="#_c1"/></cim:Terminal>
+    <cim:Terminal rdf:ID="_s2"><cim:Terminal.ConductingEquipment rdf:resource="#_s"/><cim:Terminal.ConnectivityNode rdf:resource="#_c2"/></cim:Terminal>
+    <cim:SynchronousMachine rdf:ID="_m"><cim:RotatingMachine.GeneratingUnit rdf:resource="#_u"/><cim:SynchronousMachine.minQ>-10</cim:SynchronousMachine.minQ><cim:SynchronousMachine.maxQ>10</cim:SynchronousMachine.maxQ><cim:SynchronousMachine.referencePriority>1</cim:SynchronousMachine.referencePriority><cim:RegulatingCondEq.RegulatingControl rdf:resource="#_r"/></cim:SynchronousMachine>
+    <cim:ThermalGeneratingUnit rdf:ID="_u"><cim:GeneratingUnit.minOperatingP>130</cim:GeneratingUnit.minOperatingP><cim:GeneratingUnit.maxOperatingP>250</cim:GeneratingUnit.maxOperatingP></cim:ThermalGeneratingUnit>
+    <cim:Terminal rdf:ID="_m1"><cim:Terminal.ConductingEquipment rdf:resource="#_m"/><cim:Terminal.ConnectivityNode rdf:resource="#_c3"/></cim:Terminal>
+    <cim:SynchronousMachine rdf:ID="_k"><cim:RotatingMachine.ratedS>4</cim:RotatingMachine.ratedS><cim:RotatingMachine.GeneratingUnit rdf:resource="#_u"/><cim:SynchronousMachine.InitialReactiveCapabilityCurve rdf:resource="#_q"/></cim:SynchronousMachine>
+    <cim:ReactiveCapabilityCurve rdf:ID="_q"/>
+    <cim:CurveData rdf:ID="_q1"><cim:CurveData.Curve rdf:resource="#_q"/><cim:CurveData.xvalue>0</cim:CurveData.xvalue><cim:CurveData.y1value>-5</cim:CurveData.y1value><cim:CurveData.y2value>5</cim:CurveData.y2value></cim:CurveData>
+    <cim:CurveData rdf:ID="_q2"><cim:CurveData.Curve rdf:resource="#_q"/><cim:CurveData.xvalue>10</cim:CurveData.xvalue><cim:CurveData.y1value>-5</cim:CurveData.y1value><cim:CurveData.y2value>5</cim:CurveData.y2value></cim:CurveData>
+    <cim:Terminal rdf:ID="_k1"><cim:Terminal.ConductingEquipment rdf:resource="#_k"/><cim:Terminal.ConnectivityNode rdf:resource="#_c1"/></cim:Terminal>
+    <cim:SynchronousMachine rdf:ID="_l"/><cim:Junction rdf:ID="_j"/><cim:VsCapabilityCurve rdf:ID="_v"/>
+    <cim:CurveData rdf:ID="_v1"><cim:CurveData.Curve rdf:resource="#_v"/></cim:CurveData>
+    <cim:Terminal rdf:ID="_j1"><cim:Terminal.ConductingEquipment rdf:resource="#_j"/><cim:ACDCTerminal.sequenceNumber>2</cim:ACDCTerminal.sequenceNumber></cim:Terminal>
+    <cim:OperationalLimitType rdf:ID="_p"><cim:OperationalLimitType.isInfiniteDuration>true</cim:OperationalLimitType.isInfiniteDuration><eu:OperationalLimitType.kind rdf:resource="http://iec.ch/TC57/CIM100-European#LimitKind.patl"/></cim:OperationalLimitType>
+    <cim:OperationalLimitSet rdf:ID="_ls"/>
+    <cim:CurrentLimit rdf:ID="_p1"><cim:OperationalLimit.OperationalLimitType rdf:resource="#_p"/><cim:OperationalLimit.OperationalLimitSet rdf:resource="#_ls"/></cim:CurrentLimit>
+    <cim:CurrentLimit rdf:ID="_p2"><cim:OperationalLimit.OperationalLimitType rdf:resource="#_p"/><cim:OperationalLimit.OperationalLimitSet rdf:resource="#_ls"/></cim:CurrentLimit>
+    <cim:RegulatingControl rdf:ID="_r"><cim:RegulatingControl.enabled>true</cim:RegulatingControl.enabled><cim:RegulatingControl.Terminal rdf:resource="#_b1"/></cim:RegulatingControl>"##,
+    r##"<cim:Equipment rdf:about="#_s"/><cim:Equipment rdf:about="#_m"/>
+    <cim:SvStatus rdf:ID="_ss"><cim:SvStatus.ConductingEquipment rdf:resource="#_s"/><cim:SvStatus.inService>true</cim:SvStatus.inService></cim:SvStatus>
+    <cim:SvStatus rdf:ID="_sm"><cim:SvStatus.ConductingEquipment rdf:resource="#_m"/><cim:SvStatus.inService>true</cim:SvStatus.inService></cim:SvStatus>
+    <cim:SvPowerFlow rdf:ID="_fm"><cim:SvPowerFlow.Terminal rdf:resource="#_m1"/><cim:SvPowerFlow.p>-125</cim:SvPowerFlow.p><cim:SvPowerFlow.q>20</cim:SvPowerFlow.q></cim:SvPowerFlow>
+    <cim:SvPowerFlow rdf:ID="_fk"><cim:SvPowerFlow.Terminal rdf:resource="#_k1"/><cim:SvPowerFlow.p>-50</cim:SvPowerFlow.p><cim:SvPowerFlow.q>20</cim:SvPowerFlow.q></cim:SvPowerFlow>"##,
+];
+
+fn node_breaker(rules: &SparqlRules, strict: bool, into: &mut Findings) {
+    let set: Vec<CimDataset> = (NODE_BREAKER.iter()).map(|body| cim(body)).collect();
+    for solved in [false, true] {
+        let profiles = ["EQ", "SSH", "TP", "SV", "OP"].map(String::from).to_vec();
+        let mut cfg =
+            cimvalidation::combined_config(&set, Some(profiles), Some(solved), true, false, vec![]);
+        cfg.strict = strict;
+        let hand = cimvalidation::validate_files(set.clone(), &cfg);
+        compare(
+            &format!("node-breaker solved={solved}"),
+            &set,
+            &cfg,
+            rules,
+            hand,
+            into,
+        );
+    }
+}
+
+#[test]
+fn strict_rules_find_what_the_queries_do() {
+    let rules = rules();
+    let mut findings = Findings::new();
+    fixtures(&rules, true, false, &mut findings);
+    fixtures(&rules, true, true, &mut findings);
+    for set in SETS {
+        conformance(set, &rules, true, &mut findings);
+    }
+    node_breaker(&rules, true, &mut findings);
+    // Rules that read the model in a way of their own do report here.
+    for rule in [
+        "eq452:CurveData-equationY1",
+        "eq452:CurveData-equationY2",
+        "eq452:CurveData.xvalue-value",
+        "eq600:Substation-count",
+        "opn452:Measurement.Terminal-requiredCases",
+        "sm456:Model-angleReference",
+        "sm6002:RegulatingControl-point",
+        "sm6002:RegulatingControl-samePoint",
+        "sm600:SvShuntCompensatorSections-SV__4",
+        "sm600:SvStatus-SV__4",
+        "svs456:SvPowerFlow-instance",
+        "svs456:SvPowerFlow.p-synchronousMachine",
+        "svs456:SvPowerFlow.q-synchronousMachine",
+        "tpn456:Switch-sameTopologicalNode",
+    ] {
+        assert!(findings.contains_key(rule), "{rule} finds nothing");
+    }
+    strict_agrees(&findings);
+}
+
+#[test]
+#[ignore]
+fn strict_rules_find_what_the_queries_do_on_large_models() {
+    let rules = rules();
+    let mut findings = Findings::new();
+    for set in ["RealGrid/RealGrid-Merged", "FullGrid/FullGrid-Merged"] {
+        conformance(set, &rules, true, &mut findings);
+    }
+    strict_agrees(&findings);
 }
 
 /// RealGrid and FullGrid. Ignored for their size: run with `--release -- --ignored`.
@@ -342,7 +542,7 @@ fn the_large_models_agree_but_where_known() {
     let rules = rules();
     let mut findings = Findings::new();
     for set in ["RealGrid/RealGrid-Merged", "FullGrid/FullGrid-Merged"] {
-        conformance(set, &rules, &mut findings);
+        conformance(set, &rules, false, &mut findings);
     }
     // The differences of the default set show up here too; only those marked large have
     // to.

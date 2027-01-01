@@ -31,6 +31,10 @@ pub struct Config {
     /// No file declares a known profile, and the user named no profile: `profiles` is empty
     /// because none is known, not because all are meant.
     pub nothing_declared: bool,
+    /// Report what ENTSO-E's rules give as written, also where one is known to be wrong, in
+    /// place of our corrections: the findings loaded profile files give, without loading
+    /// them. Rules loaded from files always run so ([`validate_files`]).
+    pub strict: bool,
 }
 
 impl Config {
@@ -117,7 +121,11 @@ pub fn validate_nc_profile_in(
 /// dataset. [`validate_crossprofile`] runs this when an NC profile is in play.
 pub fn validate_nc_merged(dataset: &cimmodel::CimDataset, cfg: &Config) -> Vec<Violation> {
     let mut v = bag::validate_profile(dataset, MERGED_PROFILE, nc_shapes(), cfg);
-    v.extend(in_force("nc", sparql::nc::validate_merged(dataset)));
+    let mut ours = sparql::nc::validate_merged(dataset);
+    if as_written("nc", cfg) {
+        sparql::common_solved_mas::at_missing_object(&mut ours);
+    }
+    v.extend(in_force("nc", ours));
     v
 }
 
@@ -162,23 +170,34 @@ fn cgmes_tagged(tag: &str) -> &'static [&'static shapes::ShapeDef] {
     idx.get(tag).map_or(&[], Vec::as_slice)
 }
 
-fn run_cgmes(dataset: &cimmodel::CimDataset, active: &[&shapes::ShapeDef]) -> Vec<Violation> {
-    bag::validate_shapes(dataset, bag::Source::Cgmes, active)
+fn run_cgmes(
+    dataset: &cimmodel::CimDataset,
+    active: &[&shapes::ShapeDef],
+    cfg: &Config,
+) -> Vec<Violation> {
+    run_cgmes_in(dataset, &[], active, cfg)
 }
 
 fn run_cgmes_in(
     dataset: &cimmodel::CimDataset,
     set: &[cimmodel::CimDataset],
     active: &[&shapes::ShapeDef],
+    cfg: &Config,
 ) -> Vec<Violation> {
-    bag::validate_shapes_in(dataset, set, bag::Source::Cgmes, active)
+    bag::validate_shapes_in(
+        dataset,
+        set,
+        bag::Source::Cgmes,
+        active,
+        as_written("cgmes", cfg),
+    )
 }
 
 // ── public two-phase API ───────────────────────────────────────────────────
 
 /// Phase 1 — header: validate FullModel/DifferenceModel rules for a single file's dataset.
-pub fn validate_header(dataset: &cimmodel::CimDataset, _cfg: &Config) -> Vec<Violation> {
-    run_cgmes(dataset, cgmes_tagged("HDR"))
+pub fn validate_header(dataset: &cimmodel::CimDataset, cfg: &Config) -> Vec<Violation> {
+    run_cgmes(dataset, cgmes_tagged("HDR"), cfg)
 }
 
 /// The SHACL half of [`validate_profile_local`] for one CGMES profile: its
@@ -187,9 +206,9 @@ pub fn validate_header(dataset: &cimmodel::CimDataset, _cfg: &Config) -> Vec<Vio
 pub fn validate_profile_shacl(
     dataset: &cimmodel::CimDataset,
     profile: &str,
-    _cfg: &Config,
+    cfg: &Config,
 ) -> Vec<Violation> {
-    run_cgmes(dataset, cgmes_tagged(profile))
+    run_cgmes(dataset, cgmes_tagged(profile), cfg)
 }
 
 /// The SHACL half of [`validate_crossprofile`]: every enabled profile's
@@ -211,7 +230,7 @@ pub fn validate_crossprofile_shacl(dataset: &cimmodel::CimDataset, cfg: &Config)
     if cfg.common {
         active.extend_from_slice(cgmes_tagged("COMMON"));
     }
-    run_cgmes(dataset, &active)
+    run_cgmes(dataset, &active, cfg)
 }
 
 /// The CGMES profile index in force: `md:Model.profile` IRI → short code, and
@@ -282,7 +301,7 @@ pub fn validate_profile_local_in(
         return validate_nc_profile_in(dataset, set, profile, cfg);
     }
 
-    let mut v = run_cgmes_in(dataset, set, cgmes_tagged(profile));
+    let mut v = run_cgmes_in(dataset, set, cgmes_tagged(profile), cfg);
     v.extend(in_force(
         "cgmes",
         sparql::validate_profile_local(dataset, profile, cfg),
@@ -299,11 +318,14 @@ fn names_nc(profiles: &[String]) -> bool {
         .any(|p| !cgmes.contains(&p.as_str()) && nc_profile_index().1.contains(&p.as_str()))
 }
 
-/// Whether a family's rules run as their files state them, which they do where its shapes
-/// were loaded from files: the findings are then the results SHACL defines, also where a
-/// rule is known to be wrong. The built-in tables leave out an mRID that only EQ has to
+/// Whether a family's rules run as their files state them, which they do with
+/// [`Config::strict`] and where its shapes were loaded from files: the findings are then the
+/// results SHACL defines, also where a rule is known to be wrong. The built-in tables leave out an mRID that only EQ has to
 /// write and types a file cannot know, and report a rule once for each element.
-pub(crate) fn as_written(family: &'static str) -> bool {
+pub(crate) fn as_written(family: &'static str, cfg: &Config) -> bool {
+    if cfg.strict {
+        return true;
+    }
     #[cfg(feature = "dynamic-shapes")]
     return shape_source::constraint_files(family).is_some();
     #[cfg(not(feature = "dynamic-shapes"))]

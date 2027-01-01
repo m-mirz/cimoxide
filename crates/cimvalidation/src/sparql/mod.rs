@@ -17,6 +17,7 @@ pub mod ssh;
 pub mod ssh_not_solved_mas;
 pub mod state_variables;
 pub mod state_variables_solved_mas;
+pub(crate) mod strict;
 pub mod topology_not_solved_mas;
 
 use crate::{Config, Violation, phases};
@@ -67,6 +68,9 @@ pub fn validate_profile_local(dataset: &CimDataset, profile: &str, cfg: &Config)
         }
         _ => {}
     }
+    if cfg.strict {
+        strict::drop_ours(dataset, cfg, &mut violations);
+    }
 
     violations
 }
@@ -91,7 +95,14 @@ pub fn validate_crossprofile(dataset: &CimDataset, cfg: &Config) -> Vec<Violatio
     groups.push(prof10::validate);
     groups.extend(across_groups(cfg));
     groups.extend(mas_groups(cfg));
-    crate::par::par_groups(dataset, &groups)
+    let mut violations = crate::par::par_groups(dataset, &groups);
+    if cfg.strict {
+        strict::rewrite(dataset, cfg, &mut violations);
+    }
+    if crate::as_written("cgmes", cfg) {
+        common_solved_mas::at_missing_object(&mut violations);
+    }
+    violations
 }
 
 /// The rules of a profile's own constraint files that read another profile's

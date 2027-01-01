@@ -230,6 +230,7 @@ def validate_files(
     common: bool = False,
     quality: bool = False,
     silence: list[str] | None = None,
+    strict: bool = False,
 ) -> list[Violation]:
     """Validate a set of CGMES profile files using two-phase validation.
 
@@ -257,5 +258,8 @@ def validate_files(
         Enable CIMdesk modeling quality checks (default ``False``).
     silence:
         Rule IDs to suppress, e.g. ``["Rule-EQ-1"]``.
+    strict:
+        Report what ENTSO-E's rules give as written, known mistakes included
+        (default ``False``). Rules loaded from files always run so.
     """
     ...
