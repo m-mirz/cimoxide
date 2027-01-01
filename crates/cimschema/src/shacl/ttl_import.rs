@@ -26,16 +26,14 @@ pub fn import_ttl_file(path: &Path) -> Result<FileResults, Box<dyn std::error::E
     let (graph, prefixes) = parse_turtle(&src)?;
     let shapes = extract_shapes(&graph);
     let sparql = extract_sparql(&graph, &prefixes);
-    let declared = (graph.keys())
-        .filter(|id| !is_deactivated(&graph, id))
-        .cloned()
-        .collect();
+    let (as_query, not_as_query) = super::as_query::extract(&graph, &prefixes);
     Ok(FileResults {
         file_name,
         shapes,
         prefixes,
         sparql,
-        declared,
+        as_query,
+        not_as_query,
     })
 }
 
@@ -55,7 +53,7 @@ pub enum RdfVal {
 }
 
 impl RdfVal {
-    fn as_iri(&self) -> Option<&str> {
+    pub(super) fn as_iri(&self) -> Option<&str> {
         if let RdfVal::Iri(s) = self {
             Some(s)
         } else {
@@ -69,21 +67,21 @@ impl RdfVal {
             None
         }
     }
-    fn as_int(&self) -> Option<i64> {
+    pub(super) fn as_int(&self) -> Option<i64> {
         if let RdfVal::Int(n) = self {
             Some(*n)
         } else {
             None
         }
     }
-    fn as_float(&self) -> Option<f64> {
+    pub(super) fn as_float(&self) -> Option<f64> {
         match self {
             RdfVal::Float(f) => Some(*f),
             RdfVal::Int(n) => Some(*n as f64),
             _ => None,
         }
     }
-    fn as_list(&self) -> Option<&Vec<RdfVal>> {
+    pub(super) fn as_list(&self) -> Option<&Vec<RdfVal>> {
         if let RdfVal::List(v) = self {
             Some(v)
         } else {
@@ -93,14 +91,14 @@ impl RdfVal {
 }
 
 // A subject graph: simplified-IRI subject → [(simplified-IRI predicate, value)]
-type Graph = HashMap<String, Vec<(String, RdfVal)>>;
+pub(super) type Graph = HashMap<String, Vec<(String, RdfVal)>>;
 
 // Return first value for a predicate on a subject, if any.
 fn get_one<'g>(g: &'g Graph, subj: &str, pred: &str) -> Option<&'g RdfVal> {
     g.get(subj)?.iter().find(|(p, _)| p == pred).map(|(_, v)| v)
 }
 
-fn get_all<'g>(g: &'g Graph, subj: &str, pred: &str) -> Vec<&'g RdfVal> {
+pub(super) fn get_all<'g>(g: &'g Graph, subj: &str, pred: &str) -> Vec<&'g RdfVal> {
     g.get(subj)
         .map(|pairs| {
             pairs
@@ -994,7 +992,7 @@ fn extract_sparql(g: &Graph, file_prefixes: &HashMap<String, String>) -> Vec<Spa
 }
 
 /// A shape's own targets, a SPARQL target's query included.
-fn sparql_targets(
+pub(super) fn sparql_targets(
     g: &Graph,
     id: &str,
     file_prefixes: &HashMap<String, String>,
@@ -1112,7 +1110,7 @@ fn closed_properties(g: &Graph, id: &str) -> Option<Vec<String>> {
 ///
 /// Honoured for both node and property shapes: in NCP it appears on property
 /// shapes that would otherwise contribute a live `sh:in` check.
-fn is_deactivated(g: &Graph, id: &str) -> bool {
+pub(super) fn is_deactivated(g: &Graph, id: &str) -> bool {
     matches!(get_one(g, id, "sh:deactivated"), Some(RdfVal::Bool(true)))
 }
 
@@ -1809,7 +1807,7 @@ fn build_property_shape(g: &Graph, id: &str) -> Option<ShapeInfo> {
 /// `starts_with('^')`, the bag interpreter on `starts_with('|')`. A mismatch
 /// silently degrades every affected constraint into an "attribute not found in
 /// hierarchy" skip rather than failing loudly (this happened once already).
-fn extract_path(g: &Graph, id: &str) -> Vec<String> {
+pub(super) fn extract_path(g: &Graph, id: &str) -> Vec<String> {
     let val = match get_one(g, id, "sh:path") {
         Some(v) => v,
         None => return Vec::new(),
@@ -1876,7 +1874,7 @@ fn alternative_path(g: &Graph, bnode_id: &str) -> Option<String> {
 }
 
 /// Collect all IRI values for a predicate, including from List objects.
-fn collect_iri_list(g: &Graph, subj: &str, pred: &str) -> Vec<String> {
+pub(super) fn collect_iri_list(g: &Graph, subj: &str, pred: &str) -> Vec<String> {
     let mut result = Vec::new();
     for val in get_all(g, subj, pred) {
         match val {
@@ -1922,7 +1920,7 @@ fn nested_shape_ids(g: &Graph, id: &str) -> Vec<String> {
     result
 }
 
-fn get_str(g: &Graph, subj: &str, pred: &str) -> Option<String> {
+pub(super) fn get_str(g: &Graph, subj: &str, pred: &str) -> Option<String> {
     get_one(g, subj, pred).and_then(|v| {
         v.as_str()
             .map(str::to_string)

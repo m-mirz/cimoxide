@@ -161,6 +161,26 @@ const KNOWN: &[(&str, bool, &str)] = &[
     ),
     // The same check, read differently.
     (
+        "com:All-DanglingReferences",
+        false,
+        "reports the missing object; the hand-written rule each NC element that refers to it",
+    ),
+    (
+        "sm600:All-DanglingReferences",
+        false,
+        "reports the missing object; the hand-written rule each CGMES element that refers to it",
+    ),
+    (
+        "eq600:GeographicalRegion-EQ__4",
+        false,
+        "counts the regions of the whole model; the hand-written rule those of each EQ file",
+    ),
+    (
+        "sv456:TopologicalIsland-instance",
+        false,
+        "counts the islands of the whole model; the hand-written rule those of each SV file",
+    ),
+    (
         "sm6002:RegulatingControl-samePoint",
         false,
         "reports the TopologicalNode; the hand-written rule each control on it, the \
@@ -393,7 +413,8 @@ const SETS: [&str; 10] = [
 #[test]
 fn every_constraint_is_prepared() {
     let rules = rules();
-    assert_eq!(rules.rules.len(), 220);
+    // 220 `sh:sparql` constraints, and 21 that are written as queries.
+    assert_eq!(rules.rules.len(), 241);
     assert!(rules.skipped.is_empty(), "{:?}", rules.skipped);
 }
 
