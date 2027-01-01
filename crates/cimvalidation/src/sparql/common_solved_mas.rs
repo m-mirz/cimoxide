@@ -252,18 +252,14 @@ fn is_dangling(dataset: &CimDataset, target: &str) -> bool {
     is_cim_id && !dataset.entries.contains_key(target)
 }
 
-fn check_dangling_references(dataset: &CimDataset) -> Vec<Violation> {
-    let found = dangling_references(dataset);
-    if crate::as_written("cgmes") {
-        return at_missing_object(found);
-    }
-    found
-}
-
-/// The findings as the shape has them: one for each missing object, which is the focus
-/// node. The message says where it is referred to, as the object is in no file.
-pub(super) fn at_missing_object(mut found: Vec<Violation>) -> Vec<Violation> {
-    for v in &mut found {
+/// The dangling references among `found` as the shape has them: one for each missing object,
+/// which is the focus node. The message says where it is referred to, as the object is in no
+/// file.
+pub(crate) fn at_missing_object(found: &mut Vec<Violation>) {
+    let mut dangling: Vec<Violation> = found
+        .extract_if(.., |v| v.rule_id.ends_with(":All-DanglingReferences"))
+        .collect();
+    for v in &mut dangling {
         let target = v.message.split('\'').nth(1).unwrap_or_default().to_string();
         v.message = format!(
             "Dangling reference is present in the model, from {} ({}).",
@@ -273,12 +269,12 @@ pub(super) fn at_missing_object(mut found: Vec<Violation>) -> Vec<Violation> {
         v.class.clear();
         v.property = "rdf:type".into();
     }
-    found.sort_by(|a, b| (&a.object_id, &a.message).cmp(&(&b.object_id, &b.message)));
-    found.dedup_by(|a, b| a.object_id == b.object_id);
-    found
+    dangling.sort_by(|a, b| (&a.object_id, &a.message).cmp(&(&b.object_id, &b.message)));
+    dangling.dedup_by(|a, b| a.object_id == b.object_id);
+    found.append(&mut dangling);
 }
 
-fn dangling_references(dataset: &CimDataset) -> Vec<Violation> {
+fn check_dangling_references(dataset: &CimDataset) -> Vec<Violation> {
     // A walk over every CGMES element, split into runs on their own threads.
     // NC elements have their own rule (`com:All-DanglingReferences`, in
     // `sparql::nc`), which the NC pass runs on the same merged dataset.

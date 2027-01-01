@@ -59,6 +59,7 @@ checked, unless `--profiles` says which rules to run on it.
 | `--solved` / `--not-solved` | force the rules for solved or unsolved models |
 | `--common` | add the common checks across profiles |
 | `--quality` | add 14 [quality checks](docs/validation.md#cimdesk-quality-checks---quality) that CGMES does not have |
+| `--strict` | report what ENTSO-E's rules give [as written](docs/validation.md#the-built-in-rules-as-written---strict), known mistakes included |
 | `--silence rule1,rule2` | leave out rules by id |
 | `--format text\|json\|sarif` | output format; `sarif` is for code-scanning tools |
 

@@ -56,7 +56,7 @@ struct Ctx<'a> {
     set: &'a [CimDataset],
     source: Source,
     reverse: ReverseIndex<'a>,
-    /// [`crate::as_written`] for this source's family.
+    /// As the caller says, [`crate::as_written`] for the family.
     as_written: bool,
 }
 
@@ -873,13 +873,13 @@ pub fn validate_profile_in(
     set: &[CimDataset],
     profile: &str,
     shapes: &'static [ShapeDef],
-    _cfg: &Config,
+    cfg: &Config,
 ) -> Vec<Violation> {
     let active: Vec<&ShapeDef> = shapes
         .iter()
         .filter(|s| s.profiles.contains(&profile))
         .collect();
-    validate_shapes_in(ds, set, Source::Nc, &active)
+    validate_shapes_in(ds, set, Source::Nc, &active, crate::as_written("nc", cfg))
 }
 
 /// Elements per slice of a class's targets, the unit of work a thread takes.
@@ -894,7 +894,7 @@ const SLICE: usize = 2048;
 /// Targets outside `source` are skipped: a family's shapes describe its own
 /// elements.
 pub fn validate_shapes(ds: &CimDataset, source: Source, active: &[&ShapeDef]) -> Vec<Violation> {
-    validate_shapes_in(ds, &[], source, active)
+    validate_shapes_in(ds, &[], source, active, false)
 }
 
 /// [`validate_shapes`] on `ds`, one file of the files `set` validated
@@ -906,14 +906,11 @@ pub fn validate_shapes_in(
     set: &[CimDataset],
     source: Source,
     active: &[&ShapeDef],
+    as_written: bool,
 ) -> Vec<Violation> {
     if active.is_empty() {
         return Vec::new();
     }
-    let as_written = crate::as_written(match source {
-        Source::Nc => "nc",
-        Source::Cgmes => "cgmes",
-    });
 
     // Build the reverse index only if something asks an inverse question, and
     // only over the fields that are actually asked about.

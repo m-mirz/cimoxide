@@ -57,15 +57,16 @@ pub struct Stats {
     pub quads: usize,
     pub elements: usize,
     /// Occurrences (not distinct keys) of a field key absent from the schema, emitted under
-    /// the fallback namespace as a plain literal. Non-zero means the generated tables and the
-    /// data have drifted apart — a CIM version skew, or a third-party extension.
+    /// the namespace it was written in, if known, as a plain literal or a reference. Non-zero
+    /// means the generated tables and the data have drifted apart — a CIM version skew, or a
+    /// third-party extension.
     pub unmapped_predicates: usize,
 }
 
 /// Streams the dataset as RDF quads in the default graph, without building a store.
 ///
 /// Every field an element carries becomes a quad, including those its class does not
-/// declare.
+/// declare, which keep the namespace they were written in.
 pub fn quads<'a>(
     ds: &'a CimDataset,
     opts: &'a GraphOptions,
@@ -100,10 +101,13 @@ pub fn quads_in<'a>(
         let mut out = Vec::with_capacity(entry.fields().len() + 1);
         stats.elements += 1;
 
-        if opts.emit_rdf_type
-            && let Ok(class) = NamedNode::new(iri::type_iri(type_name))
-        {
-            out.push(Quad::new(subject.clone(), RDF_TYPE, class, graph.clone()));
+        if opts.emit_rdf_type {
+            // An object that files type differently is of every class they give it.
+            for class in entry.types() {
+                if let Ok(class) = NamedNode::new(iri::type_iri(class.qualified)) {
+                    out.push(Quad::new(subject.clone(), RDF_TYPE, class, graph.clone()));
+                }
+            }
         }
 
         for (key, value) in entry.fields() {
@@ -111,11 +115,36 @@ pub fn quads_in<'a>(
             if meta.is_none() {
                 stats.unmapped_predicates += 1;
             }
-            let Ok(predicate) = NamedNode::new(iri::predicate_iri_of(type_name, key)) else {
+            let form = match meta {
+                None => ds.field_forms.get(&(type_name, *key)).copied(),
+                Some(_) => None,
+            }
+            .unwrap_or_default();
+            // CGMES 2.4.15 is read as 3.0, in its names and so in its namespace.
+            let predicate = match form.ns.filter(|ns| !ns.contains("CIM-schema-cim16")) {
+                Some(ns) => format!("{ns}{key}"),
+                None => iri::predicate_iri_of(type_name, key),
+            };
+            let Ok(predicate) = NamedNode::new(predicate) else {
                 continue;
             };
+            // The element has its values' language tags, but not which value had which.
+            let mut langs = entry.langs(key);
             for text in field_values(value) {
-                let Some(object) = object_term(meta, text, ds) else {
+                let tagged =
+                    (langs.next()).and_then(|l| Literal::new_language_tagged_literal(text, l).ok());
+                let object = match (tagged, meta, value) {
+                    (Some(literal), _, _) => Some(literal.into()),
+                    (None, None, FieldValue::Resource(_) | FieldValue::ResourceList(_)) => {
+                        let target = match form.resource_ns {
+                            Some(ns) => format!("{ns}{text}"),
+                            None => iri::reference_iri(text, ds),
+                        };
+                        NamedNode::new(target).ok().map(Into::into)
+                    }
+                    _ => object_term(meta, text, ds),
+                };
+                let Some(object) = object else {
                     continue;
                 };
                 out.push(Quad::new(

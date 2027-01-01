@@ -56,7 +56,7 @@ fn usage() -> ! {
     eprintln!("  cimox convert --to xml  <input.json>   [--out <output.xml>]");
     eprintln!("  cimox convert --to xml  <input.json>   --profile EQ,SSH [--out <dir/>]");
     eprintln!("  cimox validate [--profiles EQ,SSH,...] [--solved] [--not-solved]");
-    eprintln!("                 [--common] [--quality] [--silence rule1,rule2]");
+    eprintln!("                 [--common] [--quality] [--strict] [--silence rule1,rule2]");
     eprintln!("                 [--format text|json|sarif] <xml-files...>");
     #[cfg(feature = "sparql")]
     {
@@ -600,6 +600,7 @@ fn cmd_validate(args: &[String]) {
     let mut force_not_solved = false;
     let mut enable_common = false;
     let mut enable_quality = false;
+    let mut strict = false;
     let mut silenced: Vec<String> = Vec::new();
     let mut format = "text";
 
@@ -625,6 +626,9 @@ fn cmd_validate(args: &[String]) {
             }
             "--quality" => {
                 enable_quality = true;
+            }
+            "--strict" => {
+                strict = true;
             }
             "--silence" => {
                 i += 1;
@@ -680,7 +684,7 @@ fn cmd_validate(args: &[String]) {
     } else {
         None
     };
-    let cfg = cimvalidation::combined_config(
+    let mut cfg = cimvalidation::combined_config(
         &datasets,
         profiles_override,
         solved_override,
@@ -688,6 +692,7 @@ fn cmd_validate(args: &[String]) {
         enable_quality,
         silenced,
     );
+    cfg.strict = strict;
 
     // Two-phase validation: per-file local checks in parallel, then crossprofile checks
     // on the merged dataset, with rule silencing applied.
