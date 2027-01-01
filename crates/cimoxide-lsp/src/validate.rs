@@ -293,7 +293,8 @@ pub fn validate(
 /// field is written if any file writes it, else at the object's definition,
 /// else on every element describing it. A finding from one file looks only
 /// there — an SSH file's `cim:Equipment` lacking the mRID that the EQ file
-/// writes belongs on the SSH element, not on the EQ field. A finding about
+/// writes belongs on the SSH element, not on the EQ field. A finding about an
+/// object that is missing goes to the references to it. One about
 /// no object in the set (a header check, a dataset-wide count) goes to the
 /// top of its file, else of the first.
 fn place(
@@ -339,6 +340,17 @@ fn place(
                 None => sites.iter().map(at).collect(),
             };
         }
+        if placed.is_empty() && !v.object_id.is_empty() {
+            for (fi, f) in set.files.iter().enumerate() {
+                let fields = f.index.elements.iter().flat_map(|el| &el.fields);
+                placed.extend(
+                    fields
+                        .filter_map(|f| f.resource.as_ref())
+                        .filter(|(target, _)| *target == v.object_id)
+                        .map(|(_, range)| (fi, crate::index::lsp(*range))),
+                );
+            }
+        }
         if placed.is_empty() && !out.is_empty() {
             placed.push((
                 file.unwrap_or(0),
@@ -359,7 +371,8 @@ fn diagnostic(v: &Violation, range: Range) -> Diagnostic {
     };
     let mut message = v.message.clone();
     if !v.object_id.is_empty() {
-        message.push_str(&format!(" ({} {})", v.class, v.object_id));
+        let object = format!("{} {}", v.class, v.object_id);
+        message.push_str(&format!(" ({})", object.trim_start()));
     }
     if !v.description.is_empty() && v.description != v.message {
         message.push_str("\n\n");
@@ -554,5 +567,33 @@ mod tests {
             mrid(1),
             [Range::new(Position::new(4, 25), Position::new(4, 27))]
         );
+    }
+
+    /// A finding on an object that no file holds is shown at the references to it.
+    #[test]
+    fn a_missing_objects_finding_is_at_its_references() {
+        let eq = doc(
+            "CoreEquipment-EU",
+            r##"  <cim:Terminal rdf:ID="_t">
+    <cim:Terminal.ConductingEquipment rdf:resource="#_gone"/>
+  </cim:Terminal>"##,
+        );
+        let files = vec![(PathBuf::from("/set/a_EQ.xml"), eq)];
+        let (set, mut out) = validate(&files, &Options::default());
+        out[0].1.clear();
+        let missing = Violation {
+            object_id: "_gone".into(),
+            rule_id: "sm600:All-DanglingReferences".into(),
+            class: String::new(),
+            property: "rdf:type".into(),
+            message: "Dangling".into(),
+            severity: "sh:Violation".into(),
+            name: String::new(),
+            description: String::new(),
+        };
+        place(&set, &[(None, missing)], &mut out);
+        assert_eq!(out[0].1.len(), 1);
+        assert_eq!(out[0].1[0].range.start.line, 5);
+        assert_eq!(out[0].1[0].message, "Dangling (_gone)");
     }
 }

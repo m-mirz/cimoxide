@@ -108,5 +108,54 @@ fn loaded_files_bring_all_their_rules() {
     let ours = sparql::validate_crossprofile(&both, &cfg);
     assert!(ours.iter().any(|v| v.rule_id == "prof10:PROF10-SC"));
 
+    results_are_those_of_shacl();
+
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// What the built-in tables leave out or sum up is reported as SHACL defines it.
+fn results_are_those_of_shacl() {
+    let file = |body: &str| {
+        CimDataset::decode_str(&format!(
+            r##"<rdf:RDF xmlns:cim="http://iec.ch/TC57/CIM100#" xmlns:md="http://iec.ch/TC57/61970-552/ModelDescription/1#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">{body}</rdf:RDF>"##
+        ))
+        .unwrap()
+    };
+    let model = |id: &str, profile: &str| {
+        format!(
+            r#"<md:FullModel rdf:about="urn:uuid:{id}"><md:Model.profile>http://iec.ch/TC57/ns/CIM/{profile}/3.0</md:Model.profile></md:FullModel>"#
+        )
+    };
+    let files = [
+        file(&format!(
+            r##"{}<cim:Breaker rdf:ID="_b"/>"##,
+            model("e", "CoreEquipment-EU")
+        )),
+        file(&format!(
+            r##"{}<cim:Equipment rdf:about="#_b"/>"##,
+            model("s", "SteadyStateHypothesis-EU")
+        )),
+        file(&format!(
+            r##"{}<cim:SvStatus rdf:ID="_st"><cim:SvStatus.ConductingEquipment rdf:resource="#_b"/></cim:SvStatus><cim:SvVoltage rdf:ID="_v1"><cim:SvVoltage.TopologicalNode rdf:resource="#_gone"/></cim:SvVoltage><cim:SvVoltage rdf:ID="_v2"><cim:SvVoltage.TopologicalNode rdf:resource="#_gone"/></cim:SvVoltage>"##,
+            model("v", "StateVariables-EU")
+        )),
+    ];
+    let cfg = cimvalidation::combined_config(&files, None, None, true, false, vec![]);
+    let found = validate_files(files.to_vec(), &cfg);
+    let objects = |rule: &str| -> Vec<&str> {
+        found
+            .iter()
+            .filter(|v| v.rule_id == rule)
+            .map(|v| v.object_id.as_str())
+            .collect()
+    };
+    // The list of classes has neither of the breaker's types: a result for each.
+    assert_eq!(
+        objects("sv:SvStatus.ConductingEquipment-valueType"),
+        ["_st", "_st"]
+    );
+    // The SSH file does not repeat the mRID.
+    assert!(objects("ido:IdentifiedObject.mRID-cardinality").contains(&"_b"));
+    // The focus node is the missing object, once.
+    assert_eq!(objects("sm600:All-DanglingReferences"), ["_gone"]);
 }
