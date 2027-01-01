@@ -546,6 +546,70 @@ impl PyViolation {
     }
 }
 
+/// The files of a model, read and kept apart, as validation needs them: the files' own
+/// datasets, where a `PyCimDataset` of several files is their merge. Cannot be changed.
+#[pyclass(frozen)]
+pub struct PyModelSet {
+    files: Vec<CimDataset>,
+}
+
+#[pymethods]
+impl PyModelSet {
+    /// Read the files in parallel, without the GIL.
+    #[new]
+    fn new(py: Python<'_>, paths: Vec<PathBuf>) -> PyResult<Self> {
+        let paths: Vec<&Path> = paths.iter().map(|p| p.as_path()).collect();
+        let files = py
+            .allow_threads(|| {
+                CimDataset::decode_files_parallel_separate(&paths).map_err(|e| e.to_string())
+            })
+            .map_err(map_err)?;
+        Ok(Self { files })
+    }
+
+    /// The number of files.
+    fn __len__(&self) -> usize {
+        self.files.len()
+    }
+
+    /// The files merged into one dataset, a copy.
+    fn dataset(&self, py: Python<'_>) -> PyCimDataset {
+        let merged = py.allow_threads(|| {
+            let mut merged = CimDataset::new();
+            for ds in &self.files {
+                merged.merge(ds.clone());
+            }
+            merged
+        });
+        PyCimDataset {
+            inner: std::sync::Mutex::new(Inner::new(merged)),
+        }
+    }
+
+    /// What `validate_files` finds in the files, without the GIL.
+    #[pyo3(signature = (profiles=None, solved=None, common=false, quality=false, silence=None, strict=false))]
+    #[allow(clippy::too_many_arguments)]
+    fn validate(
+        &self,
+        py: Python<'_>,
+        profiles: Option<Vec<String>>,
+        solved: Option<bool>,
+        common: bool,
+        quality: bool,
+        silence: Option<Vec<String>>,
+        strict: bool,
+    ) -> Vec<PyViolation> {
+        violations_to_py(py.allow_threads(|| {
+            let silence = silence.unwrap_or_default();
+            let files = &self.files;
+            let mut cfg =
+                cimvalidation::combined_config(files, profiles, solved, common, quality, silence);
+            cfg.strict = strict;
+            cimvalidation::validate_set(files, &cfg)
+        }))
+    }
+}
+
 /// Validate a set of CGMES profile files using two-phase validation.
 ///
 /// Phase 1 runs per-profile (local) SHACL and SPARQL rules against each file's
@@ -610,6 +674,7 @@ fn cimoxide(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyCimDataset>()?;
     m.add_class::<PyCimDatasetIter>()?;
     m.add_class::<PyViolation>()?;
+    m.add_class::<PyModelSet>()?;
     m.add_function(wrap_pyfunction!(validate_files, m)?)?;
     Ok(())
 }
