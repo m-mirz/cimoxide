@@ -141,6 +141,11 @@ known to be wrong. What the built-in rules leave out or sum up is reported:
 - the missing object, not the one that refers to it, as the object of a dangling reference. The
   message names one that does.
 
+For CGMES 2.4.15 ([loading it](data.md#cgmes-2415)) ENTSO-E has one constraint file for each profile, and
+four for equipment: with or without operation and short-circuit data. A file is checked by those of its
+own profiles, and equipment by the one for the profiles its header declares together. The class of an object
+referred to is looked up in all files. RealGrid takes 5 s.
+
 One difference is left: a rule about the whole model is reported on `global`, or on the object its
 query names, not on the placeholder node it targets.
 

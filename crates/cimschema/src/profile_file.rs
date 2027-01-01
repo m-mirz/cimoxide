@@ -13,13 +13,15 @@
 //! | NC manifests | `https://ap-val.cim4.eu/…` | — |
 //! | NC vocabulary | `https://ap-voc.cim4.eu/…` | `https://cim.ucaiug.io/ns#` |
 //! | NC PROF | `https://ap.cim4.eu/…` | — |
+//! | CGMES 2.4.15 | none: see [`crate::cgmes24`] | `http://iec.ch/TC57/2013/CIM-schema-cim16#` |
 //!
 //! The `cim:` binding keeps out files that share a family's IRIs but describe another CIM:
 //! ENTSO-E's QoCDC rules for CGMES 2.4 are `https://ap-con.cim4.eu/QoCDC-…` with `cim16`.
 
 use std::path::{Path, PathBuf};
 
-use crate::family::{FAMILIES, Family};
+use crate::cgmes24;
+use crate::family::{CGMES, CGMES_2_4, FAMILIES, Family};
 
 /// What a file holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -60,7 +62,9 @@ fn declared(path: &Path) -> Option<Declared> {
         _ => return None,
     };
     let text = head(path)?;
-    let iri = version_iri(&text)?;
+    let Some(iri) = version_iri(&text) else {
+        return declared_2_4(path, &text, turtle);
+    };
     let family = FAMILIES.iter().copied().find(|f| {
         f.ontology_prefixes.iter().any(|p| iri.starts_with(p))
             && cim_namespace(&text).is_none_or(|ns| ns == f.cim_namespace)
@@ -83,6 +87,29 @@ fn declared(path: &Path) -> Option<Declared> {
         role,
         iri: iri.to_string(),
     })
+}
+
+/// [`declared`] for a file without a version IRI, which CGMES 2.4.15's are. The part it is
+/// for stands for the IRI.
+fn declared_2_4(path: &Path, head: &str, turtle: bool) -> Option<Declared> {
+    if cim_namespace(head) != Some(CGMES_2_4.cim_namespace) {
+        return None;
+    }
+    let role = if turtle {
+        Role::Shapes
+    } else {
+        Role::Vocabulary
+    };
+    Some(Declared {
+        family: &CGMES_2_4,
+        role,
+        iri: part_2_4(path, role)?.to_string(),
+    })
+}
+
+/// What a CGMES 2.4.15 file is for ([`cgmes24::part`]). Only the whole file tells.
+pub(crate) fn part_2_4(path: &Path, role: Role) -> Option<&'static str> {
+    cgmes24::part(&std::fs::read_to_string(path).ok()?, role)
 }
 
 /// Environment variable listing the directories profile files are read from, separated as
@@ -161,12 +188,30 @@ impl Pool {
                     dir.display()
                 );
             }
+            let holds = |f: &Family| pool.files.iter().any(|(g, _, _)| g.id == f.id);
+            if holds(&CGMES) && holds(&CGMES_2_4) {
+                eprintln!(
+                    "warning: {PROFILES_ENV} lists the profiles of both CGMES 3.0 and 2.4.15; \
+                     using 3.0. Name only one of them to validate data of its version"
+                );
+            }
             for conflict in &pool.conflicts {
                 eprintln!("warning: {PROFILES_ENV}: {conflict}");
             }
             Some(pool)
         })
         .as_ref()
+    }
+
+    /// The family whose files fill the tables of `id`: for CGMES its version 2.4.15, if the
+    /// pool has files of that and none of 3.0.
+    pub fn family(&self, id: &str) -> Option<&'static Family> {
+        let family = crate::family::by_id(id)?;
+        let holds = |f: &Family| self.files.iter().any(|(g, _, _)| g.id == f.id);
+        if family.id == CGMES.id && !holds(&CGMES) && holds(&CGMES_2_4) {
+            return Some(&CGMES_2_4);
+        }
+        Some(family)
     }
 
     /// The files declaring `family` and `role`, in the order they were found.
@@ -253,9 +298,8 @@ pub fn near(dir: &Path, family: &Family, role: Role) -> Vec<PathBuf> {
 
 /// The families whose `role` files are directly in `dir`.
 pub fn families_in(dir: &Path, role: Role) -> Vec<&'static Family> {
-    FAMILIES
-        .iter()
-        .copied()
+    (FAMILIES.iter().copied())
+        .chain([&CGMES_2_4])
         .filter(|f| !in_dir(dir, f, role).is_empty())
         .collect()
 }

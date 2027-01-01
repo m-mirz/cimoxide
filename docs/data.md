@@ -19,6 +19,19 @@ version of it later is reported. A family whose files the directories don't hold
 generated tables, and one whose files fail to parse warns and falls back. In library crates
 this sits behind the `dynamic-schema` / `dynamic-shapes` features, off by default.
 
+### CGMES 2.4.15
+
+There are no built-in tables for it. Without its files, a 2.4.15 model is read as 3.0, which leaves
+out most rules and says so. With them (branch `cgmes-v2-4` of ENTSO-E's
+`application-profiles-library`, here the submodule `CGMES-AP-2.4.15`) its classes, attributes and rules
+are those of 2.4.15, and queries use its namespace, `http://iec.ch/TC57/2013/CIM-schema-cim16#`.
+
+- **One version at a time.** 2.4.15 takes the place of CGMES 3.0. Where the directories hold both, 3.0 is
+  used, with a warning, and a file of the other version is reported as `cimoxide:File.unknownProfile`.
+- **Converting to CGMES 3.0** needs the tables of 3.0, so it is refused.
+- Its files have neither `owl:versionIRI` nor PROF descriptors. What each is for is read from its `@base`,
+  its fixed values and its classes (`cimschema::cgmes24`).
+
 | Cost (`scripts/bench_schema_source.sh`, `bench_shape_source.sh`) | From RDFS | From SHACL |
 |---|---|---|
 | Startup, per process | +25 ms | +163 ms |
