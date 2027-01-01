@@ -514,7 +514,7 @@ fn check_cs_converter_target_angle_applicability(
                     class: "CsConverter".into(),
                     property: prop.into(),
                     message: msg.into(),
-                    severity: "sh:Violation".into(),
+                    severity: "sh:Warning".into(),
                     description: String::new(),
                 });
             };
@@ -644,7 +644,7 @@ fn check_control_area_net_interchange_calculation(dataset: &CimDataset) -> Vec<V
                     name: "C:301:SSH:ControlArea:netInterchangeCalculation".into(), class: "ControlArea".into(),
                     property: "ControlArea.netInterchange".into(),
                     message: format!("The sum of the EquivalentInjections which are connected to the BoundaryPoint-s differs from the ControlArea.netInterchange. ControlArea.netInterchange= {}. Sum of the EquivalentInjections= {}.", net_interchange, sum),
-                    severity: "sh:Violation".into(), description: String::new(),
+                    severity: "sh:Warning".into(), description: String::new(),
                 });
             }
         }
