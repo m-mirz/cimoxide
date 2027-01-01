@@ -74,5 +74,5 @@ Claude Desktop, Cursor, Windsurf, Antigravity and most others take an `mcpServer
 }
 ```
 
-RDFS and SHACL can be loaded at runtime instead of the built-in tables with
+RDFS and SHACL, with its SPARQL rules, can be loaded at runtime instead of the built-in tables with
 `CIMOXIDE_PROFILES` in the server's environment.

@@ -77,27 +77,16 @@ def test_validate_common_flag():
 PROFILES = os.path.join(os.path.dirname(__file__), "../../..")
 
 
-def test_validate_sparql_needs_the_profile_files():
-    # The queries come from CIMOXIDE_PROFILES, read once per process: unset at the first
-    # call, it stays unset, so this runs in a process of its own when the variable is set.
-    if os.environ.get("CIMOXIDE_PROFILES"):
-        return
-    import pytest
-
-    with pytest.raises(ValueError, match="CIMOXIDE_PROFILES"):
-        cimoxide.validate_files([td("test_sparql_SV_SOLVED_003.xml")], sparql=True)
-
-
-def test_validate_sparql_runs_the_profiles_queries():
+def test_validate_builtin_sparql():
+    # CIMOXIDE_PROFILES is read once per process, so it has to be set for the whole run.
     if not os.environ.get("CIMOXIDE_PROFILES"):
         return
     # The SvVoltage query reads cim:SvVoltage.ToplogicalNode (sic), so where the
     # hand-written rule reports SVV.BAD, the query does not.
     path = [td("test_sparql_SV_SOLVED_003.xml")]
-    hand = {v.rule_id for v in cimoxide.validate_files(path, profiles=["SV"], solved=True)}
-    queried = {
-        v.rule_id
-        for v in cimoxide.validate_files(path, profiles=["SV"], solved=True, sparql=True)
-    }
-    assert "svs456:SvVoltage.v-absoluteLimit" in hand
-    assert "svs456:SvVoltage.v-absoluteLimit" not in queried
+    def rules(**options):
+        found = cimoxide.validate_files(path, profiles=["SV"], solved=True, **options)
+        return {v.rule_id for v in found}
+
+    assert "svs456:SvVoltage.v-absoluteLimit" in rules(builtin_sparql=True)
+    assert "svs456:SvVoltage.v-absoluteLimit" not in rules()

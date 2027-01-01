@@ -230,7 +230,7 @@ def validate_files(
     common: bool = False,
     quality: bool = False,
     silence: list[str] | None = None,
-    sparql: bool = False,
+    builtin_sparql: bool = False,
 ) -> list[Violation]:
     """Validate a set of CGMES profile files using two-phase validation.
 
@@ -258,9 +258,10 @@ def validate_files(
         Enable CIMdesk modeling quality checks (default ``False``).
     silence:
         Rule IDs to suppress, e.g. ``["Rule-EQ-1"]``.
-    sparql:
-        Run the profiles' own ``sh:sparql`` queries, read from the files
-        ``CIMOXIDE_PROFILES`` names, in place of the hand-written rules for
-        the constraints they cover (default ``False``).
+    builtin_sparql:
+        Only matters with ``CIMOXIDE_PROFILES`` set. ``False`` (default) runs
+        the ``sh:sparql`` queries of the files it names, like their other
+        rules. ``True`` runs the built-in versions of them instead, which is
+        faster and needs less memory.
     """
     ...

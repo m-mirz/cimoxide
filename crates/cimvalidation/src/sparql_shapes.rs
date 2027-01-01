@@ -1,8 +1,10 @@
 //! The profiles' `sh:sparql` constraints, run as written.
 //!
-//! cimoxide checks these constraints with hand-written rules ([`crate::sparql`]). This
-//! module runs the profiles' own queries instead, with oxigraph through `cimsparql`: as a
-//! reference for the hand-written rules, and for constraints nobody has written by hand.
+//! cimoxide has hand-written rules for the constraints of the profiles it is built with
+//! ([`crate::sparql`]). This module runs the queries themselves, with oxigraph through
+//! `cimsparql`. [`crate::validate_files`] does so for a family whose shapes were loaded from
+//! files ([`loaded`]), so that all of its rules are of one version. The queries are also the
+//! reference the hand-written rules are tested against.
 //!
 //! A model's files go into one store as their merge, where a triple two files both state is
 //! one triple (an end's `rdf:type`, restated by every profile that adds to it, would count
@@ -20,13 +22,15 @@
 //! shape's targets, matched literally as the profiles are written (a `sh:targetClass` takes
 //! that class's instances, not its subclasses'), and `$PATH` becomes the shape's path.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::Mutex;
 
 use cimmodel::CimDataset;
 use cimschema::family::{self, Family};
 use cimschema::profile_file::{Pool, Role};
 use cimschema::shacl::model::{SparqlConstraint, SparqlTarget};
+use cimschema::shacl::resolve::ShapeFiles;
 use cimsparql::{CimStore, QueryResults, Term};
 
 use crate::{Config, Violation};
@@ -51,24 +55,37 @@ pub struct SparqlRules {
     pub rules: Vec<Rule>,
     /// Constraints that could not be prepared, with why.
     pub skipped: Vec<(String, String)>,
+    /// What the files declare ([`cimschema::shacl::model::FileResults::declared`]).
+    declared: HashSet<String>,
+    /// The constraints that are queries, also those deactivated or skipped.
+    queries: HashSet<String>,
 }
 
 impl SparqlRules {
+    /// Whether the files have this rule as something else than a query. A hand-written rule
+    /// of that id does what the shape table cannot express (the PROF10 rules, counts of a
+    /// class's instances) and is needed beside the queries.
+    pub fn declares_without_query(&self, rule_id: &str) -> bool {
+        self.declared.contains(rule_id) && !self.queries.contains(rule_id)
+    }
+
+    /// The constraints of the files a family's shape table was read from. A file that cannot
+    /// be read is left out, as the table's loader left it out, with a warning.
+    fn from_files(family: &'static Family, files: &ShapeFiles) -> Result<SparqlRules, String> {
+        let mut out = SparqlRules::default();
+        let nc_tags = nc_tags(family, &files.manifests)?;
+        for path in &files.shapes {
+            let _ = out.add_file(family, path, nc_tags.as_ref());
+        }
+        Ok(out)
+    }
+
     /// Every constraint in the files a [`Pool`] found: each family's constraint files, and
     /// NC's manifests for where its constraints run.
     pub fn from_pool(pool: &Pool) -> Result<SparqlRules, String> {
         let mut out = SparqlRules::default();
         for family in family::FAMILIES {
-            let nc_tags = if family.shacl_manifest.is_none() {
-                Some(
-                    cimschema::shacl::resolve::profile_files_of(
-                        &pool.files(family, Role::Manifest),
-                    )
-                    .map_err(|e| format!("{} manifests: {e}", family.id))?,
-                )
-            } else {
-                None
-            };
+            let nc_tags = nc_tags(family, &pool.files(family, Role::Manifest))?;
             for path in pool.files(family, Role::Shapes) {
                 out.add_file(family, &path, nc_tags.as_ref())?;
             }
@@ -84,6 +101,9 @@ impl SparqlRules {
     ) -> Result<(), String> {
         let file = cimschema::shacl::ttl_import::import_ttl_file(path)
             .map_err(|e| format!("{}: {e}", path.display()))?;
+        self.declared.extend(file.declared);
+        self.queries
+            .extend(file.sparql.iter().map(|c| c.rule_id.clone()));
         if file.sparql.is_empty() {
             return Ok(());
         }
@@ -120,6 +140,50 @@ impl SparqlRules {
     }
 }
 
+/// Constraint file → the profiles whose manifests import it, for a family that ships
+/// manifests.
+fn nc_tags(
+    family: &Family,
+    manifests: &[PathBuf],
+) -> Result<Option<HashMap<String, Vec<String>>>, String> {
+    if family.shacl_manifest.is_some() {
+        return Ok(None);
+    }
+    cimschema::shacl::resolve::profile_files_of(manifests)
+        .map(Some)
+        .map_err(|e| format!("{} manifests: {e}", family.id))
+}
+
+/// The constraints of the files `family_id`'s shape table was loaded from, read once per
+/// process; `None` when the generated table is in force.
+pub fn loaded(family_id: &'static str) -> Option<&'static SparqlRules> {
+    static RULES: Mutex<BTreeMap<&str, Option<&SparqlRules>>> = Mutex::new(BTreeMap::new());
+    let files = crate::shape_source::constraint_files(family_id)?;
+    let mut cache = RULES.lock().unwrap();
+    *cache.entry(family_id).or_insert_with(|| {
+        match SparqlRules::from_files(family::by_id(family_id)?, files) {
+            Ok(rules) => {
+                for (rule, why) in &rules.skipped {
+                    eprintln!("warning: SPARQL constraint {rule} not run: {why}");
+                }
+                Some(Box::leak(Box::new(rules)))
+            }
+            Err(e) => {
+                eprintln!(
+                    "warning: the {family_id} SPARQL constraints could not be read ({e}); \
+                     falling back to the built-in rules"
+                );
+                None
+            }
+        }
+    })
+}
+
+/// Whether any family's constraints were loaded from files.
+pub fn any_loaded() -> bool {
+    family::FAMILIES.iter().any(|f| loaded(f.id).is_some())
+}
+
 /// What a run found.
 #[derive(Debug, Default)]
 pub struct Report {
@@ -145,6 +209,62 @@ pub fn graph_name(ds: &CimDataset, index: usize) -> String {
 /// Run `rules` on a model's files, as `cfg` puts it: each file's own rules on its graph,
 /// the rest on the merge.
 pub fn validate_files(per_file: &[CimDataset], cfg: &Config, rules: &SparqlRules) -> Report {
+    run_rules(per_file, cfg, &mut rules.rules.iter())
+}
+
+/// Run the constraints [`loaded`] for the families in play.
+pub(crate) fn run_loaded(per_file: &[CimDataset], cfg: &Config) -> Report {
+    // Asking for NC's loads its table, so only when a file or the user names it.
+    let nc = crate::names_nc(&cfg.profiles)
+        || (per_file.iter()).any(|ds| crate::names_nc(&crate::detect::file_profiles(ds, cfg)));
+    let families = [Some("cgmes"), nc.then_some("nc")];
+    let mut rules = (families.into_iter().flatten())
+        .filter_map(loaded)
+        .flat_map(|r| &r.rules);
+    run_rules(per_file, cfg, &mut rules)
+}
+
+fn run_rules(
+    per_file: &[CimDataset],
+    cfg: &Config,
+    rules: &mut dyn Iterator<Item = &Rule>,
+) -> Report {
+    let mut report = Report::default();
+    let file_profiles: Vec<Vec<String>> = per_file
+        .iter()
+        .map(|ds| crate::detect::file_profiles(ds, cfg))
+        .collect();
+    let has = |p: &str| cfg.covers(p);
+    let nc_in_play =
+        file_profiles.iter().any(|p| crate::names_nc(p)) || crate::names_nc(&cfg.profiles);
+
+    // Each rule with the file it runs on, or `None` for the merge.
+    let mut plan: Vec<(&Rule, Option<usize>)> = Vec::new();
+    for rule in rules.filter(|r| !cfg.silenced_rules.contains(&r.constraint.rule_id)) {
+        if rule.family.shacl_manifest.is_some() {
+            if rule.tags.iter().any(|t| cgmes_applies(t, cfg, &has)) {
+                plan.push((rule, None));
+            }
+            continue;
+        }
+        for tag in &rule.tags {
+            if tag == crate::MERGED_PROFILE {
+                if nc_in_play {
+                    plan.push((rule, None));
+                }
+            } else if has(tag) {
+                plan.extend(
+                    (file_profiles.iter().enumerate())
+                        .filter(|(_, profiles)| profiles.contains(tag))
+                        .map(|(i, _)| (rule, Some(i))),
+                );
+            }
+        }
+    }
+    if plan.is_empty() {
+        return report;
+    }
+
     let mut names: Vec<String> = per_file
         .iter()
         .enumerate()
@@ -157,20 +277,13 @@ pub fn validate_files(per_file: &[CimDataset], cfg: &Config, rules: &SparqlRules
             *name = format!("urn:cimoxide:file:{i}");
         }
     }
-    let mut report = Report::default();
-    let file_profiles: Vec<Vec<String>> = per_file
-        .iter()
-        .map(|ds| crate::detect::file_profiles(ds, cfg))
-        .collect();
-    let nc_codes = crate::nc_profile_index().1;
-    let is_nc = |profiles: &[String]| profiles.iter().any(|p| nc_codes.contains(&p.as_str()));
     // Every file goes into the merge; an NC file into a graph of its own too, for the
     // rules its profiles' manifests run on each file. CGMES's all run on the merge.
     let graphs: Vec<(Option<&str>, &CimDataset)> = names
         .iter()
         .zip(per_file)
         .zip(&file_profiles)
-        .map(|((name, ds), profiles)| (is_nc(profiles).then_some(name.as_str()), ds))
+        .map(|((name, ds), profiles)| (crate::names_nc(profiles).then_some(name.as_str()), ds))
         .collect();
     let store = match CimStore::from_datasets(&graphs) {
         Ok(s) => s,
@@ -182,32 +295,9 @@ pub fn validate_files(per_file: &[CimDataset], cfg: &Config, rules: &SparqlRules
         }
     };
 
-    let has = |p: &str| cfg.covers(p);
-    let nc_in_play = file_profiles.iter().any(|p| is_nc(p)) || is_nc(&cfg.profiles);
-
-    for rule in &rules.rules {
-        if rule.family.shacl_manifest.is_some() {
-            if rule.tags.iter().any(|t| cgmes_applies(t, cfg, &has)) {
-                run(&store, rule, &[], None, per_file, &mut report);
-            }
-            continue;
-        }
-        for tag in &rule.tags {
-            if tag == crate::MERGED_PROFILE {
-                if nc_in_play {
-                    run(&store, rule, &[], None, per_file, &mut report);
-                }
-                continue;
-            }
-            if !has(tag) {
-                continue;
-            }
-            for (i, profiles) in file_profiles.iter().enumerate() {
-                if profiles.iter().any(|p| p == tag) {
-                    run(&store, rule, &[&names[i]], Some(i), per_file, &mut report);
-                }
-            }
-        }
+    for (rule, file) in plan {
+        let graph: Vec<&str> = file.map(|i| names[i].as_str()).into_iter().collect();
+        run(&store, rule, &graph, file, per_file, &mut report);
     }
 
     // One finding per rule and object, as the hand-written rules report.
@@ -215,12 +305,6 @@ pub fn validate_files(per_file: &[CimDataset], cfg: &Config, rules: &SparqlRules
     report
         .violations
         .retain(|(_, v)| once.insert((v.rule_id.clone(), v.object_id.clone())));
-    if !cfg.silenced_rules.is_empty() {
-        let silenced: HashSet<&str> = cfg.silenced_rules.iter().map(String::as_str).collect();
-        report
-            .violations
-            .retain(|(_, v)| !silenced.contains(v.rule_id.as_str()));
-    }
     report
 }
 

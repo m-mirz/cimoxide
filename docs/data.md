@@ -2,8 +2,9 @@
 
 ## Loading schemas and shapes at runtime
 
-Class and shape tables are compiled in, but `cimox` and the Python bindings can load either
-from the ENTSO-E files instead, so a new profile version is a data load, not a recompile:
+Class and shape tables are compiled in, but `cimox`, the servers and the Python bindings can load
+either from the ENTSO-E files instead, so a new profile version is a data load, not a recompile.
+The files' SPARQL rules come with the shapes ([validation](validation.md#the-profiles-own-queries)):
 
 ```bash
 CIMOXIDE_PROFILES=CGMES-AP:NC-AP cimox validate model.xml

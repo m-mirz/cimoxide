@@ -16,7 +16,7 @@ path = "src/main.rs"
 [dependencies]
 cimoxide-import     = { workspace = true }
 cimoxide-model      = { workspace = true, features = ["dynamic-schema"] }
-cimoxide-validation = { workspace = true, features = ["dynamic-shapes"] }
+cimoxide-validation = { workspace = true, features = ["sparql-shapes"] }
 cimoxide-view       = { workspace = true }
 quick-xml  = "0.37"
 serde      = { version = "1", features = ["derive"] }

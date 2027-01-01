@@ -26,11 +26,16 @@ pub fn import_ttl_file(path: &Path) -> Result<FileResults, Box<dyn std::error::E
     let (graph, prefixes) = parse_turtle(&src)?;
     let shapes = extract_shapes(&graph);
     let sparql = extract_sparql(&graph, &prefixes);
+    let declared = (graph.keys())
+        .filter(|id| !is_deactivated(&graph, id))
+        .cloned()
+        .collect();
     Ok(FileResults {
         file_name,
         shapes,
         prefixes,
         sparql,
+        declared,
     })
 }
 

@@ -61,7 +61,7 @@ checked, unless `--profiles` says which rules to run on it.
 | `--quality` | add 14 [quality checks](docs/validation.md#cimdesk-quality-checks---quality) that CGMES does not have |
 | `--silence rule1,rule2` | leave out rules by id |
 | `--format text\|json\|sarif` | output format; `sarif` is for code-scanning tools |
-| `--sparql` | run the profiles' own SPARQL queries instead of our Rust versions of them; needs `CIMOXIDE_PROFILES`, below |
+| `--sparql=builtin` | with `CIMOXIDE_PROFILES`, below: check the SPARQL rules with our Rust versions, not the files' queries, which is faster and needs less memory |
 
 With `text`, the exit status is 2 if there is a violation or a warning; with `json` and `sarif` it is
 always 0. [docs/validation.md](docs/validation.md) has the coverage by profile, what is skipped, and
@@ -70,7 +70,8 @@ defects in the published SHACL files.
 ### Other profile versions
 
 `CIMOXIDE_PROFILES` names directories with ENTSO-E's RDFS and SHACL files, to use in place of the
-built-in tables. `cimox`, the servers and the Python package all read it:
+built-in tables and rules, SPARQL rules included. `cimox`, the servers and the Python package all
+read it:
 
 ```bash
 CIMOXIDE_PROFILES=CGMES-AP:NC-AP cimox validate model/*.xml

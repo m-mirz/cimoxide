@@ -80,6 +80,7 @@ async function start(context: ExtensionContext): Promise<void> {
       common: cfg.get<boolean>("validation.common"),
       quality: cfg.get<boolean>("validation.quality"),
       silence: cfg.get<string[]>("validation.silence"),
+      builtinSparql: cfg.get<boolean>("validation.builtinSparql"),
       onType: cfg.get<boolean>("validation.onType"),
     },
   };

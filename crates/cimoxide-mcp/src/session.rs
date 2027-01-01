@@ -21,6 +21,8 @@ pub struct Options {
     pub common: bool,
     pub quality: bool,
     pub silence: Vec<String>,
+    /// `--sparql=builtin`.
+    pub builtin_sparql: bool,
 }
 
 /// How one file wrote an object.
@@ -93,7 +95,7 @@ impl ModelSet {
                 let paths: Vec<&Path> = self.files.iter().map(PathBuf::as_path).collect();
                 let per_file = CimDataset::decode_files_parallel_separate(&paths)
                     .map_err(|e| e.to_string())?;
-                let cfg = cimvalidation::combined_config(
+                let mut cfg = cimvalidation::combined_config(
                     &per_file,
                     None,
                     None,
@@ -101,6 +103,7 @@ impl ModelSet {
                     opts.quality,
                     opts.silence.clone(),
                 );
+                cfg.builtin_sparql = opts.builtin_sparql;
                 self.findings
                     .push((opts.clone(), cimvalidation::validate_files(per_file, &cfg)));
                 self.findings.len() - 1

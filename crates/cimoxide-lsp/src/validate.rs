@@ -38,6 +38,8 @@ pub struct Options {
     pub common: bool,
     pub quality: bool,
     pub silence: Vec<String>,
+    /// `--sparql=builtin`.
+    pub builtin_sparql: bool,
 }
 
 /// One file of a validated set.
@@ -253,7 +255,7 @@ pub fn validate(
     }
 
     if !datasets.is_empty() {
-        let cfg = cimvalidation::combined_config(
+        let mut cfg = cimvalidation::combined_config(
             &datasets,
             None,
             None,
@@ -261,6 +263,7 @@ pub fn validate(
             opts.quality,
             opts.silence.clone(),
         );
+        cfg.builtin_sparql = opts.builtin_sparql;
         {
             let model = cimview::grid::Model::new(&datasets);
             set.grid = cimview::grid::build(&model);
@@ -480,6 +483,7 @@ mod tests {
                 common: false,
                 quality: false,
                 silence: vec![],
+                builtin_sparql: false,
             },
         );
         let at = set.location("_b");

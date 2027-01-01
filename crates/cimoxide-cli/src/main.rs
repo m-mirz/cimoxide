@@ -60,7 +60,7 @@ fn usage() -> ! {
     eprintln!("                 [--format text|json|sarif] <xml-files...>");
     #[cfg(feature = "sparql")]
     {
-        eprintln!("                 [--sparql | --sparql=both]  (with CIMOXIDE_PROFILES)");
+        eprintln!("                 [--sparql=files|builtin|both]  (with CIMOXIDE_PROFILES)");
         eprintln!("  cimox query  --query \"SELECT ...\" | --file <query.rq>");
         eprintln!("               [--format text|json|csv|tsv] <xml-files...>");
     }
@@ -603,9 +603,11 @@ fn cmd_validate(args: &[String]) {
     let mut enable_quality = false;
     let mut silenced: Vec<String> = Vec::new();
     let mut format = "text";
-    // The profiles' own SPARQL queries: in place of the hand-written rules, or beside them.
+    // Which SPARQL rules run when profile files are loaded: the files' queries (the default;
+    // naming it makes their absence an error), ours, or ours with a comparison of the two.
     #[cfg(feature = "sparql")]
     let mut sparql_mode: Option<&str> = None;
+    let mut builtin_sparql = false;
 
     let mut i = 0usize;
     while i < args.len() {
@@ -631,12 +633,21 @@ fn cmd_validate(args: &[String]) {
                 enable_quality = true;
             }
             #[cfg(feature = "sparql")]
-            "--sparql" => {
-                sparql_mode = Some("replace");
+            "--sparql" | "--sparql=files" => {
+                sparql_mode = Some("files");
+                builtin_sparql = false;
+            }
+            "--sparql=builtin" => {
+                #[cfg(feature = "sparql")]
+                {
+                    sparql_mode = None;
+                }
+                builtin_sparql = true;
             }
             #[cfg(feature = "sparql")]
             "--sparql=both" => {
                 sparql_mode = Some("both");
+                builtin_sparql = true;
             }
             "--silence" => {
                 i += 1;
@@ -692,7 +703,7 @@ fn cmd_validate(args: &[String]) {
     } else {
         None
     };
-    let cfg = cimvalidation::combined_config(
+    let mut cfg = cimvalidation::combined_config(
         &datasets,
         profiles_override,
         solved_override,
@@ -700,24 +711,23 @@ fn cmd_validate(args: &[String]) {
         enable_quality,
         silenced,
     );
+    cfg.builtin_sparql = builtin_sparql;
 
     #[cfg(feature = "sparql")]
-    let queried = sparql_mode.map(|mode| (mode, run_sparql_shapes(&datasets, &cfg)));
+    let queried = match sparql_mode {
+        Some("both") => Some(run_sparql_shapes(&datasets, &cfg)),
+        Some(_) if !cimvalidation::sparql_shapes::any_loaded() => no_profile_files(),
+        _ => None,
+    };
 
     // Two-phase validation: per-file local checks in parallel, then crossprofile checks
     // on the merged dataset, with rule silencing applied.
-    #[allow(unused_mut)]
-    let mut violations = cimvalidation::validate_files(datasets, &cfg);
+    let violations = cimvalidation::validate_files(datasets, &cfg);
 
     #[cfg(feature = "sparql")]
-    if let Some((mode, (ids, found))) = queried {
-        let queried_rule = |v: &cimvalidation::Violation| ids.contains(v.rule_id.as_str());
-        if mode == "replace" {
-            violations.retain(|v| !queried_rule(v));
-            violations.extend(found);
-        } else {
-            report_differences(violations.iter().filter(|v| queried_rule(v)), found.iter());
-        }
+    if let Some((ids, found)) = queried {
+        let queried_rule = |v: &&cimvalidation::Violation| ids.contains(v.rule_id.as_str());
+        report_differences(violations.iter().filter(queried_rule), found.iter());
     }
 
     if format == "sarif" {
@@ -776,6 +786,16 @@ fn cmd_validate(args: &[String]) {
     }
 }
 
+/// `--sparql` without the files it reads the queries from.
+#[cfg(feature = "sparql")]
+fn no_profile_files() -> ! {
+    eprintln!(
+        "error: --sparql reads the queries from ENTSO-E's profile files; set \
+         CIMOXIDE_PROFILES to their directories (e.g. CGMES-AP:NC-AP)"
+    );
+    process::exit(1);
+}
+
 /// Run the profiles' SPARQL constraints, read from `CIMOXIDE_PROFILES`: the rule ids they
 /// cover, and what they found.
 #[cfg(feature = "sparql")]
@@ -793,13 +813,7 @@ fn run_sparql_shapes(
             eprintln!("error: reading the SPARQL constraints: {e}");
             process::exit(1);
         }
-        None => {
-            eprintln!(
-                "error: --sparql reads the queries from ENTSO-E's profile files; set \
-                 CIMOXIDE_PROFILES to their directories (e.g. CGMES-AP:NC-AP)"
-            );
-            process::exit(1);
-        }
+        None => no_profile_files(),
     };
     for (rule, why) in &rules.skipped {
         eprintln!("warning: SPARQL constraint {rule} not run: {why}");

@@ -166,6 +166,7 @@ turn on `cimoxide.validation.onType` to also run it while typing.
 | `cimoxide.validation.common` | common cross-profile checks (`--common`) |
 | `cimoxide.validation.quality` | modelling-quality checks (`--quality`) |
 | `cimoxide.validation.silence` | rule ids not to report |
+| `cimoxide.validation.builtinSparql` | with `schema.profileDirs`: check the SPARQL rules with the built-in versions, faster than the files' queries |
 | `cimoxide.validation.onType` | revalidate while typing |
 | `cimoxide.schema.profileDirs` | load the class and shape tables at runtime from ENTSO-E's profile files instead of the built-in ones |
 | `cimoxide.server.path` | use another `cimlsp` binary |

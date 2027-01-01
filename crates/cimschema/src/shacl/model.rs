@@ -212,4 +212,7 @@ pub struct FileResults {
     pub prefixes: HashMap<String, String>,
     /// The file's `sh:sparql` constraints, in the order of their shapes' ids.
     pub sparql: Vec<SparqlConstraint>,
+    /// The id of everything the file describes and has not deactivated: among them its
+    /// rules, also those of a kind that is not imported.
+    pub declared: std::collections::HashSet<String>,
 }
